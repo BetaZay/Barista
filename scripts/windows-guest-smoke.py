@@ -44,7 +44,7 @@ def make_seed(output):
 def boot(qemu, work, stage, network):
     report = work / (stage + "-result.txt")
     args = [str(qemu), "-accel", "whpx", "-m", "3072", "-smp", "2", "-display", "none",
-            "-monitor", "none", "-no-reboot", "-drive", "file=guest.qcow2,if=virtio,format=qcow2",
+            "-monitor", "none", "-no-reboot", "-drive", "file=guest.qcow2,if=virtio,format=qcow2,discard=unmap",
             "-drive", "file=seed.iso,media=cdrom,readonly=on",
             "-serial", "file:" + stage + "-console.log", "-serial", "file:" + report.name]
     args += ["-nic", "user,model=virtio-net-pci"] if network else ["-nic", "none"]

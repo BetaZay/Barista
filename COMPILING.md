@@ -4,6 +4,9 @@ This guide is for contributors and people who deliberately want a source build.
 For a normal installation that receives updates through APT, DNF, or Pacman,
 use the [signed package repositories](docs/updates.md) instead.
 
+For the native Windows build, offline MSI and hardware-free guest check, follow
+the [Windows experiment guide](docs/windows-experiment.md).
+
 Barista has two build layers:
 
 - The portable Qt 6 UI/core can build without the GamePad radio engine.

@@ -8,7 +8,7 @@ The repository defines portable session, media and input contracts and a migrati
 
 ## First hardware trial
 
-The experiment branch now builds native Windows binaries, discovers physical radios, and boots a private QEMU/WHPX guest. The Windows CLI can read the Linux service's idle status with guest networking disabled. The [Windows experiment guide](windows-experiment.md) covers the local packages, build and tests. Device handoff, the Windows service and physical playback are still open.
+The experiment branch now builds native Windows binaries, discovers physical radios, and packages an on-demand Windows service with a private QEMU/WHPX guest. The Windows CLI can read the Linux service's idle status with guest networking disabled. The [Windows experiment guide](windows-experiment.md) covers the local packages, build and tests. Clean-machine SCM installation, device handoff and physical playback are still open.
 
 Windows reported a started TP-Link Wireless Nano USB Adapter, `2357:011e`, plus separate PCIe Wi-Fi and Ethernet controllers on the development machine. Linux's RTL8821AU driver lists this exact USB ID. Barista has a bare-metal GamePad streaming reference for the same driver family. The installed WSL 2.5.7 / Linux 6.6.87.1 configuration has USB/IP client support but disables `CONFIG_RTW88`. The usbipd-win service was absent. Physical pairing and timing over USB/IP remain unverified. [Linux driver table](https://github.com/torvalds/linux/blob/v6.14/drivers/net/wireless/realtek/rtw88/rtw8821au.c) · [Hardware notes](hardware.md) · [Linux playback reference](gamepad-recovery-experiment.md)
 

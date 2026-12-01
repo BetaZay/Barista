@@ -14,6 +14,7 @@
 #ifdef Q_OS_WIN
 #include "../windows/host_inventory.h"
 #include "../windows/guest_status.h"
+#include "../windows/host_service.h"
 #endif
 #ifdef BARISTA_LINUX_CONTROL
 #include <QDBusArgument>
@@ -126,7 +127,11 @@ int Run(int argc, char** argv)
     parser.addOption({"pair", "Pair a GamePad, then keep its session running."});
     parser.addOption({"start", "Connect an already paired GamePad."});
     parser.addOption({"stop", "Stop this user's CLI session in the same desktop login."});
+#ifdef Q_OS_WIN
+    parser.addOption({"prepare", "Enable Windows Hypervisor Platform if needed (requests elevation, never reboots)."});
+#else
     parser.addOption({"prepare", "Prepare required host facilities through Polkit."});
+#endif
     parser.addOption({"diagnostics", "Print the service support report."});
     parser.addOption({{"i", "interface"}, "Wireless adapter (saved GUI adapter or sole adapter by default).", "name"});
     parser.addOption({{"m", "mode"}, "Session mode: real (AppHook) or controller.", "mode", "real"});
@@ -171,10 +176,26 @@ int Run(int argc, char** argv)
     {
         if (action != "status") return fail("--guest-image is only valid with --status.", 2);
         QString result;
+        if (!parser.isSet("guest-image"))
+        {
+            if (const auto installed = windows::InstalledGuestStatus(result); installed.has_value())
+            {
+                if (!*installed) return fail(result);
+                out << result << '\n';
+                return 0;
+            }
+        }
         const QString disk = parser.isSet("guest-image") ? parser.value("guest-image") :
             QCoreApplication::applicationDirPath() + "/../runtime/guest.qcow2";
         if (!windows::ReadGuestStatus(disk, parser.value("qemu"), result))
             return fail(result);
+        out << result << '\n';
+        return 0;
+    }
+    if (action == "prepare")
+    {
+        QString result;
+        if (!windows::PrepareHypervisor(result)) return fail(result);
         out << result << '\n';
         return 0;
     }

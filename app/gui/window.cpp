@@ -952,26 +952,42 @@ Window::Window(bool smokeTest)
     refreshLogs->setObjectName("refreshLogsButton");
 #ifdef Q_OS_WIN
     auto* checkGuest = supportButtons->addButton("Check Linux backend", QDialogButtonBox::ActionRole);
+    auto* prepareGuest = supportButtons->addButton("Set up Windows hypervisor…", QDialogButtonBox::ActionRole);
     auto* guestResult = new QLabel(support);
     guestResult->setWordWrap(true);
     supportLayout->addWidget(guestResult);
     auto* probe = new QProcess(this);
-    connect(checkGuest, &QPushButton::clicked, this, [checkGuest, guestResult, probe] {
+    auto runGuestAction = [checkGuest, prepareGuest, guestResult, probe](const QString& action, const QString& text) {
         checkGuest->setEnabled(false);
-        guestResult->setText("Starting the Linux backend for an offline status check…");
-        probe->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe", {"--status"});
+        prepareGuest->setEnabled(false);
+        guestResult->setText(text);
+        probe->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe", {action});
+    };
+    connect(checkGuest, &QPushButton::clicked, this, [runGuestAction] {
+        runGuestAction("--status", "Starting the Linux backend for an offline status check…");
     });
-    connect(probe, &QProcess::errorOccurred, this, [checkGuest, guestResult, probe](QProcess::ProcessError error) {
+    connect(prepareGuest, &QPushButton::clicked, this, [this, runGuestAction] {
+        if (QMessageBox::question(this, "Set up Windows hypervisor",
+            "Enable Windows Hypervisor Platform if needed? Windows may request administrator access. "
+            "You can restart later if setup requires it.") == QMessageBox::Yes)
+            runGuestAction("--prepare", "Checking Windows Hypervisor Platform…");
+    });
+    connect(probe, &QProcess::errorOccurred, this, [checkGuest, prepareGuest, guestResult, probe](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             checkGuest->setEnabled(true);
+            prepareGuest->setEnabled(true);
             guestResult->setText(probe->errorString());
         }
     });
-    connect(probe, &QProcess::finished, this, [checkGuest, guestResult, probe](int code, QProcess::ExitStatus exit) {
+    connect(probe, &QProcess::finished, this, [checkGuest, prepareGuest, guestResult, probe](int code, QProcess::ExitStatus exit) {
         checkGuest->setEnabled(true);
-        const auto status = QJsonDocument::fromJson(probe->readAllStandardOutput()).object();
+        prepareGuest->setEnabled(true);
+        const auto output = probe->readAllStandardOutput().trimmed();
+        const auto status = QJsonDocument::fromJson(output).object();
         QString errors = QString::fromUtf8(probe->readAllStandardError()).trimmed();
-        if (exit == QProcess::NormalExit && code == 0 && status.contains("phase"))
+        if (exit == QProcess::NormalExit && code == 0 && probe->arguments().contains("--prepare"))
+            guestResult->setText(QString::fromUtf8(output));
+        else if (exit == QProcess::NormalExit && code == 0 && status.contains("phase"))
             guestResult->setText(QString("Linux service %1 · %2").arg(
                 status.value("serviceVersion").toString(), status.value("phase").toString()));
         else guestResult->setText(errors.isEmpty() ? QStringLiteral("Guest status check failed.") : errors);
@@ -1452,7 +1468,16 @@ void Window::ApplyAdapters(const QStringList& interfaces)
         if (ValidAdapterId(interface)) available.push_back(interface);
     available.removeDuplicates();
     available.sort();
-    if (available == m_availableInterfaces) return;
+    if (available == m_availableInterfaces) {
+#ifdef Q_OS_WIN
+        for (const auto& name : available) {
+            const int index = m_interface->findData(name);
+            if (index >= 0 && m_interface->itemText(index) != AdapterLabel(name))
+                m_interface->setItemText(index, AdapterLabel(name));
+        }
+#endif
+        return;
+    }
     const QString selected = InterfaceName(m_interface);
     m_availableInterfaces = available;
     {

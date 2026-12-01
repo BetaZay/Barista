@@ -25,4 +25,5 @@ struct Inventory
 
 Inventory DiscoverRadios();
 QString HostReport(const Inventory& inventory);
+bool PrepareHypervisor(QString& message);
 }

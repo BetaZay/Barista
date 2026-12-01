@@ -8,6 +8,18 @@ for driver in vhci_hcd rtw88_8821au mt76x2u; do
     modprobe "$driver"
     modinfo -F filename "$driver"
 done
+modprobe --resolve-alias 'usb:v2357p011Ed0200dc00dsc00dp00icFFiscFFipFFin00' | grep -Fx rtw88_8821au
+for module in rtw88_8821a mt76x2u; do
+    firmware=$(modinfo -F firmware "$module")
+    test -n "$firmware"
+    for name in $firmware; do
+        test -f "/lib/firmware/$name" || test -f "/lib/firmware/$name.zst" || test -f "/lib/firmware/$name.xz" || {
+            echo "Missing firmware: $name"
+            exit 1
+        }
+        echo "Firmware present: $name"
+    done
+done
 usbip version
 engine=$(dpkg-query -L barista | grep '/barista-engine$')
 hostapd=$(dpkg-query -L barista | grep '/barista-hostapd$')
