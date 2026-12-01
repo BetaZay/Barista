@@ -4,7 +4,7 @@ The native Qt application lists physical USB and built-in Wi-Fi adapters in Sett
 
 ## Local packages
 
-The **offline MSI** contains the Windows frontend, CLI, service worker, QEMU and a standalone Ubuntu disk. It registers the worker as an on-demand LocalService service. A smaller host-only MSI supports radio discovery and diagnostics. For a portable run, keep the offline build's `bin`, `plugins` and `runtime` directories together and open `bin/barista.exe`.
+The **offline MSI** contains the Windows frontend, CLI, service worker, QEMU and a standalone Ubuntu disk. It registers the worker as an on-demand LocalService service. A smaller host-only MSI supports radio discovery and diagnostics. For a portable run, keep the offline build's `bin`, `plugins` and `runtime` directories together and open `bin/Barista.exe`.
 
 Guest startup requires x64 Windows, firmware virtualization and Windows Hypervisor Platform. **Settings → Support → Set up Windows hypervisor** or `barista-cli.exe --prepare` checks the feature and requests elevation to enable it if needed. The command leaves restart timing to the user. WSL and separate VM setup are unnecessary.
 

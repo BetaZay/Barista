@@ -5,8 +5,8 @@
 
 namespace barista::windows
 {
-inline constexpr wchar_t HostServiceName[] = L"BaristaWindowsExperiment";
-inline constexpr auto StatusPipeName = "Barista.WindowsExperiment.Status.v1";
+inline constexpr wchar_t HostServiceName[] = L"Barista";
+inline constexpr auto StatusPipeName = "Barista.Status.v1";
 
 // No value means the experiment is running from a portable directory.
 std::optional<bool> InstalledGuestStatus(QString& result);

@@ -121,7 +121,7 @@ int Run(int argc, char** argv)
     parser.addOption({"interfaces", "List local wireless adapters without contacting the service."});
     parser.addOption({"status", "Show the current session."});
 #ifdef Q_OS_WIN
-    parser.addOption({"guest-image", "Boot a trusted Barista experiment disk for offline --status.", "qcow2"});
+    parser.addOption({"guest-image", "Boot a trusted Barista guest disk for offline --status.", "qcow2"});
     parser.addOption({"qemu", "QEMU executable to use with --guest-image.", "absolute-path"});
 #endif
     parser.addOption({"pair", "Pair a GamePad, then keep its session running."});
