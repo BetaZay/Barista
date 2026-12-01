@@ -7,6 +7,9 @@
 #include <QSysInfo>
 #include <QTimer>
 #include <QVariantMap>
+#ifdef Q_OS_WIN
+#include "../windows/host_inventory.h"
+#endif
 #ifdef BARISTA_LINUX_CONTROL
 #include <QDBusConnection>
 #include <QDBusArgument>
@@ -45,9 +48,13 @@ barista::api::SessionStatus UnavailableStatus(const QString& message)
         .code = barista::api::ErrorCode::Unavailable,
         .message = message.toStdString(),
         .diagnosticCode = "SERVICE_UNAVAILABLE",
+#ifdef Q_OS_WIN
+        .action = "Open Settings → Support to inspect the Windows host and check the experimental Linux backend.",
+#else
         .action = barista::ServiceRecoveryCommand().isEmpty() ? "Real GamePad connections require Linux."
             : ("Check system D-Bus and the installation. Start the installed service with: " +
                 barista::ServiceRecoveryCommand()).toStdString(),
+#endif
     };
     return status;
 }
@@ -178,7 +185,11 @@ void ControlClient::RefreshDiagnostics()
         completed->deleteLater();
     });
 #else
+#ifdef Q_OS_WIN
+    emit Diagnostics(barista::windows::HostReport(barista::windows::DiscoverRadios()), {}, {}, {});
+#else
     emit Diagnostics({}, {}, {}, {});
+#endif
 #endif
 }
 void ControlClient::Stop()

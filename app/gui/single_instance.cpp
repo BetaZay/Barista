@@ -2,9 +2,16 @@
 #include <QLocalSocket>
 #include <QTimer>
 #include <QDebug>
+#include <QCryptographicHash>
 
 SingleInstance::SingleInstance(const QString& path) : m_path(path), m_lock(path + ".lock")
 {
+#ifdef Q_OS_WIN
+    // Windows local servers use named pipes. Keep the profile-specific lock
+    // file on disk and derive a pipe name without directory separators.
+    m_path = QStringLiteral("barista-ui-") + QString::fromLatin1(
+        QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex());
+#endif
     m_lock.setStaleLockTime(0);
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     connect(&m_server,&QLocalServer::newConnection,this,[this] {
@@ -29,7 +36,8 @@ SingleInstance::Result SingleInstance::Start()
         QLocalSocket socket;
         socket.connectToServer(m_path);
         if (!socket.waitForConnected(1000)) { qWarning() << "Barista UI forwarding failed" << socket.errorString(); return Result::Error; }
-        if (socket.write("show\n") != 5 || !socket.waitForBytesWritten(1000)) return Result::Error;
+        if (socket.write("show\n") != 5 ||
+            (socket.bytesToWrite() && !socket.waitForBytesWritten(1000))) return Result::Error;
         return Result::Forwarded;
     }
     // The lock proves no other Barista UI owns this endpoint. Remove only this

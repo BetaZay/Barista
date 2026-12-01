@@ -3,6 +3,10 @@
 The shared C++ contracts are the API. D-Bus, AppHook, and a future VM channel
 are adapters with different trust and serialization needs.
 
+The [proposed Windows release plan](../windows-release-plan.md) applies this
+design to USB radios, investigates native Windows access to built-in Wi-Fi,
+and defines clean-install and physical GamePad tests.
+
 ## Current transport matrix
 
 | Transport | Control | Video/audio | Input | Scope | State |

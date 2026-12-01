@@ -1,4 +1,11 @@
 #include "window.h"
+#ifdef Q_OS_WIN
+#include "../windows/host_inventory.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QUuid>
+#endif
 #include "../service_integration.h"
 #include "desktop_streamer.h"
 #include "desktop_backend.h"
@@ -145,9 +152,18 @@ protected:
 
 enum class Tone { Neutral, Good, Warning, Bad };
 
+bool ValidAdapterId(const QString& name)
+{
+#ifdef Q_OS_WIN
+    const QUuid id(name);
+    if (!id.isNull() && id.toString() == name) return true;
+#endif
+    return barista::api::ValidInterfaceName(name.toStdString());
+}
+
 QString InterfaceName(const QComboBox* combo)
 {
-    if (combo->isEditable() && barista::api::ValidInterfaceName(combo->currentText().toStdString()))
+    if (combo->isEditable() && ValidAdapterId(combo->currentText()))
         return combo->currentText();
     if (combo->isEditable() && combo->currentIndex() >= 0 &&
         combo->currentText() != combo->itemText(combo->currentIndex()))
@@ -160,7 +176,7 @@ void SelectInterface(QComboBox* combo, const QString& interface)
 {
     const int index = combo->findData(interface);
     if (index >= 0) combo->setCurrentIndex(index);
-    else if (barista::api::ValidInterfaceName(interface.toStdString())) {
+    else if (ValidAdapterId(interface)) {
         combo->addItem(interface + " (saved adapter)",interface);
         combo->setCurrentIndex(combo->count() - 1);
     }
@@ -179,7 +195,7 @@ bool IsWifiInterface(const QNetworkInterface& interface)
 #endif
 }
 
-QString AdapterLabel(const QString& interface)
+QString LinuxAdapterLabel(const QString& interface)
 {
     const QString device = QFileInfo("/sys/class/net/" + interface + "/device").canonicalFilePath();
     const QString driver = QFileInfo("/sys/class/net/" + interface + "/device/driver").canonicalFilePath();
@@ -547,9 +563,7 @@ Window::Window(bool smokeTest)
     m_interface->setMinimumContentsLength(12);
     m_interface->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     if (smokeTest) m_availableInterfaces = {"wlan0"};
-    else for (const auto& interface : QNetworkInterface::allInterfaces())
-        if (IsWifiInterface(interface))
-            m_availableInterfaces.push_back(interface.name());
+    else m_availableInterfaces = DiscoverAdapterNames();
     for (const auto& interface : m_availableInterfaces)
         m_interface->addItem(AdapterLabel(interface),interface);
     if (!m_interface->count()) m_interface->addItem("No Wi-Fi adapters found");
@@ -608,7 +622,7 @@ Window::Window(bool smokeTest)
         QSettings settings;
         SelectInterface(m_interface,settings.value("interface",InterfaceName(m_interface)).toString());
         if (!m_availableInterfaces.contains(InterfaceName(m_interface)) &&
-            barista::api::ValidInterfaceName(InterfaceName(m_interface).toStdString()))
+            ValidAdapterId(InterfaceName(m_interface)))
             m_interface->setItemText(m_interface->currentIndex(),InterfaceName(m_interface) + " (unavailable)");
         m_mode->setCurrentIndex(std::max(0,m_mode->findData(settings.value("mode","real"))));
         m_country->setText(settings.value("regulatoryCountry",SuggestedRegulatoryCountry()).toString().toUpper());
@@ -936,6 +950,33 @@ Window::Window(bool smokeTest)
     m_saveDiagnostics->setObjectName("saveDiagnosticsButton");
     auto* refreshLogs = supportButtons->addButton("Refresh",QDialogButtonBox::ActionRole);
     refreshLogs->setObjectName("refreshLogsButton");
+#ifdef Q_OS_WIN
+    auto* checkGuest = supportButtons->addButton("Check Linux backend", QDialogButtonBox::ActionRole);
+    auto* guestResult = new QLabel(support);
+    guestResult->setWordWrap(true);
+    supportLayout->addWidget(guestResult);
+    auto* probe = new QProcess(this);
+    connect(checkGuest, &QPushButton::clicked, this, [checkGuest, guestResult, probe] {
+        checkGuest->setEnabled(false);
+        guestResult->setText("Starting the Linux backend for an offline status check…");
+        probe->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe", {"--status"});
+    });
+    connect(probe, &QProcess::errorOccurred, this, [checkGuest, guestResult, probe](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            checkGuest->setEnabled(true);
+            guestResult->setText(probe->errorString());
+        }
+    });
+    connect(probe, &QProcess::finished, this, [checkGuest, guestResult, probe](int code, QProcess::ExitStatus exit) {
+        checkGuest->setEnabled(true);
+        const auto status = QJsonDocument::fromJson(probe->readAllStandardOutput()).object();
+        QString errors = QString::fromUtf8(probe->readAllStandardError()).trimmed();
+        if (exit == QProcess::NormalExit && code == 0 && status.contains("phase"))
+            guestResult->setText(QString("Linux service %1 · %2").arg(
+                status.value("serviceVersion").toString(), status.value("phase").toString()));
+        else guestResult->setText(errors.isEmpty() ? QStringLiteral("Guest status check failed.") : errors);
+    });
+#endif
     supportLayout->addWidget(supportButtons);
     advancedLayout->addWidget(support);
     m_viewLog->setEnabled(false);
@@ -1336,7 +1377,7 @@ void Window::Quit()
 bool Window::ConfirmWifi(bool pairing, const QString& interface)
 {
     RefreshAdapters();
-    if (!barista::api::ValidInterfaceName(interface.toStdString()) || !m_availableInterfaces.contains(interface)) {
+    if (!ValidAdapterId(interface) || !m_availableInterfaces.contains(interface)) {
         m_message->setText("Choose an available Wi-Fi adapter in Settings → General first."); m_message->show(); return false;
     }
     QMessageBox warning(QMessageBox::Warning, pairing ? "Pair your GamePad?" : "Start Barista?",
@@ -1373,21 +1414,42 @@ void Window::RefreshDiagnostics()
     if (!m_smokeTest) m_client.RefreshDiagnostics();
 }
 
+QStringList Window::DiscoverAdapterNames()
+{
+#ifdef Q_OS_WIN
+    const auto inventory = barista::windows::DiscoverRadios();
+    m_windowsAdapterLabels.clear();
+    for (auto it = inventory.radios.cbegin(); it != inventory.radios.cend(); ++it)
+        m_windowsAdapterLabels.insert(it.key(), it.value().Label());
+    return m_windowsAdapterLabels.keys();
+#else
+    QStringList names;
+    for (const auto& adapter : QNetworkInterface::allInterfaces())
+        if (IsWifiInterface(adapter)) names.push_back(adapter.name());
+    return names;
+#endif
+}
+
+QString Window::AdapterLabel(const QString& name) const
+{
+#ifdef Q_OS_WIN
+    return m_windowsAdapterLabels.value(name, name);
+#else
+    return LinuxAdapterLabel(name);
+#endif
+}
+
 void Window::RefreshAdapters()
 {
     if (m_lastStatus.running || m_lastStatus.busy || m_pending) return;
-    QStringList interfaces;
-    if (m_smokeTest) interfaces = m_availableInterfaces;
-    else for (const auto& interface : QNetworkInterface::allInterfaces())
-        if (IsWifiInterface(interface)) interfaces.push_back(interface.name());
-    ApplyAdapters(interfaces);
+    ApplyAdapters(m_smokeTest ? m_availableInterfaces : DiscoverAdapterNames());
 }
 
 void Window::ApplyAdapters(const QStringList& interfaces)
 {
     QStringList available;
     for (const auto& interface : interfaces)
-        if (barista::api::ValidInterfaceName(interface.toStdString())) available.push_back(interface);
+        if (ValidAdapterId(interface)) available.push_back(interface);
     available.removeDuplicates();
     available.sort();
     if (available == m_availableInterfaces) return;
@@ -1398,7 +1460,7 @@ void Window::ApplyAdapters(const QStringList& interfaces)
         m_interface->clear();
         for (const auto& interface : available)
             m_interface->addItem(AdapterLabel(interface),interface);
-        if (barista::api::ValidInterfaceName(selected.toStdString())) {
+        if (ValidAdapterId(selected)) {
             if (!available.contains(selected)) m_interface->addItem(selected + " (unavailable)",selected);
             m_interface->setCurrentIndex(m_interface->findData(selected));
         }

@@ -1,5 +1,6 @@
 #pragma once
 #include <QMainWindow>
+#include <QMap>
 #include "api/types.h"
 #include "control_client.h"
 class DesktopStreamer;
@@ -86,6 +87,11 @@ private:
     QString m_operationError;
     QString m_logDirectory, m_supportReport;
     QStringList m_availableInterfaces;
+    QStringList DiscoverAdapterNames();
+    QString AdapterLabel(const QString& name) const;
+#ifdef Q_OS_WIN
+    QMap<QString, QString> m_windowsAdapterLabels;
+#endif
     QString m_appLogoSource;
     bool m_pending = false;
     bool m_pairingRequested = false;

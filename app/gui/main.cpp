@@ -32,7 +32,11 @@ int main(int argc,char** argv)
     const bool smoke = app.arguments().contains("--smoke-test");
     std::unique_ptr<SingleInstance> instance;
     if (!smoke) {
+#ifdef Q_OS_WIN
+        const auto runtime = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+#else
         const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+#endif
         if (runtime.isEmpty() || !QDir().mkpath(runtime)) { qCritical("Cannot create the user runtime directory"); return 1; }
         instance = std::make_unique<SingleInstance>(runtime + "/barista-ui");
         const auto result = instance->Start();

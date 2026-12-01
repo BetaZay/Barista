@@ -11,6 +11,10 @@
 #include <QTimer>
 #include <csignal>
 #include <string_view>
+#ifdef Q_OS_WIN
+#include "../windows/host_inventory.h"
+#include "../windows/guest_status.h"
+#endif
 #ifdef BARISTA_LINUX_CONTROL
 #include <QDBusArgument>
 #include <QDBusConnection>
@@ -115,6 +119,10 @@ int Run(int argc, char** argv)
     parser.addOption({"list", "List saved GamePads and wireless adapters."});
     parser.addOption({"interfaces", "List local wireless adapters without contacting the service."});
     parser.addOption({"status", "Show the current session."});
+#ifdef Q_OS_WIN
+    parser.addOption({"guest-image", "Boot a trusted Barista experiment disk for offline --status.", "qcow2"});
+    parser.addOption({"qemu", "QEMU executable to use with --guest-image.", "absolute-path"});
+#endif
     parser.addOption({"pair", "Pair a GamePad, then keep its session running."});
     parser.addOption({"start", "Connect an already paired GamePad."});
     parser.addOption({"stop", "Stop this user's CLI session in the same desktop login."});
@@ -156,6 +164,38 @@ int Run(int argc, char** argv)
     QString code = parser.value("code");
     if (parser.isSet("code") && !api::ParsePairCode(code.toStdString()))
         return fail("--code must contain exactly four digits, each 0..3.", 2);
+#ifdef Q_OS_WIN
+    if (parser.isSet("qemu") && !parser.isSet("guest-image"))
+        return fail("--qemu requires --guest-image.", 2);
+    if (parser.isSet("guest-image") || action == "status")
+    {
+        if (action != "status") return fail("--guest-image is only valid with --status.", 2);
+        QString result;
+        const QString disk = parser.isSet("guest-image") ? parser.value("guest-image") :
+            QCoreApplication::applicationDirPath() + "/../runtime/guest.qcow2";
+        if (!windows::ReadGuestStatus(disk, parser.value("qemu"), result))
+            return fail(result);
+        out << result << '\n';
+        return 0;
+    }
+    if (action == "interfaces" || action == "list" || action == "diagnostics")
+    {
+        const auto inventory = windows::DiscoverRadios();
+        if (action == "diagnostics")
+            out << windows::HostReport(inventory);
+        else
+        {
+            out << "Wireless adapters:\n";
+            for (auto it = inventory.radios.cbegin(); it != inventory.radios.cend(); ++it)
+                out << "  " << it.key() << "  " << it.value().Label() << '\n';
+            if (inventory.radios.isEmpty() && inventory.error.isEmpty()) out << "  None found.\n";
+            if (action == "list") out << "Saved GamePads: Windows session backend unavailable.\n";
+        }
+        if (!inventory.error.isEmpty()) return fail(inventory.error);
+        return 0;
+    }
+    return fail("The experimental Windows build supports adapter discovery and host diagnostics. GamePad sessions are unavailable.");
+#else
     const auto interfaces = Interfaces();
     if (action == "interfaces" || action == "list")
     {
@@ -269,6 +309,7 @@ int Run(int argc, char** argv)
     if (!checked(Call(systemBus, "StopSession"))) result = 1;
     // The service also tears down the worker if this D-Bus owner disappears.
     return result;
+#endif
 #endif
 }
 }

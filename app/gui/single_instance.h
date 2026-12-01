@@ -9,6 +9,7 @@ class SingleInstance : public QObject {
 public:
     enum class Result { Primary, Forwarded, Error };
     explicit SingleInstance(const QString& path);
+    QString ServerName() const { return m_path; }
     Result Start();
 signals:
     void ShowRequested();
