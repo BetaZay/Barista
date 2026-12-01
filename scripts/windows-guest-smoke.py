@@ -15,13 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 GUEST = ROOT / "packaging" / "windows" / "guest"
 
 
-def make_seed(output):
+def make_seed(output, engine=None):
     files = []
     for source, destination in (
         (ROOT / "install.sh", "/opt/barista-test/install.sh"),
         (GUEST / "prepare.sh", "/opt/barista-test/prepare.sh"),
         (GUEST / "check.sh", "/opt/barista-test/check.sh"),
         (GUEST / "status.py", "/opt/barista-test/status.py"),
+        (GUEST / "radio.py", "/opt/barista-test/radio.py"),
         (GUEST / "check.service", "/etc/systemd/system/barista-guest-check.service"),
     ):
         files.append({"path": destination, "permissions": "0644",
@@ -37,6 +38,8 @@ def make_seed(output):
         data = content.encode()
         image.add_fp(io.BytesIO(data), len(data), "/" + name.upper().replace("-", "_") + ".;1",
                      rr_name=name)
+    if engine:
+        image.add_file(str(engine.resolve(strict=True)), "/ENGINE.;1", rr_name="barista-engine")
     image.write(str(output))
     image.close()
 
@@ -62,6 +65,7 @@ def main():
     parser.add_argument("--sha256", required=True, help="digest from an authenticated Ubuntu manifest")
     parser.add_argument("--output", required=True, type=Path, help="new directory for this trial")
     parser.add_argument("--qemu-dir", type=Path, default=Path("C:/Program Files/qemu"))
+    parser.add_argument("--engine", type=Path, help="Linux x64 Barista engine built from this checkout")
     args = parser.parse_args()
     base = args.base.resolve(strict=True)
     with base.open("rb") as stream:
@@ -70,7 +74,7 @@ def main():
         parser.error("base image SHA-256 mismatch")
     work = args.output.resolve()
     work.mkdir(parents=True, exist_ok=False)
-    make_seed(work / "seed.iso")
+    make_seed(work / "seed.iso", args.engine)
     qemu = args.qemu_dir.resolve()
     subprocess.run([str(qemu / "qemu-img.exe"), "create", "-q", "-f", "qcow2", "-F", "qcow2",
                     "-b", str(base), "guest.qcow2", "16G"], cwd=work, check=True)

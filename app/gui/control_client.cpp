@@ -47,10 +47,11 @@ barista::api::SessionStatus UnavailableStatus(const QString& message)
     status.error = barista::api::Error{
         .code = barista::api::ErrorCode::Unavailable,
         .message = message.toStdString(),
-        .diagnosticCode = "SERVICE_UNAVAILABLE",
 #ifdef Q_OS_WIN
-        .action = "Open Settings → Support to inspect the Windows host and check the experimental Linux backend.",
+        .diagnosticCode = "WINDOWS_RADIO_SESSION_UNAVAILABLE",
+        .action = "Settings → Support can test the Linux service. Pairing requires a running session with a physical Wi-Fi adapter.",
 #else
+        .diagnosticCode = "SERVICE_UNAVAILABLE",
         .action = barista::ServiceRecoveryCommand().isEmpty() ? "Real GamePad connections require Linux."
             : ("Check system D-Bus and the installation. Start the installed service with: " +
                 barista::ServiceRecoveryCommand()).toStdString(),
@@ -241,7 +242,11 @@ void ControlClient::Call(const QString& method, const QVariantList& arguments)
     });
 #else
     Q_UNUSED(method); Q_UNUSED(arguments);
+#ifdef Q_OS_WIN
+    emit Status(UnavailableStatus("This Windows build can check the Linux service. GamePad radio sessions are not available in the app yet."));
+#else
     emit Status(UnavailableStatus("No radio/service backend is implemented on this platform yet."));
+#endif
 #endif
 }
 

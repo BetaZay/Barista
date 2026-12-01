@@ -3,6 +3,14 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 trap 'poweroff' EXIT
 sh /opt/barista-test/install.sh stable
+seed=$(mktemp -d)
+mount -o ro /dev/disk/by-label/cidata "$seed"
+if [ -f "$seed/barista-engine" ]; then
+    engine=$(dpkg-query -L barista | grep '/barista-engine$')
+    install -m 0755 "$seed/barista-engine" "$engine"
+fi
+umount "$seed"
+rmdir "$seed"
 apt-get install -y --no-install-recommends linux-image-virtual-hwe-24.04 linux-tools-generic-hwe-24.04 \
     linux-firmware-realtek linux-firmware-mediatek wireless-regdb
 systemctl enable barista-guest-check.service

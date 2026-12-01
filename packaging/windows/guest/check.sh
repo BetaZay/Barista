@@ -2,6 +2,10 @@
 set -eu
 trap 'poweroff' EXIT
 exec > /dev/ttyS1 2>&1
+if [ -e /sys/firmware/qemu_fw_cfg/by_name/opt/barista/busid/raw ]; then
+    python3 /opt/barista-test/radio.py
+    exit $?
+fi
 uname -r
 dpkg-query -W barista
 for driver in vhci_hcd rtw88_8821au mt76x2u; do

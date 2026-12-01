@@ -2525,7 +2525,7 @@ private:
 		return false;
 	}
 
-	bool SendHostapdControlCommand(const std::string& command, std::string& response)
+	bool SendHostapdControlCommand(const std::string& command, std::string& response, int wait_seconds)
 	{
 		const std::string server_path = std::string(kHostapdControlPath) + "/" + m_ap_interface;
 		if (server_path.size() >= sizeof(sockaddr_un{}.sun_path))
@@ -2580,14 +2580,17 @@ private:
 			return false;
 		}
 
-		fd_set set;
-		FD_ZERO(&set);
-		FD_SET(fd, &set);
-		timeval tv{};
-		tv.tv_sec = 1;
-		tv.tv_usec = 0;
-		const int ready = select(fd + 1, &set, nullptr, nullptr, &tv);
-		if (ready <= 0 || !FD_ISSET(fd, &set))
+		int ready = 0;
+		for (int second = 0; second < wait_seconds && !is_stop_requested(); ++second)
+		{
+			fd_set set;
+			FD_ZERO(&set);
+			FD_SET(fd, &set);
+			timeval tv{1, 0};
+			ready = select(fd + 1, &set, nullptr, nullptr, &tv);
+			if (ready != 0) break;
+		}
+		if (ready <= 0)
 		{
 			::unlink(local.sun_path);
 			close(fd);
@@ -2644,7 +2647,12 @@ private:
 
 	bool ArmWpsPinCommand(const std::string& command, const std::string& label, std::string& error)
 	{
-		for (int attempt = 0; attempt < 8; ++attempt)
+		std::error_code ec;
+		const auto device = std::filesystem::canonical(std::filesystem::path("/sys/class/net") / m_ap_interface / "device", ec);
+		const bool forwarded = !ec && std::any_of(device.begin(), device.end(), [](const auto& component) {
+			return component.string().starts_with("vhci_hcd.");
+		});
+		for (int attempt = 0; attempt < (forwarded ? 1 : 8); ++attempt)
 		{
 			if (is_stop_requested())
 			{
@@ -2653,7 +2661,7 @@ private:
 			}
 			std::string response;
 			Log("hostapd-ctrl: " + label + " attempt=" + std::to_string(attempt + 1));
-			if (SendHostapdControlCommand(command, response))
+			if (SendHostapdControlCommand(command, response, forwarded ? 60 : 1))
 			{
 				Log("hostapd-ctrl: " + label + " response='" + response + "'");
 				if (response.find("FAIL") != std::string::npos)

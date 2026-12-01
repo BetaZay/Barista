@@ -953,16 +953,32 @@ Window::Window(bool smokeTest)
 #ifdef Q_OS_WIN
     auto* checkGuest = supportButtons->addButton("Check Linux backend", QDialogButtonBox::ActionRole);
     auto* prepareGuest = supportButtons->addButton("Set up Windows hypervisor…", QDialogButtonBox::ActionRole);
+    auto* usbSetup = supportButtons->addButton("Set up USB support…", QDialogButtonBox::ActionRole);
+    const QString usbScript = QCoreApplication::applicationDirPath() + "/../runtime/usb/setup-usb.ps1";
+    usbSetup->setVisible(QFileInfo::exists(usbScript));
     auto* guestResult = new QLabel(support);
     guestResult->setWordWrap(true);
     supportLayout->addWidget(guestResult);
     auto* probe = new QProcess(this);
-    auto runGuestAction = [checkGuest, prepareGuest, guestResult, probe](const QString& action, const QString& text) {
-        checkGuest->setEnabled(false);
-        prepareGuest->setEnabled(false);
+    auto setActionsEnabled = [checkGuest, prepareGuest, usbSetup](bool enabled) {
+        checkGuest->setEnabled(enabled);
+        prepareGuest->setEnabled(enabled);
+        usbSetup->setEnabled(enabled);
+    };
+    auto runGuestAction = [setActionsEnabled, guestResult, probe](const QString& action, const QString& text) {
+        setActionsEnabled(false);
         guestResult->setText(text);
         probe->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe", {action});
     };
+    connect(usbSetup, &QPushButton::clicked, this, [this, setActionsEnabled, usbScript, probe, guestResult] {
+        if (QMessageBox::question(this, "Set up USB support",
+            "Install usbipd-win for USB Wi-Fi adapters? Windows may request administrator access.") != QMessageBox::Yes)
+            return;
+        setActionsEnabled(false);
+        guestResult->setText("Checking USB support…");
+        probe->start(qEnvironmentVariable("SystemRoot") + "/System32/WindowsPowerShell/v1.0/powershell.exe",
+            {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", usbScript});
+    });
     connect(checkGuest, &QPushButton::clicked, this, [runGuestAction] {
         runGuestAction("--status", "Starting the Linux backend for an offline status check…");
     });
@@ -972,23 +988,22 @@ Window::Window(bool smokeTest)
             "You can restart later if setup requires it.") == QMessageBox::Yes)
             runGuestAction("--prepare", "Checking Windows Hypervisor Platform…");
     });
-    connect(probe, &QProcess::errorOccurred, this, [checkGuest, prepareGuest, guestResult, probe](QProcess::ProcessError error) {
+    connect(probe, &QProcess::errorOccurred, this, [setActionsEnabled, guestResult, probe](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
-            checkGuest->setEnabled(true);
-            prepareGuest->setEnabled(true);
+            setActionsEnabled(true);
             guestResult->setText(probe->errorString());
         }
     });
-    connect(probe, &QProcess::finished, this, [checkGuest, prepareGuest, guestResult, probe](int code, QProcess::ExitStatus exit) {
-        checkGuest->setEnabled(true);
-        prepareGuest->setEnabled(true);
+    connect(probe, &QProcess::finished, this, [setActionsEnabled, guestResult, probe](int code, QProcess::ExitStatus exit) {
+        setActionsEnabled(true);
         const auto output = probe->readAllStandardOutput().trimmed();
         const auto status = QJsonDocument::fromJson(output).object();
         QString errors = QString::fromUtf8(probe->readAllStandardError()).trimmed();
-        if (exit == QProcess::NormalExit && code == 0 && probe->arguments().contains("--prepare"))
+        if (exit == QProcess::NormalExit && code == 0 &&
+            (probe->arguments().contains("--prepare") || probe->arguments().contains("-File")))
             guestResult->setText(QString::fromUtf8(output));
         else if (exit == QProcess::NormalExit && code == 0 && status.contains("phase"))
-            guestResult->setText(QString("Linux service %1 · %2").arg(
+            guestResult->setText(QString("Linux service %1 · %2 during the check. The test guest has shut down.").arg(
                 status.value("serviceVersion").toString(), status.value("phase").toString()));
         else guestResult->setText(errors.isEmpty() ? QStringLiteral("Guest status check failed.") : errors);
     });
@@ -1606,6 +1621,9 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     if (activating) {
         sessionText = "● Starting service"; sessionTone = Tone::Warning;
         hint = "Starting Barista in the background…";
+    } else if (!available && status.error && status.error->diagnosticCode == "WINDOWS_RADIO_SESSION_UNAVAILABLE") {
+        sessionText = "● GamePad pairing unavailable";
+        hint = "The Windows app can run a Linux service check in Settings → Support.";
     } else if (!available) {
         sessionText = "● Service unavailable"; sessionTone = Tone::Bad;
         hint = "Automatic startup did not complete. Open Settings → Support to retry.";
