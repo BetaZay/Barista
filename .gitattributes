@@ -1,0 +1,6 @@
+# These files are executed by Linux or applied to the pinned Linux hostapd tree,
+# including when the guest is built from a Windows checkout.
+*.sh text eol=lf
+packaging/linux/service-ready text eol=lf
+third_party/hostapd-drc/hostapd.config text eol=lf
+third_party/hostapd-drc/patches/*.patch text eol=lf
