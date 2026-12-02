@@ -125,6 +125,20 @@ Pass `-DBARISTA_USBIPD_MSI=<path to usbipd-win_5.3.0_x64.msi>` to include the op
 
 ## Rebuild the offline fixture
 
+For a release candidate, use the Debian package built and tested from the same
+commit as the Windows binaries. Take the base image digest and Ubuntu APT
+snapshot from the [guest workflow](../.github/workflows/windows-guest.yml).
+For example, with `$deb` set to the package path and `$debVersion` to its full
+Debian version (including `-1`), the release path can also run locally.
+
+```powershell
+python scripts/windows-guest-smoke.py --base C:/images/noble.img --sha256 $digest --package $deb --package-version $debVersion --apt-snapshot $snapshot --gamepad-qp 28 --output build-win-offline/guest/provision --standalone build-win-offline/guest/guest.qcow2
+```
+
+This checks the flattened disk through the same private control channel the
+Windows service uses, with a fresh state volume and networking disabled. The
+following procedure exercises the older published Linux Stable fixture.
+
 1. Obtain a Canonical Ubuntu 24.04 amd64 cloud image and its signed SHA256SUMS. Verify the manifest with Canonical's cloud image keyring and supply the verified image digest to the script. The reference base digest was `04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94`. [Ubuntu cloud images](https://cloud-images.ubuntu.com/noble/)
 2. On the developer machine, use Python 3.11+, pycdlib, QEMU for Windows and WHPX. The first boot uses outbound networking to install the signed Barista Stable package, Ubuntu HWE kernel, firmware and USB/IP tools into a fresh overlay. The second boot disables networking, loads the USB/IP, RTL8821AU and MediaTek MT76x2U drivers, starts the real service and calls GetStatus. Both boots power off. Logs and the writable test disk stay under the newly created output directory.
 
@@ -138,7 +152,7 @@ build-win-offline/standalone/bin/barista-cli.exe --status
 cpack --config build-win-offline/CPackConfig.cmake -C Release -G WIX -B build-win-offline/release
 ```
 
-The flattened disk can move independently of its downloaded base. The fixture includes Ubuntu's virtual HWE kernel and the Realtek and MediaTek firmware packages. The offline check resolves USB ID `2357:011e` to the driver and verifies firmware files for both driver families. The guest build uses the signed packages available at provisioning time. Production release work includes pinning the complete dependency set, publishing third-party notices and source materials, and exercising install, update and rollback on clean Windows Home and Pro PCs.
+The flattened disk can move independently of its downloaded base. The fixture includes Ubuntu's virtual HWE kernel and the Realtek and MediaTek firmware packages. The offline check resolves USB ID `2357:011e` to the driver and verifies firmware files for both driver families. The legacy fixture uses the signed packages available at provisioning time. Remaining release work includes publishing third-party notices and source materials, and exercising install, update and rollback on clean Windows Home and Pro PCs.
 
 ## Observed on the development PC
 

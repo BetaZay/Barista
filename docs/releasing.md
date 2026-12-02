@@ -93,8 +93,8 @@ receive a new build number rather than replacing an existing package.
 
 ## Archive, promotion, and deployment
 
-Only code-changing main pushes after **CI required** succeeds supply new
-packages to the protected reusable publisher. It validates native package
+Code-changing pushes and manually dispatched full Continuous runs on `main`
+supply new packages to the protected publisher after **CI required** succeeds. It validates native package
 versions, signs packages/metadata, and archives packages plus a signed
 `build.json` at `build-major.minor.build`. The manifest contains unsigned input
 hashes, final package hashes, the source commit, and originating workflow run.
