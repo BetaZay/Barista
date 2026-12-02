@@ -16,6 +16,7 @@ public:
     void close();
     bool running() const { return m_process.state() != QProcess::NotRunning; }
     QJsonObject appHook() const;
+    void resolveAppHookClient(QJsonObject& status, const QString& ownerSid) const;
 
 private:
     bool receive(QJsonObject& reply, int timeoutMs, QString& error);

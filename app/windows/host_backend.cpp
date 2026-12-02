@@ -88,6 +88,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, const QString& method, con
         {
             if (!guestCall(method, value, error)) { close(); return Fail(error); }
             auto status = value.toObject();
+            m_guest.resolveAppHookClient(status, sid);
             status["available"] = true;
             status["interface"] = m_adapter;
             status["windowsSessionId"] = m_sessionId;

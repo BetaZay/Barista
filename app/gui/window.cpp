@@ -1874,7 +1874,7 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         m_appSocket->setText("Internal controller bridge");
     } else if (appConnected) {
         m_appName->setText(appName.isEmpty() ? "Connected application" : appName);
-        m_appName->setToolTip(QString("Process ID: %1").arg(appPid));
+        m_appName->setToolTip(appPid > 0 ? QString("Process ID: %1").arg(appPid) : QString{});
         SetTone(m_appName, Tone::Good, true);
         m_appLock->setText(QString("Locked by %1").arg(appName.isEmpty() ? "active app" : appName));
         SetTone(m_appLock, Tone::Good, false);
