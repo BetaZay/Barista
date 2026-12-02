@@ -1,5 +1,6 @@
 #include "guest_session.h"
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -145,9 +146,10 @@ GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& 
     return outcome;
 }
 
-bool GuestSession::close()
+bool GuestSession::close(int timeoutMs, QString* error)
 {
     bool cleanShutdown = false;
+    if (error && !running()) *error = "The guest exited before receiving shutdown.";
     if (running())
     {
         // On service shutdown the cancellation flag is set. Send the request
@@ -155,9 +157,26 @@ bool GuestSession::close()
         QJsonObject req{{"version",1},{"method","Shutdown"},{"id",QUuid::createUuid().toString(QUuid::Id128)}};
         m_process.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + '\n');
         if (m_process.bytesToWrite()) m_process.waitForBytesWritten(1000);
-        if (!running() || m_process.waitForFinished(20000))
+        QDeadlineTimer deadline(timeoutMs);
+        while (running() && !deadline.hasExpired())
+        {
+            // Keep service stop within its SCM wait hint even during setup.
+            if (m_stopping && deadline.remainingTime() > 20000) deadline.setRemainingTime(20000);
+            m_process.waitForFinished(500);
+        }
+        if (running())
+        {
+            if (error) *error = "Timed out while waiting for Linux to power off.";
+            m_process.kill();
+            m_process.waitForFinished(5000);
+        }
+        else
+        {
             cleanShutdown = m_process.exitStatus() == QProcess::NormalExit && m_process.exitCode() == 0;
-        else { m_process.kill(); m_process.waitForFinished(5000); }
+            if (error && !cleanShutdown)
+                *error = QStringLiteral("QEMU exited with code %1. %2").arg(m_process.exitCode()).arg(
+                    QString::fromLocal8Bit(m_process.readAllStandardError().right(512)).trimmed());
+        }
     }
     if (m_job) CloseHandle(m_job);
     m_console.stop();

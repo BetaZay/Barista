@@ -55,9 +55,10 @@ QJsonObject HostBackend::initializeGuest(const QString& sid)
     if (!m_guest.start({}, disk, error)) return Fail(error);
     QJsonValue reply;
     const bool received = guestCall("GetStatus", reply, error);
-    const bool cleanShutdown = m_guest.close();
+    QString shutdownError;
+    const bool cleanShutdown = m_guest.close(120000, &shutdownError);
     if (!received) return Fail(error);
-    if (!cleanShutdown) return Fail("The Linux backend did not shut down cleanly. Retry setup.");
+    if (!cleanShutdown) return Fail("The Linux backend did not shut down cleanly. " + shutdownError);
     const auto status = reply.toObject();
     const auto needsPairing = status.value("needsPairing");
     if (status.value("phase").toString() != "idle" || !needsPairing.isBool() ||

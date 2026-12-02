@@ -39,7 +39,7 @@ bool GuestSession::start(const QString& busId, const QString& stateFile, QString
     m_process.start(QCoreApplication::applicationFilePath(), {"--fake-guest"});
     return m_process.waitForStarted(2000);
 }
-bool GuestSession::close()
+bool GuestSession::close(int, QString*)
 {
     if (running())
     {
