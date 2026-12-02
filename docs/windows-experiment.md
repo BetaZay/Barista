@@ -75,6 +75,15 @@ release encoder's decoded output measured 36.74 dB pooled luma PSNR against
 that input. Clouds and fine lettering lost detail in the offline decode of
 these title-screen frames.
 
+Encoding those same four Wind Waker frames at QP28 improved luma PSNR by
+3.0–3.3 dB per frame against Cemu's original picture. The encoded pictures
+totaled 72,282 bytes at QP28 and 47,609 bytes at QP32. These measurements
+come from decoding the encoded frames locally, before transmission to the pad.
+The QP28 trial MSI reconnected the saved GamePad on the Nano and resumed the
+same running Wind Waker process. Across eight live timing samples, all 2,319
+frames encoded within 16.7 ms, with a maximum of 8.54 ms. The guest reported
+zero UDP send errors and 165 resync requests by the end of the observation.
+
 ## Build the host
 
 Use a Visual Studio 2022 x64 developer PowerShell, the Windows SDK, CMake, Ninja and the Qt 6 MSVC kit with Widgets, Network, SVG and Multimedia. The reference build used Qt 6.8.3. Point `Qt6_ROOT` at the kit directory.
