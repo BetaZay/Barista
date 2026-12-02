@@ -1188,3 +1188,12 @@ Windows service and QEMU process were running and usbipd still listed the
 Nano as attached. Both guest status and media diagnostics stopped replying.
 Restarting the Barista service restored the saved pad and the same Cemu
 process at QP28. The cause of this guest or control-path stall remains open.
+
+The follow-up installer retained QP28 and corrected weak, coherent luma
+changes during a fade. The decoded gray test now advanced on all 96 source
+steps and reached black on the first black frame. The player accepted fades
+and menu transitions on the physical GamePad for this trial. Wind Waker
+stayed open through the upgrade. Across six live timing samples, all 1,735
+frames encoded within 7.93 ms. The independent guest heartbeat advanced at
+five-second intervals through the first 65 seconds of observed playback.
+This short trial leaves long-session freeze reliability open.
