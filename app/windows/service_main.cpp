@@ -113,8 +113,10 @@ DWORD Exchange(HANDLE pipe, HANDLE event, HostBackend& backend)
         if (request.value("method").isString() && request.value("args").isArray())
         {
             const QString sid = CallerSid(pipe);
+            ULONG clientPid = 0;
+            GetNamedPipeClientProcessId(pipe, &clientPid);
             reply = sid.isEmpty() ? Error("Unable to verify the Windows caller.")
-                                  : backend.dispatch(sid, request.value("method").toString(), request.value("args").toArray());
+                                  : backend.dispatch(sid, clientPid, request.value("method").toString(), request.value("args").toArray());
         }
     }
 

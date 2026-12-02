@@ -6,67 +6,18 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QRandomGenerator>
-#include <QScopeGuard>
 #include <QTcpServer>
 #include <QUuid>
-#include <QtEndian>
-#include <winsock2.h>
 #include <windows.h>
-#include <iphlpapi.h>
-#include <sddl.h>
-#include <vector>
 
 namespace barista::windows
 {
 GuestSession::~GuestSession() { close(); }
 
-QJsonObject GuestSession::appHook() const
+QJsonObject GuestSession::appHook(quint32 pipeClientPid)
 {
+    m_appHookClients.remember(pipeClientPid);
     return {{"port", m_mediaPort}, {"token", QString::fromLatin1(m_mediaToken)}};
-}
-
-void GuestSession::resolveAppHookClient(QJsonObject& status, const QString& ownerSid) const
-{
-    if (!status.value("appConnected").toBool()) return;
-    // The Linux engine sees the relay's process. The peer of the loopback
-    // media connection identifies the desktop client for display only.
-    status["appName"] = QStringLiteral("Windows AppHook");
-    status["appPid"] = 0;
-    DWORD size = 0;
-    if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != ERROR_INSUFFICIENT_BUFFER)
-        return;
-    std::vector<DWORD> storage((size + sizeof(DWORD) - 1) / sizeof(DWORD));
-    auto* table = reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(storage.data());
-    if (GetExtendedTcpTable(table, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != NO_ERROR) return;
-    const auto loopback = qToBigEndian<quint32>(INADDR_LOOPBACK);
-    const auto port = qToBigEndian(m_mediaPort);
-    DWORD pid = 0;
-    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
-        const auto& row = table->table[i];
-        if (row.dwState != MIB_TCP_STATE_ESTAB || row.dwLocalAddr != loopback ||
-            row.dwRemoteAddr != loopback || row.dwRemotePort != port) continue;
-        if (pid) return; // A queued second connection makes attribution ambiguous.
-        pid = row.dwOwningPid;
-    }
-    if (!pid) return;
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return;
-    const auto closeProcess = qScopeGuard([&] { CloseHandle(process); });
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return;
-    const auto closeToken = qScopeGuard([&] { CloseHandle(token); });
-    alignas(TOKEN_USER) BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-    DWORD bytes = 0;
-    if (!GetTokenInformation(token, TokenUser, user, sizeof(user), &bytes)) return;
-    PSID owner = nullptr;
-    if (!ConvertStringSidToSidW(reinterpret_cast<LPCWSTR>(ownerSid.utf16()), &owner)) return;
-    const auto freeOwner = qScopeGuard([&] { LocalFree(owner); });
-    if (!EqualSid(owner, reinterpret_cast<const TOKEN_USER*>(user)->User.Sid)) return;
-    std::wstring path(32768, L'\0');
-    DWORD chars = static_cast<DWORD>(path.size());
-    if (!QueryFullProcessImageNameW(process, 0, path.data(), &chars)) return;
-    status["appName"] = QFileInfo(QString::fromWCharArray(path.data(), chars)).fileName();
-    status["appPid"] = static_cast<qint64>(pid);
 }
 
 bool GuestSession::receive(QJsonObject& reply, int timeoutMs, QString& error)
@@ -207,5 +158,6 @@ void GuestSession::close()
     m_job = nullptr;
     m_mediaPort = 0;
     m_mediaToken.clear();
+    m_appHookClients = {};
 }
 }

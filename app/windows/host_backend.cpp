@@ -66,7 +66,7 @@ void HostBackend::cachePads()
     if (file.write(data) == data.size()) file.commit();
 }
 
-QJsonObject HostBackend::dispatch(const QString& sid, const QString& method, const QJsonArray& args)
+QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, const QString& method, const QJsonArray& args)
 {
     static const QRegularExpression sidFormat("^S-1-[0-9]+(?:-[0-9]+)+$");
     if (!sidFormat.match(sid).hasMatch()) return Fail("Could not verify the Windows account.");
@@ -88,7 +88,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, const QString& method, con
         {
             if (!guestCall(method, value, error)) { close(); return Fail(error); }
             auto status = value.toObject();
-            m_guest.resolveAppHookClient(status, sid);
+            m_guest.resolveAppHookClient(status);
             status["available"] = true;
             status["interface"] = m_adapter;
             status["windowsSessionId"] = m_sessionId;
@@ -113,7 +113,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, const QString& method, con
     }
     if (m_guest.running() && !mine) return Fail("Another Windows account is using the GamePad backend.");
     if (method == "GetAppHook")
-        return mine && m_guest.running() ? Ok(m_guest.appHook()) : Fail("Start a Barista session to connect an app.");
+        return mine && m_guest.running() ? Ok(m_guest.appHook(pipeClientPid)) : Fail("Start a Barista session to connect an app.");
     if (method == "CheckLinuxBackend")
     {
         if (m_guest.running())
