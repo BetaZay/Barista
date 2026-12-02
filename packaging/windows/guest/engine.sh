@@ -26,4 +26,10 @@ if [ "$pair" = true ] && [ "${DRCD_REGULATORY_COUNTRY:-}" = US ] && [ "${DRCD_AP
             ;;
     esac
 fi
+if [ -r /etc/barista/gamepad-video-qp ]; then
+    IFS= read -r qp < /etc/barista/gamepad-video-qp
+    case "$qp" in
+        28|30|32) export DRCD_GAMEPAD_QP="$qp" ;;
+    esac
+fi
 exec "$0.guest" "$@"

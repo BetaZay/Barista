@@ -140,6 +140,11 @@ to match the guest package's fonts, Home Menu logo and sound. Provisioning
 also links those assets into CMake's default `/usr/local` prefix for existing
 engine builds.
 
+For a local picture-quality trial, pass `--engine` and `--gamepad-qp 28`
+or `--gamepad-qp 30` when creating the guest. The normal encoder setting is
+32. A lower value retains more detail and sends larger video frames. Compare
+the same moving scene and the guest's encode timing on the physical pad.
+
 The physical GamePad completed WPS enrollment and connected to the runtime AP
 on US channel 149. Two earlier captures showed the pad acknowledging the
 association response over the air. In the traced failure the guest kernel
