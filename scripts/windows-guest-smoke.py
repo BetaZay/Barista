@@ -87,17 +87,20 @@ def boot(qemu, accel, work, stage, network):
         raise RuntimeError(f"{stage} failed. See the console log in {work}.")
 
 
-def check_standalone(qemu, accel, work, disk):
+def check_standalone(qemu, accel, work, disk, package_version=None):
     """Cold-boot the published bytes with the same control/state devices as the Windows service."""
     with tempfile.TemporaryDirectory(dir=work) as temp, socket.create_server(("127.0.0.1", 0)) as listener:
         state = Path(temp) / "state.raw"
         with state.open("xb") as stream:
             stream.truncate(64 << 20)
+        # QEMU's -drive syntax escapes literal commas by doubling them.
+        disk_path = str(disk).replace(",", ",,")
+        state_path = str(state).replace(",", ",,")
         args = [qemu, "-accel", accel, "-m", "2048", "-smp", "2", "-display", "none", "-monitor", "none",
                 "-no-reboot", "-nic", "none", "-serial", "file:control-console.log", "-serial", "file:control-result.txt",
-                "-drive", f"file={disk},snapshot=on,if=none,id=os,format=qcow2",
+                "-drive", f"file={disk_path},snapshot=on,if=none,id=os,format=qcow2",
                 "-device", "virtio-blk-pci,drive=os,bootindex=1",
-                "-drive", f"file={state},if=none,id=state,format=raw",
+                "-drive", f"file={state_path},if=none,id=state,format=raw",
                 "-device", "virtio-blk-pci,drive=state,serial=barista-state",
                 "-fw_cfg", "name=opt/barista/control,string=1", "-device", "virtio-serial-pci",
                 "-chardev", f"socket,id=control,host=127.0.0.1,port={listener.getsockname()[1]},server=off",
@@ -122,6 +125,8 @@ def check_standalone(qemu, accel, work, disk):
                         if method == "GetStatus" and not (result["phase"] == "idle" and result["needsPairing"]
                                                            and result["engineInstalled"] and result["hostapdInstalled"]):
                             raise RuntimeError("Packaged guest did not report a clean idle engine")
+                        if method == "GetStatus" and package_version and result["serviceVersion"] != package_version.split("-")[0]:
+                            raise RuntimeError(f"Guest service version {result['serviceVersion']} differs from {package_version}")
                         if method == "ListAdapters" and result != []:
                             raise RuntimeError("Unexpected radio in the offline acceptance guest")
                 if vm.wait(timeout=180):
@@ -208,7 +213,7 @@ def main():
             if info["format"] != "qcow2" or info.get("backing-filename") or info["format-specific"]["data"].get("data-file"):
                 raise RuntimeError("standalone output requires all qcow2 data in one file")
             subprocess.run([qemu_img, "check", "-q", str(disk)], check=True)
-            check_standalone(qemu, accel, work, disk)
+            check_standalone(qemu, accel, work, disk, args.package_version)
             disk.replace(standalone)
 
 

@@ -13,9 +13,9 @@ if [ -f /opt/barista-test/package-version ]; then
     # Limit package resolution to the selected, signed Ubuntu archive snapshot.
     apt_snapshot() {
         apt-get -o Dir::Etc::sourcelist=/opt/barista-test/ubuntu.sources \
-            -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 "$@"
+            -o Dir::Etc::sourceparts=- -o Acquire::Languages=none -o Acquire::Retries=3 "$@"
     }
-    apt_snapshot update
+    apt_snapshot -o APT::Update::Error-Mode=any update
     apt_snapshot install -y --no-install-recommends "$package" linux-image-virtual-hwe-24.04 \
         linux-tools-generic-hwe-24.04 linux-firmware-realtek linux-firmware-mediatek wireless-regdb
     test "$(dpkg-query -W -f='${Version}' barista)" = "$version"
