@@ -1,11 +1,16 @@
-"""Build and cold-boot a disposable Linux backend with Windows QEMU and no radio."""
+"""Build and cold-boot the offline Linux backend using QEMU on Windows or Linux."""
 
 import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import re
+import shutil
+import socket
 import subprocess
+import tempfile
 import uuid
 
 import pycdlib
@@ -15,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GUEST = ROOT / "packaging" / "windows" / "guest"
 
 
-def make_seed(output, engine=None, gamepad_qp=None):
+def make_seed(output, engine=None, gamepad_qp=None, package=None, version=None, snapshot=None):
     files = []
     for source, destination in (
         (ROOT / "install.sh", "/opt/barista-test/install.sh"),
@@ -33,6 +38,17 @@ def make_seed(output, engine=None, gamepad_qp=None):
     if gamepad_qp is not None:
         files.append({"path": "/etc/barista/gamepad-video-qp", "permissions": "0644",
                       "content": f"{gamepad_qp}\n"})
+    if package:
+        files.extend([
+            {"path": "/opt/barista-test/package-version", "permissions": "0644", "content": version + "\n"},
+            {"path": "/opt/barista-test/ubuntu.sources", "permissions": "0644", "content": (
+                "Types: deb\n"
+                f"URIs: https://snapshot.ubuntu.com/ubuntu/{snapshot}/\n"
+                "Suites: noble noble-updates noble-security\n"
+                "Components: main restricted universe multiverse\n"
+                "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
+                "Check-Valid-Until: no\n")},
+        ])
     config = {"users": [], "ssh_pwauth": False, "disable_root": True,
               "write_files": files, "runcmd": [["sh", "/opt/barista-test/prepare.sh"]]}
     image = pycdlib.PyCdlib()
@@ -46,23 +62,87 @@ def make_seed(output, engine=None, gamepad_qp=None):
                      rr_name=name)
     if engine:
         image.add_file(str(engine.resolve(strict=True)), "/ENGINE.;1", rr_name="barista-engine")
+    if package:
+        image.add_file(str(package.resolve(strict=True)), "/BARISTA.DEB;1", rr_name="barista.deb")
     image.write(str(output))
     image.close()
 
 
-def boot(qemu, work, stage, network):
+def boot(qemu, accel, work, stage, network):
     report = work / (stage + "-result.txt")
-    args = [str(qemu), "-accel", "whpx", "-m", "3072", "-smp", "2", "-display", "none",
+    args = [str(qemu), "-accel", accel, "-m", "3072", "-smp", "2", "-display", "none",
             "-monitor", "none", "-no-reboot", "-drive", "file=guest.qcow2,if=virtio,format=qcow2,discard=unmap",
-            "-drive", "file=seed.iso,media=cdrom,readonly=on",
             "-serial", "file:" + stage + "-console.log", "-serial", "file:" + report.name]
-    args += ["-nic", "user,model=virtio-net-pci"] if network else ["-nic", "none"]
-    print(f"Booting {stage}. Console: {work / (stage + '-console.log')}", flush=True)
-    subprocess.run(args, cwd=work, check=True, timeout=1800 if network else 240)
+    if accel == "tcg":
+        args += ["-cpu", "max"]
+    if network:
+        args += ["-drive", "file=seed.iso,media=cdrom,readonly=on", "-nic", "user,model=virtio-net-pci"]
+    else:
+        args += ["-nic", "none"]
+    print(f"Booting {stage} with {accel}. Console: {work / (stage + '-console.log')}", flush=True)
+    subprocess.run(args, cwd=work, check=True, timeout=5400 if network else 900)
     lines = report.read_text(errors="replace").splitlines()
     print("\n".join(lines), flush=True)
     if "BARISTA " + stage + " OK" not in lines:
         raise RuntimeError(f"{stage} failed. See the console log in {work}.")
+
+
+def check_standalone(qemu, accel, work, disk):
+    """Cold-boot the published bytes with the same control/state devices as the Windows service."""
+    with tempfile.TemporaryDirectory(dir=work) as temp, socket.create_server(("127.0.0.1", 0)) as listener:
+        state = Path(temp) / "state.raw"
+        with state.open("xb") as stream:
+            stream.truncate(64 << 20)
+        args = [qemu, "-accel", accel, "-m", "2048", "-smp", "2", "-display", "none", "-monitor", "none",
+                "-no-reboot", "-nic", "none", "-serial", "file:control-console.log", "-serial", "file:control-result.txt",
+                "-drive", f"file={disk},snapshot=on,if=none,id=os,format=qcow2",
+                "-device", "virtio-blk-pci,drive=os,bootindex=1",
+                "-drive", f"file={state},if=none,id=state,format=raw",
+                "-device", "virtio-blk-pci,drive=state,serial=barista-state",
+                "-fw_cfg", "name=opt/barista/control,string=1", "-device", "virtio-serial-pci",
+                "-chardev", f"socket,id=control,host=127.0.0.1,port={listener.getsockname()[1]},server=off",
+                "-device", "virtserialport,chardev=control,name=org.barista.control.1"]
+        if accel == "tcg":
+            args += ["-cpu", "max"]
+        with subprocess.Popen(args, cwd=work) as vm:
+            try:
+                listener.settimeout(45)
+                channel, _ = listener.accept()
+                with channel, channel.makefile("rwb", buffering=0) as stream:
+                    channel.settimeout(480)
+                    if json.loads(stream.readline(65536)).get("ready") is not True:
+                        raise RuntimeError("Guest control channel did not become ready")
+                    for method in ("GetStatus", "ListAdapters", "Shutdown"):
+                        request_id = uuid.uuid4().hex
+                        channel.sendall(json.dumps({"id": request_id, "method": method, "version": 1}).encode() + b"\n")
+                        reply = json.loads(stream.readline(65536))
+                        if reply.get("id") != request_id or reply.get("ok") is not True:
+                            raise RuntimeError(f"Guest {method} failed: {reply}")
+                        result = reply["result"]
+                        if method == "GetStatus" and not (result["phase"] == "idle" and result["needsPairing"]
+                                                           and result["engineInstalled"] and result["hostapdInstalled"]):
+                            raise RuntimeError("Packaged guest did not report a clean idle engine")
+                        if method == "ListAdapters" and result != []:
+                            raise RuntimeError("Unexpected radio in the offline acceptance guest")
+                if vm.wait(timeout=180):
+                    raise RuntimeError("Guest shutdown failed")
+            finally:
+                if vm.poll() is None:
+                    vm.kill()
+    print("Standalone guest accepted GetStatus, ListAdapters and Shutdown with no network or USB.", flush=True)
+
+
+def default_accel():
+    if os.name == "nt":
+        return "whpx"
+    import fcntl
+    try:
+        # Some hosted runners expose /dev/kvm but reject nested VM creation.
+        with open("/dev/kvm", "rb+", buffering=0) as device:
+            os.close(fcntl.ioctl(device, 0xAE01, 0))  # KVM_CREATE_VM
+    except OSError:
+        return "tcg"
+    return "kvm"
 
 
 def main():
@@ -70,26 +150,66 @@ def main():
     parser.add_argument("--base", required=True, type=Path, help="Ubuntu 24.04 amd64 cloud image")
     parser.add_argument("--sha256", required=True, help="digest from an authenticated Ubuntu manifest")
     parser.add_argument("--output", required=True, type=Path, help="new directory for this trial")
-    parser.add_argument("--qemu-dir", type=Path, default=Path("C:/Program Files/qemu"))
-    parser.add_argument("--engine", type=Path, help="Linux x64 Barista engine built from this checkout")
+    parser.add_argument("--qemu-dir", type=Path, help="QEMU binaries (defaults to Program Files/qemu on Windows or PATH on Linux)")
+    parser.add_argument("--accel", choices=("whpx", "kvm", "tcg"), help="QEMU accelerator (auto-detected by default)")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--engine", type=Path, help="Linux x64 Barista engine built from this checkout")
+    source.add_argument("--package", type=Path, help="amd64 Barista .deb to install from this run")
+    parser.add_argument("--package-version", help="expected version of --package")
+    parser.add_argument("--apt-snapshot", help="UTC Ubuntu archive snapshot used with --package")
+    parser.add_argument("--standalone", type=Path, help="new standalone compressed qcow2 path")
     parser.add_argument("--gamepad-qp", type=int, choices=(28, 30, 32),
                         help="set the guest encoder quantizer for a hardware comparison")
     args = parser.parse_args()
-    if args.gamepad_qp is not None and not args.engine:
+    if args.gamepad_qp is not None and not (args.engine or args.package):
         parser.error("--gamepad-qp requires an engine built with DRCD_GAMEPAD_QP support")
+    if args.package:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9]+)?", args.package_version or ""):
+            parser.error("--package requires --package-version with the full Debian package version")
+        if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", args.apt_snapshot or ""):
+            parser.error("--package requires --apt-snapshot YYYYMMDDTHHMMSSZ")
+    elif args.package_version or args.apt_snapshot:
+        parser.error("--package-version and --apt-snapshot require --package")
+    standalone = args.standalone.resolve() if args.standalone else None
+    if standalone and standalone.exists():
+        parser.error("standalone output already exists")
     base = args.base.resolve(strict=True)
     with base.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if digest != args.sha256.lower():
         parser.error("base image SHA-256 mismatch")
     work = args.output.resolve()
+    if standalone == work / "guest.qcow2":
+        parser.error("standalone output must differ from the writable overlay")
     work.mkdir(parents=True, exist_ok=False)
-    make_seed(work / "seed.iso", args.engine, args.gamepad_qp)
-    qemu = args.qemu_dir.resolve()
-    subprocess.run([str(qemu / "qemu-img.exe"), "create", "-q", "-f", "qcow2", "-F", "qcow2",
+    make_seed(work / "seed.iso", args.engine, args.gamepad_qp, args.package, args.package_version, args.apt_snapshot)
+    qemu_dir = args.qemu_dir or (Path("C:/Program Files/qemu") if os.name == "nt" else None)
+    suffix = ".exe" if os.name == "nt" else ""
+    def executable(name):
+        filename = name + suffix
+        path = qemu_dir / filename if qemu_dir else shutil.which(filename)
+        if not path or not Path(path).is_file():
+            parser.error(f"QEMU executable missing: {filename}")
+        return str(Path(path).resolve())
+    qemu_img = executable("qemu-img")
+    qemu = executable("qemu-system-x86_64")
+    accel = args.accel or default_accel()
+    subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "qcow2",
                     "-b", str(base), "guest.qcow2", "16G"], cwd=work, check=True)
-    boot(qemu / "qemu-system-x86_64.exe", work, "prepare", network=True)
-    boot(qemu / "qemu-system-x86_64.exe", work, "check", network=False)
+    boot(qemu, accel, work, "prepare", network=True)
+    boot(qemu, accel, work, "check", network=False)
+    if standalone:
+        standalone.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=standalone.parent) as temp:
+            disk = Path(temp) / "standalone.qcow2"
+            subprocess.run([qemu_img, "convert", "-c", "-f", "qcow2", "-O", "qcow2",
+                            str(work / "guest.qcow2"), str(disk)], check=True)
+            info = json.loads(subprocess.check_output([qemu_img, "info", "--output=json", str(disk)]))
+            if info["format"] != "qcow2" or info.get("backing-filename") or info["format-specific"]["data"].get("data-file"):
+                raise RuntimeError("standalone output requires all qcow2 data in one file")
+            subprocess.run([qemu_img, "check", "-q", str(disk)], check=True)
+            check_standalone(qemu, accel, work, disk)
+            disk.replace(standalone)
 
 
 if __name__ == "__main__":

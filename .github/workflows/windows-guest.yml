@@ -1,0 +1,73 @@
+name: Windows offline guest
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      BARISTA_VERSION: ${{ inputs.version }}
+      # This dated image matches the base tested with the TP-Link Nano.
+      BASE_URL: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+      BASE_SHA256: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+      APT_SNAPSHOT: 20261201T000000Z
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-deb
+          path: ${{ runner.temp }}/barista-deb
+      - name: Install guest build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl python3-pycdlib qemu-system-x86 qemu-utils seabios
+          if [[ -c /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+      - name: Check the tested Debian package
+        run: |
+          debs=("$RUNNER_TEMP"/barista-deb/*.deb)
+          [[ ${#debs[@]} = 1 && -f ${debs[0]} ]]
+          [[ $(dpkg-deb -f "${debs[0]}" Package) = barista ]]
+          deb_version=$(dpkg-deb -f "${debs[0]}" Version)
+          [[ ${deb_version%-*} = "$BARISTA_VERSION" ]]
+          [[ $(dpkg-deb -f "${debs[0]}" Architecture) = amd64 ]]
+          dpkg-deb --fsys-tarfile "${debs[0]}" | tar -xO ./usr/share/barista/build-info > "$RUNNER_TEMP/deb-build-info"
+          grep -Fx "revision=$GITHUB_SHA" "$RUNNER_TEMP/deb-build-info"
+          echo "BARISTA_DEB=${debs[0]}" >> "$GITHUB_ENV"
+          echo "DEB_VERSION=$deb_version" >> "$GITHUB_ENV"
+      - name: Build and boot the offline guest
+        run: |
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/noble.img" "$BASE_URL"
+          /usr/bin/python3 scripts/windows-guest-smoke.py \
+            --base "$RUNNER_TEMP/noble.img" --sha256 "$BASE_SHA256" \
+            --package "$BARISTA_DEB" --package-version "$DEB_VERSION" \
+            --apt-snapshot "$APT_SNAPSHOT" --gamepad-qp 28 \
+            --output "$RUNNER_TEMP/guest-build" --standalone "$RUNNER_TEMP/windows-guest/guest.qcow2"
+          cd "$RUNNER_TEMP/windows-guest"
+          sha256sum guest.qcow2 | tee guest.qcow2.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-guest
+          path: ${{ runner.temp }}/windows-guest/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-guest-logs
+          path: |
+            ${{ runner.temp }}/guest-build/*-console.log
+            ${{ runner.temp }}/guest-build/*-result.txt
+          if-no-files-found: ignore
+          retention-days: 7
