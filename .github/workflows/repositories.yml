@@ -15,6 +15,10 @@ on:
         description: 'Preview version to promote to Stable; blank refreshes metadata'
         type: string
         default: ''
+      promote_windows:
+        description: 'Copy the tested MSI to this Stable version (existing Stable or the version promoted above)'
+        type: string
+        default: ''
   schedule:
     - cron: '17 5 * * 1'
 
@@ -29,7 +33,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' && vars.BARISTA_REPOSITORIES_ENABLED == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -43,6 +47,8 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version || '' }}
       RELEASE_SOURCE: ${{ inputs.source || '' }}
       PROMOTE_VERSION: ${{ inputs.promote || '' }}
+      WINDOWS_PROMOTE_VERSION: ${{ inputs.promote_windows || '' }}
+      WINDOWS_PREVIEW: ${{ vars.BARISTA_WINDOWS_PREVIEW_ENABLED }}
       SIGNING_FINGERPRINT: ${{ vars.BARISTA_SIGNING_FINGERPRINT }}
     steps:
       - uses: actions/checkout@v4
@@ -51,13 +57,18 @@ jobs:
       - uses: actions/download-artifact@v4
         if: inputs.version != '' && inputs.version != null
         with:
-          pattern: package-*
+          pattern: package-{deb,rpm,arch}
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: inputs.version != '' && inputs.version != null && vars.BARISTA_WINDOWS_PREVIEW_ENABLED == 'true'
+        with:
+          name: package-windows
+          path: dist
       - name: Install repository tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y apt-utils rpm createrepo-c gnupg zstd
+          sudo apt-get install -y apt-utils rpm createrepo-c gnupg zstd msitools
       - name: Import dedicated signing subkey
         env:
           SIGNING_KEY: ${{ secrets.BARISTA_SIGNING_KEY }}
@@ -77,6 +88,8 @@ jobs:
         id: deploy
       - name: Finalize publication and clean up releases
         run: python3 .github/scripts/repositories.py finalize
+      - name: Complete approved Windows promotions
+        run: python3 .github/scripts/repositories.py windows-stable
       - name: Remove signing material
         if: always()
         run: |

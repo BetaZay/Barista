@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 
+@unittest.skipUnless(os.name == "posix", "Requires POSIX shell package hooks")
 class PackageHookTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -13,12 +13,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 TARGETS = ("ubuntu-24.04-x86_64", "fedora-44-x86_64", "arch-x86_64")
 PATTERN = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 GITHUB_RETRY_DELAYS = (2, 4, 8)
+WINDOWS_MSI = "Barista.msi"
 
 
 def version(value):
@@ -51,7 +53,11 @@ def run(*args, cwd=None):
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
 
 
 def write_json(path, value):
@@ -65,16 +71,35 @@ def sign(path, clear=False, armor=True):
     return output
 
 
-def verify_archive(directory):
+def read_manifest(directory):
     run("gpg", "--batch", "--verify", str(directory / "build.json.asc"), str(directory / "build.json"))
     manifest = json.loads((directory / "build.json").read_text())
     version(manifest["version"])
     if set(manifest["packages"]) != set(TARGETS):
         raise ValueError("Archive is missing a supported target")
+    if "windows" in manifest:
+        win = manifest["windows"]
+        if win["file"] != WINDOWS_MSI or not all(re.fullmatch("[0-9a-f]{64}", win[key])
+                                                 for key in ("sha256", "guest_sha256")):
+            raise ValueError("Invalid Windows archive record")
+    return manifest
+
+
+def verify_windows(directory, manifest):
+    package = directory / WINDOWS_MSI
+    if digest(package) != manifest["windows"]["sha256"]:
+        raise ValueError("Windows installer checksum mismatch")
+    run("gpg", "--batch", "--verify", str(package) + ".asc", str(package))
+
+
+def verify_archive(directory, *, linux_only=False):
+    manifest = read_manifest(directory)
     for package in manifest["packages"].values():
         name = package["file"]
         if Path(name).name != name or digest(directory / name) != package["sha256"]:
             raise ValueError("Archive checksum or filename mismatch")
+    if not linux_only and "windows" in manifest:
+        verify_windows(directory, manifest)
     return manifest
 
 
@@ -94,9 +119,33 @@ def releases():
     return [item for page in json.loads(pages) for item in page]
 
 
-def download(tag, destination):
+def download(tag, destination, patterns):
     destination.mkdir(parents=True, exist_ok=True)
-    run("gh", "release", "download", tag, "--dir", str(destination))
+    filters = [arg for pattern in patterns for arg in ("--pattern", pattern)]
+    run("gh", "release", "download", tag, "--dir", str(destination), "--clobber", *filters)
+
+
+def download_linux(number, destination):
+    download("build-" + number, destination, ["build.json*", "*.deb", "*.rpm", "*.pkg.tar.zst*"])
+
+
+def windows_input(number, source):
+    if os.environ.get("WINDOWS_PREVIEW") != "true":
+        return None
+    directory = Path("dist")
+    package = directory / WINDOWS_MSI
+    if not 0 < package.stat().st_size < 2 * 1024**3:
+        raise ValueError("The MSI must fit in one GitHub Release asset (under 2 GiB)")
+    meta = json.loads((directory / "windows-build.json").read_text(encoding="utf-8-sig"))
+    checksum = digest(package)
+    if (meta["version"] != number or meta["source"] != source or meta["msi_sha256"] != checksum
+            or not re.fullmatch("[0-9a-f]{64}", meta["guest_sha256"])):
+        raise ValueError("Windows CI metadata does not match this build")
+    properties = dict(line.split("\t", 1) for line in run("msiinfo", "export", str(package), "Property").splitlines()[3:])
+    if (properties.get("ProductName") != "Barista" or properties.get("ProductVersion") != number
+            or properties.get("UpgradeCode", "").upper() != "{B5D551E3-4526-44E6-893E-A71355CB6A7F}"):
+        raise ValueError("Unexpected Windows product identity or MSI version")
+    return {"file": WINDOWS_MSI, "sha256": checksum, "guest_sha256": meta["guest_sha256"]}
 
 
 def archive(existing):
@@ -112,12 +161,15 @@ def archive(existing):
     if len(inputs) != 3 or len({p.suffix for p in inputs}) != 3:
         raise ValueError("Expected exactly three tested packages")
     unsigned = {p.name: digest(p) for p in inputs}
+    windows = windows_input(number, source)
+    if windows:
+        unsigned[WINDOWS_MSI] = windows["sha256"]
     previous = next((r for r in existing if r["tag_name"] == tag), None)
     if previous and not previous["draft"]:
         destination = Path("archives") / number
-        download(tag, destination)
-        old = verify_archive(destination)
-        if old["source"] != source or old["unsigned"] != unsigned:
+        download_linux(number, destination)
+        old = verify_archive(destination, linux_only=True)
+        if old["source"] != source or old["unsigned"] != unsigned or old.get("windows") != windows:
             raise ValueError("Published version is immutable; rerun artifacts differ. Run new CI for a new build number.")
         return
     counters = [version(r["tag_name"][6:]) for r in existing
@@ -151,13 +203,22 @@ def archive(existing):
         packages[target] = {"file": file.name, "sha256": digest(file)}
     manifest = {"version": number, "source": source, "run": os.environ["GITHUB_RUN_ID"],
                 "published": dt.datetime.now(dt.timezone.utc).isoformat(), "unsigned": unsigned, "packages": packages}
+    if windows:
+        package = destination / WINDOWS_MSI
+        shutil.copyfile(Path("dist") / WINDOWS_MSI, package)
+        sign(package)
+        manifest["windows"] = windows
+        verify_windows(destination, manifest)
     write_json(destination / "build.json", manifest)
     sign(destination / "build.json")
     if previous:
         # A draft was never published; recover an interrupted upload.
         run("gh", "release", "delete", tag, "--yes")
+    notes = f"Tested build {number} from {source}. Install Linux packages through the Preview repository."
+    if windows:
+        notes += " The Windows x64 offline installer and its GPG signature are attached."
     run("gh", "release", "create", tag, "--target", source, "--draft", "--prerelease",
-        "--title", "Preview " + number, "--notes", f"Tested build {number} from {source}. Install through the Preview repository.")
+        "--title", "Preview " + number, "--notes", notes)
     run("gh", "release", "upload", tag, *map(str, sorted(destination.iterdir())))
     run("gh", "release", "edit", tag, "--draft=false")
 
@@ -178,10 +239,16 @@ def prepare():
         if not (directory / "build.json").exists():
             directory.mkdir(parents=True, exist_ok=True)
             run("gh", "release", "download", tag, "--pattern", "build.json*", "--dir", str(directory))
-        run("gpg", "--batch", "--verify", str(directory / "build.json.asc"), str(directory / "build.json"))
-        manifest = json.loads((directory / "build.json").read_text())
+        manifest = read_manifest(directory)
         if manifest["version"] != number:
             raise ValueError("Archive tag/version mismatch")
+        if "windows" in manifest:
+            assets = {a["name"]: a for a in item["assets"] if a["state"] == "uploaded"}
+            if WINDOWS_MSI not in assets or WINDOWS_MSI + ".asc" not in assets:
+                raise ValueError(f"Missing Windows assets on {tag}")
+            checksum = assets[WINDOWS_MSI].get("digest")
+            if checksum and checksum != "sha256:" + manifest["windows"]["sha256"]:
+                raise ValueError(f"Windows asset digest does not match the signed manifest on {tag}")
         builds[number] = manifest
     if not builds:
         raise ValueError("No published Preview builds exist")
@@ -200,10 +267,30 @@ def prepare():
             stable.append(promote)
     now = dt.datetime.now(dt.timezone.utc)
     keep = retained(builds, stable, now)
+    windows_request = os.environ.get("WINDOWS_PROMOTE_VERSION", "")
+    windows_pending = {r["tag_name"].removeprefix("windows-intent-") for r in records
+                       if not r["draft"] and re.fullmatch("windows-intent-" + PATTERN, r["tag_name"])}
+    if windows_request:
+        version(windows_request)
+        if windows_request not in stable:
+            raise ValueError("Windows promotion requires a signed Windows Preview and its matching Stable version")
+        if windows_request not in builds:
+            # An older Stable installer outlives Preview retention. A retry may
+            # verify that release, but cannot add any assets without the source archive.
+            with tempfile.TemporaryDirectory() as temporary:
+                windows_files("v" + windows_request, windows_request, Path(temporary))
+            windows_request = ""
+        else:
+            if "windows" not in builds[windows_request]:
+                raise ValueError("The selected Preview predates the Windows installer")
+            windows_pending.add(windows_request)
+    if not windows_pending <= set(builds):
+        raise ValueError("A pending Windows promotion is missing its Preview archive")
+    keep |= windows_pending
     for number in keep:
         directory = Path("archives") / number
-        run("gh", "release", "download", "build-" + number, "--dir", str(directory), "--clobber")
-        verify_archive(directory)
+        download_linux(number, directory)
+        verify_archive(directory, linux_only=True)
     site = Path("site")
     site.mkdir(exist_ok=False)
     (site / "barista.asc").write_text(run("gpg", "--armor", "--export", fingerprint) + "\n")
@@ -266,7 +353,76 @@ def prepare():
             "--prerelease", "--title", "Stable promotion intent " + promote,
             "--notes", "Approved Stable promotion. The serialized repository publisher completes deployment and creates the v tag.")
     write_json(Path("promotion.json"), builds[max(stable, key=version)] if stable else {})
+    if windows_request and not any(r["tag_name"] == "windows-intent-" + windows_request for r in records):
+        run("gh", "release", "create", "windows-intent-" + windows_request, "--target", builds[windows_request]["source"],
+            "--prerelease", "--latest=false", "--title", "Windows promotion intent " + windows_request,
+            "--notes", "Approved promotion of the archived Windows installer to its matching Stable release.")
     write_json(Path("cleanup.json"), sorted(set(builds) - keep, key=version))
+
+
+def stable_asset(tag, file, checksum):
+    repo = "repos/" + os.environ["GH_REPO"]
+    release = json.loads(run("gh", "api", f"{repo}/releases/tags/{tag}"))
+    if release["tag_name"] != tag or release["draft"] or release["prerelease"]:
+        raise ValueError("Windows promotion requires the published Stable release")
+    asset = next((asset for asset in release["assets"] if asset["name"] == file.name), None)
+    if asset and asset["state"] == "uploaded":
+        remote_digest = asset.get("digest")
+        if not remote_digest:
+            with tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                download(tag, directory, [file.name])
+                remote_digest = "sha256:" + digest(directory / file.name)
+        if remote_digest != "sha256:" + checksum:
+            raise ValueError(f"Conflicting Stable asset: {tag}/{file.name}")
+        return True
+    if release.get("immutable"):
+        raise ValueError(f"{tag} is immutable and cannot receive the Windows assets")
+    if asset:
+        if asset["state"] != "starter" or asset["size"] != 0:
+            raise ValueError(f"Unexpected incomplete asset: {tag}/{file.name}")
+        run("gh", "api", "--method", "DELETE", f"{repo}/releases/assets/{int(asset['id'])}")
+    return False
+
+
+def windows_files(tag, number, directory):
+    download(tag, directory, ["build.json*", WINDOWS_MSI, WINDOWS_MSI + ".asc"])
+    manifest = read_manifest(directory)
+    if manifest["version"] != number or "windows" not in manifest:
+        raise ValueError("No matching signed Windows installer")
+    verify_windows(directory, manifest)
+    repo = "repos/" + os.environ["GH_REPO"]
+    stable = "v" + number
+    ref = json.loads(run("gh", "api", f"{repo}/git/ref/tags/{stable}"))["object"]
+    while ref["type"] == "tag":
+        ref = json.loads(run("gh", "api", f"{repo}/git/tags/{ref['sha']}"))["object"]
+    if ref["type"] != "commit" or ref["sha"] != manifest["source"]:
+        raise ValueError("Stable tag and signed Windows source differ")
+    return manifest
+
+
+def promote_windows(number):
+    version(number)
+    stable = "v" + number
+    directory = Path("archives") / number
+    manifest = windows_files("build-" + number, number, directory)
+    # Publish the installer last so its verification files already exist.
+    missing = []
+    for name in ("build.json", "build.json.asc", WINDOWS_MSI + ".asc", WINDOWS_MSI):
+        file = directory / name
+        checksum = manifest["windows"]["sha256"] if name == WINDOWS_MSI else digest(file)
+        if not stable_asset(stable, file, checksum):
+            missing.append((file, checksum))
+    for file, checksum in missing:
+        try:
+            run("gh", "release", "upload", stable, str(file))
+        except subprocess.CalledProcessError:
+            # An upload can succeed before its HTTP response is lost.
+            if not stable_asset(stable, file, checksum):
+                raise
+        else:
+            if not stable_asset(stable, file, checksum):
+                raise ValueError(f"Windows upload did not finish: {file.name}")
 
 
 def finalize():
@@ -297,5 +453,13 @@ def finalize():
             run("gh", "release", "delete", tag, "--yes", "--cleanup-tag")
 
 
+def finish_windows_promotions():
+    for item in releases():
+        intent = re.fullmatch("windows-intent-(" + PATTERN + ")", item["tag_name"])
+        if intent and not item["draft"]:
+            promote_windows(intent.group(1))
+            run("gh", "release", "delete", item["tag_name"], "--yes", "--cleanup-tag")
+
+
 if __name__ == "__main__":
-    {"prepare": prepare, "finalize": finalize}[sys.argv[1]]()
+    {"prepare": prepare, "finalize": finalize, "windows-stable": finish_windows_promotions}[sys.argv[1]]()

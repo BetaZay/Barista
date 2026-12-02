@@ -104,5 +104,76 @@ class RepositoryTests(unittest.TestCase):
             repositories.verify_archive(Path("unused"))
 
 
+class WindowsReleaseTests(unittest.TestCase):
+    @patch.dict(os.environ, {"GH_REPO": "test/Barista"})
+    @patch("repositories.run")
+    def test_partial_stable_upload(self, run):
+        checksum = "a" * 64
+        release = {"tag_name": "v0.1.5", "draft": False, "prerelease": False, "assets": []}
+
+        def response(*args):
+            return "" if "DELETE" in args else json.dumps(release)
+
+        run.side_effect = response
+
+        def check():
+            return repositories.stable_asset("v0.1.5", Path("Barista.msi"), checksum)
+
+        self.assertFalse(check())
+        asset = {"id": 42, "name": "Barista.msi", "state": "starter", "size": 0}
+        release["assets"].append(asset)
+        self.assertFalse(check())
+        run.assert_any_call("gh", "api", "--method", "DELETE", "repos/test/Barista/releases/assets/42")
+        asset.update(state="uploaded", size=123, digest="sha256:" + checksum)
+        self.assertTrue(check())
+        asset["digest"] = "sha256:" + "b" * 64
+        with self.assertRaisesRegex(ValueError, "Conflicting Stable asset"):
+            check()
+        release.update(assets=[], immutable=True)
+        with self.assertRaisesRegex(ValueError, "immutable"):
+            check()
+
+    @patch.dict(os.environ, {"GH_REPO": "test/Barista"})
+    @patch("repositories.download")
+    @patch("repositories.read_manifest", return_value={"version": "0.1.5", "source": "a" * 40, "windows": {}})
+    @patch("repositories.verify_windows")
+    @patch("repositories.run")
+    def test_stable_tag_must_match_preview_source(self, run, verify, manifest, download):
+        run.side_effect = [json.dumps({"object": {"type": "tag", "sha": "b" * 40}}),
+                           json.dumps({"object": {"type": "commit", "sha": "c" * 40}})]
+        with self.assertRaisesRegex(ValueError, "Stable tag"):
+            repositories.promote_windows("0.1.5")
+        self.assertEqual(run.call_count, 2)
+
+    @patch.dict(os.environ, {"WINDOWS_PREVIEW": "true"})
+    @patch("repositories.run")
+    def test_windows_input_checks_version_source_hash_and_family(self, run):
+        with tempfile.TemporaryDirectory() as root:
+            original = Path.cwd()
+            os.chdir(root)
+            try:
+                package = Path("dist/Barista.msi")
+                package.parent.mkdir()
+                package.write_bytes(b"CI-tested payload")
+                checksum = repositories.digest(package)
+                meta = {"version": "0.1.5", "source": "a" * 40, "msi_sha256": checksum, "guest_sha256": "b" * 64}
+                properties = ("Property\tValue\ns72\tl0\nProperty\tProperty\nProductVersion\t0.1.5\n"
+                              "ProductName\tBarista\nUpgradeCode\t{B5D551E3-4526-44E6-893E-A71355CB6A7F}")
+                run.return_value = properties
+                for key in ("source", "version", "msi_sha256", "guest_sha256"):
+                    with self.subTest(key=key):
+                        repositories.write_json(Path("dist/windows-build.json"), {**meta, key: "wrong"})
+                        with self.assertRaisesRegex(ValueError, "CI metadata"):
+                            repositories.windows_input(meta["version"], meta["source"])
+                repositories.write_json(Path("dist/windows-build.json"), meta)
+                record = repositories.windows_input(meta["version"], meta["source"])
+                self.assertEqual(record, {"file": package.name, "sha256": checksum, "guest_sha256": "b" * 64})
+                run.return_value = properties.replace("B5D551E3", "00000000")
+                with self.assertRaisesRegex(ValueError, "product identity"):
+                    repositories.windows_input(meta["version"], meta["source"])
+            finally:
+                os.chdir(original)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -121,7 +121,7 @@ ctest --test-dir build-win-offline --output-on-failure
 cpack --config build-win-offline/CPackConfig.cmake -C Release -G ZIP -B build-win-offline/release
 ```
 
-Pass `-DBARISTA_USBIPD_MSI=<path to usbipd-win_5.3.0_x64.msi>` to include the optional dependency. CMake checks the upstream SHA-256. For an MSI, use CMake 3.30+ and WiX 4 with its matching UI extension, then select `-G WIX` in the CPack command. The branch's Windows CI job builds and runs the native tests. Hardware and hypervisor tests run locally.
+Pass `-DBARISTA_USBIPD_MSI=<path to usbipd-win_5.3.0_x64.msi>` to include the optional dependency. CMake checks the upstream SHA-256. For an MSI, use CMake 3.30+ and WiX 4 with its matching UI extension, then select `-G WIX` in the CPack command. Continuous builds the guest from the same run's Linux package, cold-boots it, runs the Windows native tests, checks the MSI contents, and exercises installation and removal. Pairing, WHPX playback and driver qualification use physical Windows hardware. [Windows CI and releases](releasing.md#windows-ci-and-releases)
 
 ## Rebuild the offline fixture
 

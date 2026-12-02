@@ -2,7 +2,7 @@ name: Continuous
 
 on:
   push:
-    branches: [main]
+    branches: [main, experiment/windows]
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -299,12 +299,28 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             -e BARISTA_REPOSITORY_TOOLS_TEST=1 ubuntu:24.04 bash -c \
-            'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 apt-utils rpm createrepo-c gnupg pacman-package-manager makepkg libarchive-tools zstd file binutils && python3 -m unittest discover -s .github/scripts -p test_repository_tools.py'
+            'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 apt-utils rpm createrepo-c gnupg pacman-package-manager makepkg libarchive-tools zstd file binutils msitools && python3 -m unittest discover -s .github/scripts -p test_repository_tools.py'
+
+  windows-guest:
+    name: Windows offline guest
+    needs: [changes, deb]
+    if: needs.changes.outputs.build == 'true'
+    uses: ./.github/workflows/windows-guest.yml
+    with:
+      version: ${{ needs.changes.outputs.version }}
+
+  windows:
+    name: Windows x64
+    needs: [changes, windows-guest]
+    if: needs.changes.outputs.build == 'true'
+    uses: ./.github/workflows/windows.yml
+    with:
+      version: ${{ needs.changes.outputs.version }}
 
   required:
     name: CI required
     if: always()
-    needs: [changes, docs, test, desktop, deb, rpm, arch, install, repositories-test]
+    needs: [changes, docs, test, desktop, deb, rpm, arch, install, repositories-test, windows-guest, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -319,7 +335,7 @@ jobs:
           assert jobs["docs"]["result"] == "success", "Documentation/CI checks failed"
           full = jobs["changes"]["outputs"].get("build")
           assert full in ("true", "false"), "Missing build decision"
-          for job in ("test", "desktop", "deb", "rpm", "arch", "install", "repositories-test"):
+          for job in ("test", "desktop", "deb", "rpm", "arch", "install", "repositories-test", "windows-guest", "windows"):
               expected = "success" if full == "true" else "skipped"
               assert jobs[job]["result"] == expected, f"{job}: {jobs[job]['result']}"
           print("All applicable checks passed")

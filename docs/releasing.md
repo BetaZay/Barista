@@ -31,6 +31,50 @@ archive verification and distribute the new trust root before switching signers.
 The initial workflow supports one signing identity; do not simply replace it
 without implementing that transition.
 
+## Windows CI and releases
+
+Continuous builds Windows x64 on code-changing PRs, the merge queue, and pushes
+to `experiment/windows` and `main`. A manual Continuous run also builds it.
+The Linux guest job installs the tested Debian package from that run into a
+pinned Ubuntu image and cold-boots a network-isolated smoke test. The Windows
+job uses the same version, runs the native suite, verifies the embedded MSI
+payloads, then installs and removes the MSI on its disposable runner. Both jobs
+feed **CI required**. Download the `package-windows` Actions artifact to test
+the installer before publication. A physical GamePad, wireless driver behavior
+and sustained playback still require a hardware test.
+
+1. For the first Windows Preview, set the repository variable
+   `BARISTA_WINDOWS_PREVIEW_ENABLED=true` when the installer is ready. The
+   existing protected Linux publisher and its OpenPGP signing subkey must also
+   be enabled. Run a new full Continuous build on `main` to allocate a fresh
+   version. Its `build-X.Y.N` release contains `Barista.msi`, `Barista.msi.asc`,
+   `build.json`, and `build.json.asc`. The signed manifest binds the installer
+   and guest SHA-256 digests to the source commit and workflow run.
+2. Test the downloaded Preview installer on Windows. To promote it, run
+   **Package repositories** on `main` and enter the version in
+   `promote_windows` (for example, `0.1.123`). The matching Linux Stable
+   release must exist or be selected in `promote` in the same dispatch.
+   Leaving `promote_windows` empty keeps an ordinary Linux promotion Linux-only.
+3. Download the four Windows files from the matching `vX.Y.N` release. Promotion
+   verifies the signed Preview, checks the Stable tag's source commit, and copies
+   the same bytes, with the MSI uploaded last. Interrupted promotions retain
+   a `windows-intent-X.Y.N` tag for the next publisher run. Existing matching
+   assets are reused. A conflicting asset stops promotion. The publisher needs
+   permission to attach assets to that Stable release and clean up its intent.
+
+The MSI is distributed through GitHub Releases. The Linux Pages repositories
+remain within their existing size budget. Windows users can verify the GPG
+signatures with the published Barista key. These initial MSIs use detached
+OpenPGP signatures, so Windows may display an unknown publisher. [Key and fingerprint](updates.md#manual-setup)
+
+```powershell
+gpg --verify .\Barista.msi.asc .\Barista.msi
+gpg --verify .\build.json.asc .\build.json
+(Get-FileHash -Algorithm SHA256 .\Barista.msi).Hash
+```
+
+Compare the final hash with `windows.sha256` in the verified manifest.
+
 ## Version assignment
 
 `VERSION` contains major.minor. Continuous assigns its `GITHUB_RUN_NUMBER` as the
