@@ -1171,3 +1171,20 @@ Release and `BARISTA_EXPERIMENTAL_MONITOR_CLOCK=ON`, and reran the full suite:
 installed locally or physically retested; the installed USB trial remains the
 previously recorded binary. Packaging script checks passed (50 tests, one
 expected skip), as did documentation links and PKGBUILD shell syntax.
+
+## 2026-12-01 · Windows guest at QP28
+
+The installed Windows guest reconnected the TP-Link Nano and the existing
+Wind Waker HD process. The player reported much cleaner video with occasional
+judder and lingering fades. The eight encoder samples covered 2,319 frames.
+The longest encode took 8.54 ms, and zero frames exceeded 16.7 ms. The guest
+reported 165 refresh requests and zero socket send errors by the last sample.
+Each IDR still has its format-only recovery slot. These counters cannot
+identify which frames looked wrong on the physical display.
+
+Later the pad picture and controls froze. The last completed Cemu capture
+report was at 22:46:26 local time. Wind Waker continued at 30 FPS. The
+Windows service and QEMU process were running and usbipd still listed the
+Nano as attached. Both guest status and media diagnostics stopped replying.
+Restarting the Barista service restored the saved pad and the same Cemu
+process at QP28. The cause of this guest or control-path stall remains open.
