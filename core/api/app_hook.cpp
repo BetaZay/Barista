@@ -383,6 +383,7 @@ public:
                     if (offset == 0) { assembly.clear(); assembly_id = id; assembly_type = type; }
                     if (id != assembly_id || type != assembly_type || offset != assembly.size() ||
                         payload.empty() || offset + payload.size() > FrameBytes) { valid = false; break; }
+                    if (offset == 0) assembly.reserve(FrameBytes);
                     assembly.insert(assembly.end(), payload.begin(), payload.end());
                     if (assembly.size() == FrameBytes)
                     {
@@ -408,7 +409,7 @@ public:
                         else
                         {
                             std::lock_guard lock(mutex);
-                            video = std::move(assembly);
+                            video.swap(assembly); // Reuse the previous picture for the next upload.
                             video_time = Clock::now();
                         }
                         assembly.clear();
