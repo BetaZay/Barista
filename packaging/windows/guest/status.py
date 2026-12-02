@@ -70,6 +70,10 @@ class GuestControl:
                       for k, v in status.items() if k in STATUS_FIELDS}
             result["needsPairing"] = self.needs_pairing()
             return result
+        if method == "GetMediaTiming":
+            report = self.service.GetDiagnostics(timeout=15)["report"]
+            return "\n".join(line for line in str(report).splitlines()
+                             if line.startswith(("latest_media_timing=", "latest_transport_stats=")))
         if method == "ListAdapters":
             radio = self.adapter()
             return [radio] if radio else []

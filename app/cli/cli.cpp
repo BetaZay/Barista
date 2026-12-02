@@ -302,8 +302,14 @@ int Run(int argc, char** argv)
     if (action == "interfaces" || action == "list" || action == "diagnostics")
     {
         const auto inventory = windows::DiscoverRadios();
-        if (action == "diagnostics")
+        if (action == "diagnostics") {
             out << windows::HostReport(inventory);
+            QVariant timing;
+            QString message;
+            if (windows::CallHost("GetMediaTiming", {}, timing, message)) {
+                if (!timing.toString().isEmpty()) out << timing.toString() << '\n';
+            } else out << "Guest media timing unavailable: " << message << '\n';
+        }
         else
         {
             out << "Wireless adapters:\n";

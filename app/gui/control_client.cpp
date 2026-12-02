@@ -247,7 +247,11 @@ void ControlClient::RefreshDiagnostics()
     });
 #else
 #ifdef Q_OS_WIN
-    emit Diagnostics(barista::windows::HostReport(barista::windows::DiscoverRadios()), {}, {}, {});
+    const QString host = barista::windows::HostReport(barista::windows::DiscoverRadios());
+    HostCall(this, "GetMediaTiming", {}, [this, host](const HostReply& reply) {
+        const auto timing = reply.ok ? reply.result.toString() : "Guest media timing unavailable: " + reply.error;
+        emit Diagnostics(host + timing, {}, {}, {});
+    });
 #else
     emit Diagnostics({}, {}, {}, {});
 #endif

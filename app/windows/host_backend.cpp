@@ -112,6 +112,11 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
         return Ok(QJsonDocument::fromJson(file.read(65536)).array());
     }
     if (m_guest.running() && !mine) return Fail("Another Windows account is using the GamePad backend.");
+    if (method == "GetMediaTiming")
+    {
+        if (!m_guest.running()) return Ok(QString{});
+        return guestCall(method, value, error) ? Ok(value) : Fail(error);
+    }
     if (method == "GetAppHook")
         return mine && m_guest.running() ? Ok(m_guest.appHook(pipeClientPid)) : Fail("Start a Barista session to connect an app.");
     if (method == "CheckLinuxBackend")

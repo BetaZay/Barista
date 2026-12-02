@@ -47,8 +47,14 @@ On the development PC, the installed guest reconnected the saved GamePad on the
 TP-Link Nano after an MSI upgrade. Cemu 2.8 loaded HTButtonTester 2.2 and the
 physical pad displayed the tester's live OSScreen output. Pressing A registered
 in the tester and the HOME menu displayed its labels. A separate cold boot of
-the release guest rendered both Jost weights. Sustained gameplay and audio
-still need a hardware run.
+the release guest rendered both Jost weights. Closing the tester kept the pad
+connected. Cemu then launched The Wind Waker HD using Vulkan, reported 30 FPS
+on the PC, and reconnected through AppHook. GamePad frame pacing and sustained
+audio still need a hardware measurement.
+
+During playback, `barista-cli.exe --diagnostics` and **Settings → Support**
+include the latest guest encoder timing and UDP transport counters when the
+Linux service has produced a sample.
 
 ## Build the host
 
@@ -126,7 +132,7 @@ For a USB/IP-forwarded TP-Link Nano (`2357:011e`, `rtw88_8821au`), the engine
 uses 5 GHz legacy rates during pairing. With that setting the guest reported
 the association ACK, hostapd reported WPS success, and the native CLI reported
 a connected GamePad. The runtime AP used 802.11n. The trial ended at the first
-runtime connection. Reconnect and sustained media/input need separate tests.
+runtime connection. The later installed Cemu test above exercised saved reconnect.
 
 For a direct client comparison, add `--native-cli` to the full trial command.
 The guest runs its installed `/usr/bin/barista-cli --pair` in a private D-Bus

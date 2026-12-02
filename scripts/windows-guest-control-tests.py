@@ -14,6 +14,17 @@ guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
 
 
+class MediaTimingTests(unittest.TestCase):
+    def test_returns_latest_media_counters(self):
+        service = Mock()
+        control = guest.GuestControl(service, None)
+        service.GetDiagnostics.return_value = {"report": "schema_version=1\nRecent events"}
+        self.assertEqual(control.invoke("GetMediaTiming", {}), "")
+        counters = "latest_media_timing=frames=90\nlatest_transport_stats=errors=0"
+        service.GetDiagnostics.return_value = {"report": f"platform=linux\n{counters}\nRecent events"}
+        self.assertEqual(control.invoke("GetMediaTiming", {}), counters)
+
+
 class StartTests(unittest.TestCase):
     def test_status_preserves_legacy_pairings(self):
         service = Mock()
