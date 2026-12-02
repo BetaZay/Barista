@@ -4,9 +4,31 @@
 #include "drh/encoder/x264/minih264e.h"
 #include "drh/encoder/x264/native_encoder.h"
 #include "drh/encoder/x264/reconstruction.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+
+static void FillPlanarPredictionFrame(std::vector<unsigned char>& pixels)
+{
+    // Ramps above and to the left give the 16x16 plane a slope. Sparse
+    // edges in the neighboring flat block distinguish a plane from DC.
+    for (int y = 0; y < 480; ++y)
+        for (int x = 0; x < 864; ++x)
+        {
+            const int localX = x % 16, localY = y % 16;
+            int value;
+            if (y % 32 < 16)
+                value = 80 + 6 * localX;
+            else if (x % 32 < 16)
+                value = 80 + 6 * localY;
+            else
+                value = localX == 15 && (localY == 0 || localY == 8 || localY == 15) ? 170 : 128;
+            pixels[y * 864 + x] = static_cast<unsigned char>(value);
+        }
+    std::fill(pixels.begin() + 864 * 480, pixels.end(), 128);
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 4 && argc != 5)
@@ -60,6 +82,8 @@ int main(int argc, char** argv)
             pixels[864 * 480 + y * 432 + x] = 32 + ((x * 3 + y + index * 2) % 192);
             pixels[864 * 480 * 5 / 4 + y * 432 + x] = 32 + ((x + y * 5 + index * 3) % 192);
         }
+    if (!options.disablePlanarPrediction && index == 0)
+        FillPlanarPredictionFrame(pixels);
     H264E_io_yuv_t input{{pixels.data(), pixels.data() + 864 * 480, pixels.data() + 864 * 480 * 5 / 4}, {864,432,432}};
     H264E_run_param_t run{};
     run.encode_speed = options.fastSearch ? 9 : 5;

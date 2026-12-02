@@ -9709,6 +9709,26 @@ static int intra_estimate_16x16(pix_t *p, int s, int avail, int qp)
         return 2;
 }
 
+/* H.264 8.3.3.4. The architecture-specific luma predictors implement modes 0-2. */
+static void intra_predict_luma_plane(pix_t *pred, const pix_t *left, const pix_t *top, int corner)
+{
+    int horizontal = 0, vertical = 0;
+    for (int i = 1; i <= 8; ++i)
+    {
+        horizontal += i * (top[7 + i] - (i == 8 ? corner : top[7 - i]));
+        vertical += i * (left[7 + i] - (i == 8 ? corner : left[7 - i]));
+    }
+    const int a = 16 * (left[15] + top[15]);
+    const int b = (5 * horizontal + 32) >> 6;
+    const int c = (5 * vertical + 32) >> 6;
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x)
+        {
+            const int value = (a + b * (x - 7) + c * (y - 7) + 16) >> 5;
+            pred[y * 16 + x] = (pix_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+        }
+}
+
 /**
 *   Estimate cost of 16x16 intra predictor
 *
@@ -9743,7 +9763,7 @@ static void intra_choose_16x16(h264e_enc_t *enc, pix_t *left, pix_t *top, int av
         (avail & (AVAIL_T + AVAIL_L + AVAIL_TL)) == (AVAIL_T + AVAIL_L + AVAIL_TL))
     {
         int planar_cost;
-        h264e_intra_predict_16x16(enc->ptest, left, top, 3);
+        intra_predict_luma_plane(enc->ptest, left, top, enc->top_line[32]);
         planar_cost = h264e_sad_mb_unlaign_8x8(enc->scratch->mb_pix_inp, 16, enc->ptest, sad4)
             + MUL_LAMBDA(bitsize_ue(4), g_lambda_q4[enc->rc.qp])
             + g_lambda_i16_q4[enc->rc.qp];
