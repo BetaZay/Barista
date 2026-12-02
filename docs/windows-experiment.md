@@ -4,7 +4,13 @@ The native Qt frontend controls the Linux radio backend through the installed Wi
 
 ## Local packages
 
-The **offline MSI** contains the Windows frontend, CLI, service worker, QEMU and a standalone Ubuntu disk. It registers the worker as an on-demand LocalService service. A smaller host-only MSI supports radio discovery and diagnostics. Install the offline MSI for frontend sessions. Portable builds support diagnostics.
+For **online setup**, open `BaristaSetup.exe` and choose Install. A small window shows progress while setup downloads the Windows package for that release. It checks the package size and SHA-256 embedded in the launcher, then starts Windows Installer. Allow roughly 1.2 GB for the download. On a local development build, place the matching `Barista.msi` next to the launcher. This also lets you reuse a downloaded installer. The setup window uses the .NET Framework supplied with Windows 11. [Windows runtime](https://learn.microsoft.com/en-us/dotnet/framework/install/on-windows-and-server#windows-11)
+
+For **offline setup**, open `Barista.msi` directly, then open Barista from Start. The same MSI contains the Windows frontend, CLI, service worker, QEMU and a ready-to-boot Ubuntu system disk. Windows Installer registers the worker as an on-demand LocalService service. The separate host-only development package supports radio discovery and diagnostics.
+
+On **first launch**, Barista checks Windows Hypervisor Platform and offers USB support for a dedicated adapter. If Windows needs a restart, restart when convenient, then reopen Barista. The Windows service creates the private GamePad state on first use, boots the Linux backend, checks that its radio engine is ready, and shuts the guest down. Existing pairing data is reused. The radio is selected and shared when you start a GamePad session.
+
+Setup uses the Windows account running the elevated Barista frontend. If you enter another account's administrator credentials at the Windows prompt, the service uses that administrator's GamePad profile.
 
 Guest startup requires x64 Windows, firmware virtualization and Windows Hypervisor Platform. **Settings → Support → Set up Windows hypervisor** or `barista-cli.exe --prepare` checks the feature and requests elevation to enable it if needed. The command leaves restart timing to the user. WSL and separate VM setup are unnecessary.
 
@@ -31,7 +37,7 @@ selected adapter against usbipd and the physical Windows interface, and starts a
 WHPX guest on demand. The guest owns the Linux D-Bus session and executes the
 pair, start, status and stop requests over virtio serial. It writes pairing data to a
 64 MiB state disk per Windows account. The packaged Ubuntu system disk is ephemeral.
-`--status` reports host readiness when the guest is idle. `--check-guest` exercises the Linux status path.
+`--status` reports host readiness when the guest is idle. `--check-guest` exercises the Linux status path. `--initialize-guest` runs the installed service's per-account first-launch check with the radio disconnected.
 
 The offline package can include the signed x64 usbipd-win 5.3.0 installer. **Settings → Support → Set up USB support** reuses a compatible installation or installs the upstream USB server and driver with Windows elevation. Barista applies no custom firewall rules. The upstream installer creates an inbound rule for local subnets. Setup leaves all devices unshared on a fresh installation. [Upstream release and sources](https://github.com/dorssel/usbipd-win/releases/tag/v5.3.0)
 

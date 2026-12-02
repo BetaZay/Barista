@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Version)
+param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
 $out = Split-Path -Parent $Msi
@@ -7,11 +7,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 if (Get-Service -Name Barista -ErrorAction SilentlyContinue) { throw 'Expected a clean runner without a Barista service' }
 
-function Invoke-Installer([string]$operation, [string]$log) {
-    $result = Start-Process msiexec.exe -ArgumentList "$operation `"$Msi`" /qn /norestart /L*v `"$out/$log`"" -WindowStyle Hidden -Wait -PassThru
-    if ($result.ExitCode -ne 0) { throw "Windows Installer $operation returned $($result.ExitCode)" }
-}
-Invoke-Installer '/i' 'windows-install.log'
+$install = Start-Process -FilePath (Resolve-Path -LiteralPath $Setup).Path -ArgumentList '--install-only' -WindowStyle Hidden -Wait -PassThru
+if ($install.ExitCode -notin 0,3010) { throw "Barista Setup returned $($install.ExitCode)" }
 try {
     $service = Get-CimInstance Win32_Service -Filter "Name='Barista'"
     if (!$service -or $service.StartMode -ne 'Manual' -or $service.StartName -ne 'NT AUTHORITY\LocalService') {
@@ -28,5 +25,8 @@ try {
     if ($LASTEXITCODE -ne 0 -or $emulator[0] -notmatch '^QEMU emulator version 10\.1\.0\b') {
         throw 'Installed QEMU runtime did not load'
     }
-} finally { Invoke-Installer '/x' 'windows-install-remove.log' }
+} finally {
+    $uninstall = Start-Process msiexec.exe -ArgumentList "/x `"$Msi`" /qn /norestart /L*v `"$out/windows-install-remove.log`"" -WindowStyle Hidden -Wait -PassThru
+    if ($uninstall.ExitCode -notin 0,3010) { throw "Windows Installer removal returned $($uninstall.ExitCode)" }
+}
 if (Get-Service -Name Barista -ErrorAction SilentlyContinue) { throw 'Windows Installer left the service registered' }

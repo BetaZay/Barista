@@ -1,4 +1,4 @@
-name: Windows offline installer
+name: Windows installers
 
 on:
   workflow_call:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   package:
-    name: Build, test and install the x64 MSI
+    name: Build and test the x64 installers
     runs-on: windows-2022
     timeout-minutes: 75
     defaults:
@@ -53,15 +53,22 @@ jobs:
         run: |
           & $env:BARISTA_VS_DEVSHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           cpack --config build/CPackConfig.cmake -C Release -G WIX -B dist -D "CPACK_WIX_EXECUTABLE=$env:BARISTA_WIX" -D CPACK_WIX_SKIP_WIX_UI_EXTENSION=ON -D "CPACK_WIX_CUSTOM_XMLNS=ui=http://wixtoolset.org/schemas/v4/wxs/ui" -D "CPACK_WIX_EXTENSIONS=$env:BARISTA_WIX_UI"
-      - name: Verify MSI contents and build identity
+      - name: Build and test the online installer
         run: |
-          ./.github/scripts/windows-verify-msi.ps1 -Msi dist/Barista.msi -Build build -Guest build/guest/guest.qcow2 -Qemu $env:BARISTA_QEMU -Usbipd $env:BARISTA_USBIPD_MSI -Version $env:BARISTA_VERSION -Source $env:GITHUB_SHA -Manifest dist/windows-build.json
-      - name: Install and remove the package on the disposable runner
-        run: ./.github/scripts/windows-install-test.ps1 -Msi dist/Barista.msi -Version $env:BARISTA_VERSION
+          ./.github/scripts/build-windows-setup.ps1 -Msi dist/Barista.msi -Version $env:BARISTA_VERSION -Output dist/BaristaSetup.exe
+          ./.github/scripts/test-windows-setup.ps1
+          $verified = Start-Process -FilePath (Resolve-Path dist/BaristaSetup.exe).Path -ArgumentList '--verify-only' -Wait -PassThru
+          if ($verified.ExitCode -ne 0) { throw "Barista Setup rejected the CI installer ($($verified.ExitCode))" }
+      - name: Verify installer contents and build identity
+        run: |
+          ./.github/scripts/windows-verify-msi.ps1 -Msi dist/Barista.msi -Setup dist/BaristaSetup.exe -Build build -Guest build/guest/guest.qcow2 -Qemu $env:BARISTA_QEMU -Usbipd $env:BARISTA_USBIPD_MSI -Version $env:BARISTA_VERSION -Source $env:GITHUB_SHA -Manifest dist/windows-build.json
+      - name: Install through Barista Setup and uninstall on the disposable runner
+        run: ./.github/scripts/windows-install-test.ps1 -Msi dist/Barista.msi -Setup dist/BaristaSetup.exe -Version $env:BARISTA_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: package-windows
           path: |
+            dist/BaristaSetup.exe
             dist/Barista.msi
             dist/windows-build.json
           if-no-files-found: error

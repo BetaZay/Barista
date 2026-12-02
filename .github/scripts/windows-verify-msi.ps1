@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Msi,
+    [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Build,
     [Parameter(Mandatory)][string]$Guest,
     [Parameter(Mandatory)][string]$Qemu,
@@ -89,4 +90,5 @@ foreach ($entry in $expected.GetEnumerator()) {
     source = $Source.ToLowerInvariant()
     guest_sha256 = $guestDigest
     msi_sha256 = (Get-FileHash -LiteralPath $Msi).Hash.ToLowerInvariant()
+    setup_sha256 = (Get-FileHash -LiteralPath $Setup).Hash.ToLowerInvariant()
 } | ConvertTo-Json | Set-Content -LiteralPath $Manifest -Encoding utf8NoBOM
