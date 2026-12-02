@@ -1,40 +1,79 @@
-name: Windows experiment
+name: Windows offline installer
+
 on:
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - '.github/workflows/windows.yml'
-      - 'CMakeLists.txt'
-      - 'cmake/**'
-      - 'app/**'
-      - 'assets/**'
-      - 'core/**'
-      - 'packaging/windows/**'
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
 permissions:
   contents: read
+
 jobs:
-  desktop:
+  package:
+    name: Build, test and install the x64 MSI
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BARISTA_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Qt for MSVC
-        shell: pwsh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-guest
+          path: build/guest
+      - name: Prepare Windows dependencies
+        run: ./.github/scripts/windows-tools.ps1 -Tools "$env:RUNNER_TEMP/barista-tools"
+      - name: Build the native frontend, CLI, service and AppHook
         run: |
-          python -m pip install aqtinstall==3.3.0
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 x64 build tools missing' }
+          $devShell = "$vs/Common7/Tools/Launch-VsDevShell.ps1"
+          & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          "BARISTA_VS_DEVSHELL=$devShell" >> $env:GITHUB_ENV
+          $guest = (Resolve-Path build/guest/guest.qcow2).Path
+          python .github/scripts/windows-guest-input.py build/guest "$env:BARISTA_QEMU/qemu-img.exe" $env:BARISTA_VERSION
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O "$env:RUNNER_TEMP/qt" -m qtmultimedia
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DBARISTA_BUILD_ENGINE=OFF "-DBARISTA_VERSION=$env:BARISTA_VERSION" "-DBARISTA_WINDOWS_GUEST=$guest" "-DBARISTA_WINDOWS_QEMU=$env:BARISTA_QEMU" "-DBARISTA_USBIPD_MSI=$env:BARISTA_USBIPD_MSI"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $qt = "$env:RUNNER_TEMP/qt/6.8.3/msvc2022_64"
-          "$qt/bin" >> $env:GITHUB_PATH
-          "CMAKE_PREFIX_PATH=$qt" >> $env:GITHUB_ENV
-          "QT_PLUGIN_PATH=$qt/plugins" >> $env:GITHUB_ENV
-      - name: Build native desktop and CLI
+          cmake --build build --parallel 4
+      - name: Run native Release tests
+        run: ctest --test-dir build -C Release --output-on-failure --parallel 4 --timeout 180 --no-tests=error
+      - name: Build the offline installer
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBARISTA_BUILD_ENGINE=OFF
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --config Release --parallel 4
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure --parallel 4
+          & $env:BARISTA_VS_DEVSHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cpack --config build/CPackConfig.cmake -C Release -G WIX -B dist -D "CPACK_WIX_EXECUTABLE=$env:BARISTA_WIX" -D CPACK_WIX_SKIP_WIX_UI_EXTENSION=ON -D "CPACK_WIX_CUSTOM_XMLNS=ui=http://wixtoolset.org/schemas/v4/wxs/ui" -D "CPACK_WIX_EXTENSIONS=$env:BARISTA_WIX_UI"
+      - name: Verify MSI contents and build identity
+        run: |
+          ./.github/scripts/windows-verify-msi.ps1 -Msi dist/Barista.msi -Build build -Guest build/guest/guest.qcow2 -Qemu $env:BARISTA_QEMU -Usbipd $env:BARISTA_USBIPD_MSI -Version $env:BARISTA_VERSION -Source $env:GITHUB_SHA -Manifest dist/windows-build.json
+      - name: Install and remove the package on the disposable runner
+        run: ./.github/scripts/windows-install-test.ps1 -Msi dist/Barista.msi -Version $env:BARISTA_VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows
+          path: |
+            dist/Barista.msi
+            dist/windows-build.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-failure-logs
+          path: |
+            build/Testing/Temporary/
+            build/CMakeFiles/CMakeConfigureLog.yaml
+            dist/_CPack_Packages/**/*.log
+            dist/windows-install*.log
+          retention-days: 14

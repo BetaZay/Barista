@@ -1,0 +1,32 @@
+param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Version)
+$ErrorActionPreference = 'Stop'
+$Msi = (Resolve-Path -LiteralPath $Msi).Path
+$out = Split-Path -Parent $Msi
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'This machine-wide install test requires a disposable GitHub-hosted Windows runner'
+}
+if (Get-Service -Name Barista -ErrorAction SilentlyContinue) { throw 'Expected a clean runner without a Barista service' }
+
+function Invoke-Installer([string]$operation, [string]$log) {
+    $result = Start-Process msiexec.exe -ArgumentList "$operation `"$Msi`" /qn /norestart /L*v `"$out/$log`"" -WindowStyle Hidden -Wait -PassThru
+    if ($result.ExitCode -ne 0) { throw "Windows Installer $operation returned $($result.ExitCode)" }
+}
+Invoke-Installer '/i' 'windows-install.log'
+try {
+    $service = Get-CimInstance Win32_Service -Filter "Name='Barista'"
+    if (!$service -or $service.StartMode -ne 'Manual' -or $service.StartName -ne 'NT AUTHORITY\LocalService') {
+        throw 'The installed service is missing or has unexpected startup/account settings'
+    }
+    # Exercise the installed payload without the Qt SDK, VC build tools or
+    # downloaded QEMU filling missing DLLs from the runner's development PATH.
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
+    $cli = "$env:ProgramFiles/Barista/bin/barista-cli.exe"
+    $actual = & $cli --version
+    if ($LASTEXITCODE -ne 0 -or $actual -cne "Barista $Version") { throw "Installed CLI version mismatch: $actual" }
+    $emulator = & "$env:ProgramFiles/Barista/runtime/qemu/qemu-system-x86_64.exe" --version
+    if ($LASTEXITCODE -ne 0 -or $emulator[0] -notmatch '^QEMU emulator version 10\.1\.0\b') {
+        throw 'Installed QEMU runtime did not load'
+    }
+} finally { Invoke-Installer '/x' 'windows-install-remove.log' }
+if (Get-Service -Name Barista -ErrorAction SilentlyContinue) { throw 'Windows Installer left the service registered' }
