@@ -30,8 +30,9 @@ def sized(data, offset):
     return take(data, offset, size)
 
 
-def check(args, source, count, fast):
-    env = {**r.encoder_settings(), 'DRCD_FAST_ENCODE': '1' if fast else '0'}
+def check(args, source, count, fast, qp=32):
+    env = {**r.encoder_settings(), 'DRCD_FAST_ENCODE': '1' if fast else '0',
+           'DRCD_GAMEPAD_QP': str(qp)}
     probe = subprocess.run([str(args.probe), 'stream'] + (['fast'] if fast else []),
                            input=source, capture_output=True, check=True, env=env, timeout=30)
     worker = subprocess.run([str(args.encoder)], input=source, capture_output=True,
@@ -106,6 +107,24 @@ def main():
         if mse > 25:
             raise ValueError(f'Fade luma MSE exceeds 25: {mse}')
         print(f'Fade sampled MSE={mse:.4f}; encoded bytes={encoded_size}')
+
+    # QP28's inter dead zone used to hold flat gray for four source steps,
+    # then keep black elevated until the next IDR. Check every decoded frame.
+    ramp = [32] + list(range(31, 15, -1)) + [16] * 4 + list(range(17, 33))
+    for gradient in (False, True):
+        source = bytearray()
+        means = []
+        for i, level in enumerate(ramp):
+            row = (bytes(16 + ((level - 16) * x + 431) // 863 for x in range(864))
+                   if gradient else bytes([level]) * 864)
+            means.append(sum(row[:854]) / 854)
+            source.extend(bytes([i == 0]) + row * 480 + bytes([128]) * (864 * 480 // 2))
+        decoded, _ = check(args, source, len(ramp), False, qp=28)
+        for i, expected in enumerate(means):
+            plane = memoryview(decoded)[i * RAW_SIZE:i * RAW_SIZE + 864 * 480]
+            observed = sum(sum(plane[y * 864:y * 864 + 854]) for y in range(480)) / (854 * 480)
+            if abs(observed - expected) > 0.35 or (expected == 16 and observed != 16):
+                raise ValueError(f'QP28 fade at frame {i}: source mean {expected}, decoded {observed}')
 
     # Colored fades and a textured sliding panel exercise changing chroma,
     # motion prediction and graphics crossing the logical six-row chunks.

@@ -77,6 +77,19 @@ error at 16-pixel boundaries fell. The QP32 payload and references matched
 the previous encoder byte-for-byte. These frame sizes measure compression
 on that sample. Radio capacity and physical compatibility require a live test.
 
+At QP28, a flat gray ramp changing one luma code per frame previously held
+its decoded brightness on 74 of 96 changing frames. On reaching black it
+remained four codes bright for eight frames, until the next scheduled IDR.
+During small, coherent source brightness changes the encoder now selects
+Intra16x16 for smooth blocks whose inter prediction has a small residual.
+Its separate luma DC transform can represent these steps. On the same ramp
+each decoded step matched the source, including the first black frame. On
+a dark gradient the maximum error in mean visible luma fell from 2.57 to
+0.08 codes. Four captured gameplay frames, a held scene, and a repeated
+motion sequence yielded identical compressed bytes before and after the
+change. The regression checks the decoded brightness of each gray and
+gradient frame against its source with the standard GamePad headers.
+
 The native adapter now explicitly skips unused CAVLC residual serialization,
 while diagnostic callers retain complete CAVLC by default. An old/new native
 binary comparison on 48 colored fade/slide frames, including consecutive
