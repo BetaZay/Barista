@@ -28,6 +28,13 @@ int main()
         auto converted = barista::api::AppHook::rgb_to_i420(black, 6, 6);
         check(converted.size() == barista::api::FrameBytes && converted[0] == 16 && converted.back() == 128, "black conversion");
         check(barista::api::AppHook::rgb_to_i420({}, 0, 0).empty(), "invalid conversion");
+        // The red/green boundary of a five-pixel source falls inside a chroma block.
+        const std::array<uint8_t, 15> stripes{255,0,0, 0,255,0, 255,255,255, 0,0,0, 0,0,255};
+        const auto scaled = barista::api::AppHook::rgb_to_i420(stripes, 5, 1);
+        constexpr auto lumaBytes = barista::api::Width * barista::api::Height;
+        check(scaled[172] == 82 && scaled[173] == 144 && scaled[lumaBytes - 1] == 41, "scaled RGB luma");
+        check(scaled[lumaBytes + 86] == 72 && scaled[lumaBytes * 5 / 4 + 86] == 137, "averaged chroma");
+        check(scaled[lumaBytes * 5 / 4 - 1] == 240 && scaled.back() == 110, "blue chroma planes");
         barista::api::AppHook server(true), client(false), duplicate(true);
         std::string error;
         const bool server_started = server.start(path, error);
