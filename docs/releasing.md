@@ -39,8 +39,9 @@ The Linux guest job installs the tested Debian package from that run into a
 pinned Ubuntu image and cold-boots a network-isolated smoke test. The Windows
 job uses the same version, runs the native suite, verifies the embedded MSI
 payloads and builds `BaristaSetup.exe` against that exact MSI. The disposable
-Windows runner exercises download verification and installs through the launcher
-before removing the package. Both jobs
+Windows runner exercises download verification and installs through the launcher.
+It also boots the installed service with a fresh profile when WHPX is available,
+then removes the package. Both jobs
 feed **CI required**. Download the `package-windows` Actions artifact to test
 the installer before publication. A physical GamePad, wireless driver behavior
 and sustained playback still require a hardware test.

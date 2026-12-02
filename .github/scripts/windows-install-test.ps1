@@ -25,6 +25,12 @@ try {
     if ($LASTEXITCODE -ne 0 -or $emulator[0] -notmatch '^QEMU emulator version 10\.1\.0\b') {
         throw 'Installed QEMU runtime did not load'
     }
+    $report = & $cli --diagnostics
+    if (!($report -match '^Windows Hypervisor Platform: ')) { throw 'Installed CLI could not report hypervisor availability' }
+    if ($report -contains 'Windows Hypervisor Platform: present') {
+        & $cli --initialize-guest
+        if ($LASTEXITCODE) { throw 'Installed Barista service could not initialize the GamePad profile' }
+    } else { Write-Host 'Guest initialization skipped on this runner because WHPX is unavailable.' }
 } finally {
     $uninstall = Start-Process msiexec.exe -ArgumentList "/x `"$Msi`" /qn /norestart /L*v `"$out/windows-install-remove.log`"" -WindowStyle Hidden -Wait -PassThru
     if ($uninstall.ExitCode -notin 0,3010) { throw "Windows Installer removal returned $($uninstall.ExitCode)" }
