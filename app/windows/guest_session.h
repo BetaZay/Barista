@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_hook_clients.h"
+#include "guest_console.h"
 #include "guest_reply.h"
 #include <QJsonObject>
 #include <QProcess>
@@ -22,6 +23,7 @@ public:
 
 private:
     QString m_controlError;
+    GuestConsole m_console;
     QProcess m_process;
     const std::atomic_bool& m_stopping;
     void* m_job = nullptr;

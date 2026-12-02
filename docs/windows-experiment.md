@@ -60,6 +60,30 @@ the guest encoded 2,613 frames and none exceeded the 16.7 ms encode budget.
 Cemu reported 30 FPS for the title while the guest encoded the GamePad stream
 at about 58 frames per second.
 
+### Investigating a guest freeze
+
+An administrator can enable serial diagnostics for the next guest session by
+creating an empty `capture-kernel` file next to that Windows account's
+`pairings.raw`. From an elevated PowerShell running as the affected user:
+
+```powershell
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$profileDir = Join-Path "$env:windir\ServiceProfiles\LocalService\AppData\Local\barista-host\users" $sid
+New-Item -ItemType File -Path (Join-Path $profileDir 'capture-kernel') -Force
+```
+
+After starting the next session, read `kernel-diagnostics\kernel.log` under
+that same directory. The previous 64 KiB is retained in `kernel.log.1`; the
+two files occupy up to 128 KiB per Windows account. The host records recognized
+kernel faults, stack symbols, and driver errors. An independent guest process
+writes its monotonic uptime every five seconds. Each heartbeat includes its
+Windows UTC receipt time. Continuing heartbeats while control calls time out
+show that Linux userspace can still run. A gap establishes silence on this
+diagnostic path; it cannot identify the cause by itself.
+
+Remove `capture-kernel` before the next session to turn capture off. The
+retained logs can be read or removed by an administrator after the guest exits.
+
 To measure Cemu's part of the video path, set
 `$env:CEMU_BARISTA_CAPTURE_TIMING='1'` before starting the local Vulkan build.
 Cemu's log reports the time from queuing a GamePad capture to handing it to

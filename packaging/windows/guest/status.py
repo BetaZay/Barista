@@ -33,6 +33,7 @@ def status_probe():
 
 BUSID = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/barista/busid/raw")
 CONTROL = Path("/dev/virtio-ports/org.barista.control.1")
+KERNEL_TRACE = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/barista/kernel-trace/raw")
 CREDENTIALS = Path("/var/lib/drcd/credentials.conf")
 STATUS_FIELDS = set("""
     apiVersion serviceVersion platform running phase pairingStep connected mode interface
@@ -143,6 +144,31 @@ def serve(channel, control):
             return
 
 
+def kernel_heartbeat():
+    while True:
+        try:
+            # serial-getty may revoke previously opened descriptors at login.
+            fd = os.open("/dev/ttyS0", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+            try:
+                uptime_ms = time.monotonic_ns() // 1_000_000
+                os.write(fd, f"\nBARISTA_HEARTBEAT {uptime_ms}\n".encode("ascii"))
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+        time.sleep(5)
+
+
+def start_heartbeat():
+    try:
+        if KERNEL_TRACE.read_bytes().rstrip(b"\0") == b"1":
+            return subprocess.Popen([sys.executable, __file__, "--kernel-heartbeat"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    return None
+
+
 def control_main():
     import dbus
     busid = BUSID.read_bytes().rstrip(b"\0").decode() if BUSID.exists() else None
@@ -165,6 +191,13 @@ def control_main():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--control"]:
-        control_main()
+        heartbeat = start_heartbeat()
+        try:
+            control_main()
+        finally:
+            if heartbeat is not None:
+                heartbeat.terminate()
+    elif sys.argv[1:] == ["--kernel-heartbeat"]:
+        kernel_heartbeat()
     else:
         status_probe()

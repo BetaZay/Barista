@@ -25,6 +25,41 @@ class MediaTimingTests(unittest.TestCase):
         self.assertEqual(control.invoke("GetMediaTiming", {}), counters)
 
 
+class HeartbeatTests(unittest.TestCase):
+    def test_only_enabled_for_explicit_firmware_flag(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(guest.subprocess, "Popen") as spawn:
+            flag = Path(directory) / "raw"
+            with patch.object(guest, "KERNEL_TRACE", flag):
+                self.assertIsNone(guest.start_heartbeat())
+                flag.write_bytes(b"0")
+                self.assertIsNone(guest.start_heartbeat())
+                spawn.assert_not_called()
+                flag.write_bytes(b"1\0")
+                self.assertIs(guest.start_heartbeat(), spawn.return_value)
+                spawn.assert_called_once_with([sys.executable, guest.__file__, "--kernel-heartbeat"],
+                    stdin=guest.subprocess.DEVNULL, stdout=guest.subprocess.DEVNULL, stderr=guest.subprocess.DEVNULL)
+                spawn.side_effect = OSError
+                self.assertIsNone(guest.start_heartbeat())
+
+    def test_reopens_after_getty_hangup_and_handles_busy_console(self):
+        with patch.object(guest.os, "O_NONBLOCK", 0x800, create=True), \
+             patch.object(guest.os, "O_NOCTTY", 0x100, create=True), \
+             patch.object(guest.os, "open", side_effect=[OSError(), 7, 8, 9]) as opened, \
+             patch.object(guest.os, "write", side_effect=[OSError(5, "I/O error"), BlockingIOError(), 25]) as written, \
+             patch.object(guest.os, "close") as closed, \
+             patch.object(guest.time, "monotonic_ns", side_effect=[6000000000, 11000000000, 16000000000]), \
+             patch.object(guest.time, "sleep", side_effect=[None, None, None, StopIteration]) as slept:
+            with self.assertRaises(StopIteration):
+                guest.kernel_heartbeat()
+            self.assertEqual([call.args for call in opened.call_args_list],
+                             [("/dev/ttyS0", guest.os.O_WRONLY | guest.os.O_NONBLOCK | guest.os.O_NOCTTY)] * 4)
+            self.assertEqual([call.args for call in written.call_args_list],
+                             [(7, b"\nBARISTA_HEARTBEAT 6000\n"), (8, b"\nBARISTA_HEARTBEAT 11000\n"),
+                              (9, b"\nBARISTA_HEARTBEAT 16000\n")])
+            self.assertEqual([call.args for call in slept.call_args_list], [(5,)] * 4)
+            self.assertEqual([call.args for call in closed.call_args_list], [(7,), (8,), (9,)])
+
+
 class StartTests(unittest.TestCase):
     def test_status_preserves_legacy_pairings(self):
         service = Mock()

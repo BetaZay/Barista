@@ -86,17 +86,38 @@ bool GuestSession::start(const QString& busId, const QString& stateFile, QString
         close();
         return false;
     }
-    m_process.start(exe, args);
-    if (!m_process.waitForStarted(10000)) { error = m_process.errorString(); close(); return false; }
-    HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(m_process.processId()));
-    const bool assigned = child && AssignProcessToJobObject(m_job, child);
-    if (child) CloseHandle(child);
-    if (!assigned) { error = "Could not supervise the Linux guest."; close(); return false; }
-    QJsonObject hello;
-    if (ReceiveGuestReply(m_process, {}, 120000, m_stopping, hello, error) == GuestReply::Ok && hello.value("ready").toBool()) return true;
-    if (error.isEmpty()) error = hello.value("error").toString("Linux guest control failed to initialize.");
-    close();
-    return false;
+    const auto serialIndex = args.indexOf("-serial") + 1;
+    args[serialIndex] = m_console.start(QFileInfo(stateFile).absolutePath());
+    if (args[serialIndex] != "null")
+        args << "-fw_cfg" << "name=opt/barista/kernel-trace,string=1";
+    for (;;)
+    {
+        m_process.start(exe, args);
+        if (!m_process.waitForStarted(10000)) { error = m_process.errorString(); close(); return false; }
+        HANDLE child = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(m_process.processId()));
+        const bool assigned = child && AssignProcessToJobObject(m_job, child);
+        if (child) CloseHandle(child);
+        if (!assigned && (args[serialIndex] == "null" || (running() && !m_process.waitForFinished(100))))
+        { error = "Could not supervise the Linux guest."; close(); return false; }
+        QJsonObject hello;
+        const auto reply = ReceiveGuestReply(m_process, {}, 120000, m_stopping, hello, error);
+        if (assigned && reply == GuestReply::Ok && hello.value("ready").toBool()) return true;
+        // A QEMU chardev-open error happens before the VM starts. Boot normally
+        // if this QEMU build cannot attach its optional serial sink.
+        if (args[serialIndex] != "null" && reply == GuestReply::Disconnected && !running() &&
+            error.contains(args[serialIndex].mid(5), Qt::CaseInsensitive))
+        {
+            m_console.stop();
+            args[serialIndex] = "null";
+            args.removeLast(); // kernel-trace fw_cfg value and switch
+            args.removeLast();
+            error.clear();
+            continue;
+        }
+        if (error.isEmpty()) error = hello.value("error").toString("Linux guest control failed to initialize.");
+        close();
+        return false;
+    }
 }
 
 GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
@@ -136,6 +157,7 @@ void GuestSession::close()
         if (!m_process.waitForFinished(20000)) { m_process.kill(); m_process.waitForFinished(5000); }
     }
     if (m_job) CloseHandle(m_job);
+    m_console.stop();
     m_job = nullptr;
     m_mediaPort = 0;
     m_controlError.clear();
