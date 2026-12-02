@@ -6,6 +6,7 @@ sh /opt/barista-test/install.sh stable
 seed=$(mktemp -d)
 mount -o ro /dev/disk/by-label/cidata "$seed"
 if [ -f "$seed/barista-engine" ]; then
+    sh /opt/barista-test/home-menu-assets.sh
     engine=$(dpkg-query -L barista | grep '/barista-engine$')
     install -m 0755 "$seed/barista-engine" "$engine.guest"
     install -m 0755 /opt/barista-test/engine.sh "$engine"

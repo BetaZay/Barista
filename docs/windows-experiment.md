@@ -95,6 +95,10 @@ unattended trial that stops when the four symbols appear. This hardware trial ru
 separately from the MSI's read-only Support check. For a new trial image, pass
 `--engine <path to a Release Linux x64 drcd built from this branch>` to
 `scripts/windows-guest-smoke.py` during provisioning.
+Configure the replacement Linux engine with `-DCMAKE_INSTALL_PREFIX=/usr`
+to match the guest package's fonts, Home Menu logo and sound. Provisioning
+also links those assets into CMake's default `/usr/local` prefix for existing
+engine builds.
 
 The physical GamePad completed WPS enrollment and connected to the runtime AP
 on US channel 149. Two earlier captures showed the pad acknowledging the

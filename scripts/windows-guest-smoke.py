@@ -21,6 +21,7 @@ def make_seed(output, engine=None):
         (ROOT / "install.sh", "/opt/barista-test/install.sh"),
         (GUEST / "prepare.sh", "/opt/barista-test/prepare.sh"),
         (GUEST / "engine.sh", "/opt/barista-test/engine.sh"),
+        (GUEST / "home-menu-assets.sh", "/opt/barista-test/home-menu-assets.sh"),
         (GUEST / "check.sh", "/opt/barista-test/check.sh"),
         (GUEST / "status.py", "/opt/barista-test/status.py"),
         (GUEST / "media.py", "/opt/barista-test/media.py"),
