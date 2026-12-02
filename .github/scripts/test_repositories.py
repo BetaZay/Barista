@@ -59,6 +59,8 @@ class RepositoryTests(unittest.TestCase):
         releases.return_value = [
             {"tag_name": "stable-intent-0.1.9", "draft": False},
             {"tag_name": "stable-intent-0.1.8", "draft": False},
+            {"tag_name": "stable-intent-0.1.7", "draft": False},
+            {"tag_name": "windows-intent-0.1.7", "draft": False},
             {"tag_name": "v0.1.8", "draft": False},
             {"tag_name": "build-0.1.1", "draft": False},
             {"tag_name": "build-0.1.9", "draft": False},
@@ -66,7 +68,8 @@ class RepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             promotion = Path(root) / "promotion.json"
             cleanup = Path(root) / "cleanup.json"
-            promotion.write_text(json.dumps({"version": "0.1.9", "source": "a" * 40}))
+            promotion.write_text(json.dumps([{"version": "0.1.7", "source": "b" * 40, "latest": False},
+                                             {"version": "0.1.9", "source": "a" * 40, "latest": True}]))
             cleanup.write_text(json.dumps(["0.1.1"]))
             original = Path.cwd()
             try:
@@ -78,6 +81,10 @@ class RepositoryTests(unittest.TestCase):
         run.assert_any_call("gh", "release", "create", "v0.1.9", "--target", "a" * 40,
                             "--title", "Barista 0.1.9",
                             "--notes", "Stable promotion of the exact signed packages archived at build-0.1.9.")
+        run.assert_any_call("gh", "release", "create", "v0.1.7", "--target", "b" * 40, "--latest=false",
+                            "--title", "Barista 0.1.7",
+                            "--notes", "Stable promotion of the exact signed packages archived at build-0.1.7.")
+        run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.7", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.9", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.8", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "build-0.1.1", "--yes", "--cleanup-tag")

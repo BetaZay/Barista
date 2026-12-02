@@ -252,10 +252,12 @@ def prepare():
         builds[number] = manifest
     if not builds:
         raise ValueError("No published Preview builds exist")
-    stable = [r["tag_name"][1:] for r in records if not r["draft"] and re.fullmatch("v" + PATTERN, r["tag_name"])]
+    published_tags = {r["tag_name"] for r in records if not r["draft"]}
+    published_stable = {tag[1:] for tag in published_tags if re.fullmatch("v" + PATTERN, tag)}
     # Persist promotion intent before deployment. If final tagging fails, the
     # next publication completes the authorized promotion instead of reverting.
-    stable += [r["tag_name"][14:] for r in records if not r["draft"] and re.fullmatch("stable-intent-" + PATTERN, r["tag_name"])]
+    stable = published_stable | {tag.removeprefix("stable-intent-") for tag in published_tags
+                                 if re.fullmatch("stable-intent-" + PATTERN, tag)}
     promote = os.environ.get("PROMOTE_VERSION", "")
     if promote:
         version(promote)
@@ -263,13 +265,15 @@ def prepare():
             raise ValueError("Only an archived tested Preview may be promoted")
         if stable and version(promote) < max(map(version, stable)):
             raise ValueError("Stable cannot move backward")
-        if promote not in stable:
-            stable.append(promote)
+        stable.add(promote)
+    pending_stable = stable - published_stable
+    if not pending_stable <= set(builds):
+        raise ValueError("A pending Stable promotion is missing its Preview archive")
     now = dt.datetime.now(dt.timezone.utc)
-    keep = retained(builds, stable, now)
+    keep = retained(builds, stable, now) | pending_stable
     windows_request = os.environ.get("WINDOWS_PROMOTE_VERSION", "")
-    windows_pending = {r["tag_name"].removeprefix("windows-intent-") for r in records
-                       if not r["draft"] and re.fullmatch("windows-intent-" + PATTERN, r["tag_name"])}
+    windows_pending = {tag.removeprefix("windows-intent-") for tag in published_tags
+                       if re.fullmatch("windows-intent-" + PATTERN, tag)}
     if windows_request:
         version(windows_request)
         if windows_request not in stable:
@@ -352,7 +356,11 @@ def prepare():
         run("gh", "release", "create", "stable-intent-" + promote, "--target", builds[promote]["source"],
             "--prerelease", "--title", "Stable promotion intent " + promote,
             "--notes", "Approved Stable promotion. The serialized repository publisher completes deployment and creates the v tag.")
-    write_json(Path("promotion.json"), builds[max(stable, key=version)] if stable else {})
+    latest_stable = max(stable, key=version, default=None)
+    write_json(Path("promotion.json"), [
+        {"version": number, "source": builds[number]["source"], "latest": number == latest_stable}
+        for number in sorted(pending_stable, key=version)
+    ])
     if windows_request and not any(r["tag_name"] == "windows-intent-" + windows_request for r in records):
         run("gh", "release", "create", "windows-intent-" + windows_request, "--target", builds[windows_request]["source"],
             "--prerelease", "--latest=false", "--title", "Windows promotion intent " + windows_request,
@@ -426,13 +434,15 @@ def promote_windows(number):
 
 
 def finalize():
-    manifest = json.loads(Path("promotion.json").read_text())
     records = releases()
     published = {r["tag_name"] for r in records if not r["draft"]}
-    if manifest:
+    # A newer promotion can arrive while an older deployment is recovering.
+    # Finish every approved version so each Windows installer has its matching tag.
+    for manifest in json.loads(Path("promotion.json").read_text()):
         tag = "v" + manifest["version"]
         if tag not in published:
             run("gh", "release", "create", tag, "--target", manifest["source"],
+                *([] if manifest["latest"] else ["--latest=false"]),
                 "--title", "Barista " + manifest["version"],
                 "--notes", "Stable promotion of the exact signed packages archived at build-" + manifest["version"] + ".")
             published.add(tag)
