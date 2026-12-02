@@ -357,11 +357,13 @@ void ControlClient::Call(const QString& method, const QVariantList& arguments)
     const auto session = poll && m_radioLease ? m_radioLease->property("sessionId").toString() : QString{};
     HostCall(this, method, arguments, [this, finish, session](const HostReply& reply) {
         finish(reply.ok, reply.result.toMap(), reply.error);
-        if (!m_operationPending && m_radioLease && !session.isEmpty() &&
+        // A failed read gives no evidence that the session ended. Keep the USB
+        // lease while the normal status timer retries the service.
+        if (reply.ok && !m_operationPending && m_radioLease && !session.isEmpty() &&
             session == m_radioLease->property("sessionId").toString()) {
             const auto status = reply.result.toMap();
-            if (!reply.ok || status.value("windowsSessionId").toString() != session ||
-                status.value("phase").toString() == "failed" || !status.value("error").toString().isEmpty())
+            if (status.value("windowsSessionId").toString() != session ||
+                status.value("phase").toString() == "failed")
                 Stop();
         }
     });
