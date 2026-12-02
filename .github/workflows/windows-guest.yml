@@ -46,6 +46,7 @@ jobs:
           [[ ${deb_version%-*} = "$BARISTA_VERSION" ]]
           [[ $(dpkg-deb -f "${debs[0]}" Architecture) = amd64 ]]
           dpkg-deb --fsys-tarfile "${debs[0]}" | tar -xO ./usr/share/barista/build-info > "$RUNNER_TEMP/deb-build-info"
+          grep -Fx "version=$BARISTA_VERSION" "$RUNNER_TEMP/deb-build-info"
           grep -Fx "revision=$GITHUB_SHA" "$RUNNER_TEMP/deb-build-info"
           echo "BARISTA_DEB=${debs[0]}" >> "$GITHUB_ENV"
           echo "DEB_VERSION=$deb_version" >> "$GITHUB_ENV"
