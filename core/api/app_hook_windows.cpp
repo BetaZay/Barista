@@ -3,7 +3,8 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <bcrypt.h>
-#include <winrt/Windows.Data.Json.h>
+#include <winrt/base.h>
+#include "api/app_hook_windows_discovery.h"
 #include "api/app_hook_wire.h"
 #include <atomic>
 #include <chrono>
@@ -21,91 +22,24 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 using Digest = std::array<uint8_t, 32>;
 
-struct Endpoint
+bool transfer(SOCKET sock, const std::atomic_bool &stopping, uint8_t *p, size_t size, bool writing)
 {
-    uint16_t port;
-    Digest key;
-};
-
-bool discover(Endpoint &endpoint, const std::atomic_bool &stopping)
-{
-    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!manager)
-        return false;
-    SC_HANDLE service = OpenServiceW(manager, L"Barista", SERVICE_QUERY_STATUS);
-    CloseServiceHandle(manager);
-    if (!service)
-        return false;
-    SERVICE_STATUS_PROCESS status{};
-    DWORD n = 0;
-    const BOOL queried = QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, reinterpret_cast<BYTE *>(&status),
-                                              sizeof(status), &n);
-    CloseServiceHandle(service);
-    if (!queried || status.dwCurrentState != SERVICE_RUNNING)
-        return false;
-    winrt::file_handle pipe(CreateFileW(LR"(\\.\pipe\Barista.Status.v1)", FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
-                                   0, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                                   nullptr));
-    if (!pipe)
-        return false;
-    ULONG pid = 0;
-    if (!GetNamedPipeServerProcessId(pipe.get(), &pid) || pid != status.dwProcessId)
-        return false;
-    constexpr char query[] = "{\"method\":\"GetAppHook\",\"args\":[]}\n";
-    if (!WriteFile(pipe.get(), query, sizeof(query) - 1, &n, nullptr) || n != sizeof(query) - 1)
-        return false;
-    std::string reply;
-    const auto deadline = Clock::now() + 2s;
-    while (!stopping && Clock::now() < deadline && reply.size() < 4096)
-    {
-        DWORD available = 0;
-        if (!PeekNamedPipe(pipe.get(), nullptr, 0, nullptr, &available, nullptr))
-            return false;
-        if (!available)
-        {
-            std::this_thread::sleep_for(10ms);
-            continue;
-        }
-        char buf[512];
-        if (!ReadFile(pipe.get(), buf, std::min<DWORD>(available, sizeof(buf)), &n, nullptr) || !n)
-            return false;
-        reply.append(buf, n);
-        if (reply.back() == '\n')
-            break;
-    }
-    if (reply.empty() || reply.back() != '\n')
-        return false;
-    const auto response = winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(reply));
-    if (!response.GetNamedBoolean(L"ok", false))
-        return false;
-    const auto result = response.GetNamedObject(L"result");
-    const double port = result.GetNamedNumber(L"port");
-    if (!(port >= 1 && port <= 65535) || port != static_cast<int>(port))
-        return false;
-    const auto token = result.GetNamedString(L"token");
-    if (token.size() != 64)
-        return false;
-    for (size_t i = 0; i < token.size(); ++i)
-    {
-        const wchar_t c = token[i];
-        const int digit = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'a' && c <= L'f' ? c - L'a' + 10 : -1;
-        if (digit < 0)
-            return false;
-        if (i % 2 == 0)
-            endpoint.key[i / 2] = static_cast<uint8_t>(digit << 4);
-        else
-            endpoint.key[i / 2] |= static_cast<uint8_t>(digit);
-    }
-    endpoint.port = static_cast<uint16_t>(port);
-    return true;
-}
-
-bool transfer(SOCKET sock, uint8_t *p, size_t size, bool writing)
-{
+    const auto deadline = Clock::now() + 1500ms;
     while (size)
     {
+        if (stopping) return false;
         const int n = writing ? send(sock, reinterpret_cast<const char *>(p), static_cast<int>(size), 0)
                               : recv(sock, reinterpret_cast<char *>(p), static_cast<int>(size), 0);
+        if (n == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+        {
+            WSAPOLLFD fd{sock, static_cast<short>(writing ? POLLWRNORM : POLLRDNORM), 0};
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+            if (left.count() <= 0) return false;
+            // A local shutdown does not always release a pending WSAPoll on
+            // Windows. Bound cancellation latency during a partial record.
+            const int ready = WSAPoll(&fd, 1, static_cast<int>(std::min<int64_t>(50, left.count())));
+            if (ready >= 0 && !(fd.revents & (POLLERR | POLLHUP | POLLNVAL))) continue;
+        }
         if (n <= 0)
             return false;
         p += n;
@@ -124,22 +58,22 @@ bool proof(const Digest &key, std::string_view role, const Digest &client, const
                       static_cast<ULONG>(result.size())) == 0;
 }
 
-bool authenticate(SOCKET sock, const Digest &key)
+bool authenticate(SOCKET sock, const Digest &key, const std::atomic_bool &stopping)
 {
     Digest client{}, server{}, received{}, expected{};
     uint8_t magic[] = {'B', 'M', 'H', '1'};
     if (BCryptGenRandom(nullptr, client.data(), static_cast<ULONG>(client.size()),
                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) ||
-        !transfer(sock, magic, sizeof(magic), true) || !transfer(sock, client.data(), 32, true) ||
-        !transfer(sock, server.data(), 32, false) || !transfer(sock, received.data(), 32, false) ||
+        !transfer(sock, stopping, magic, sizeof(magic), true) || !transfer(sock, stopping, client.data(), 32, true) ||
+        !transfer(sock, stopping, server.data(), 32, false) || !transfer(sock, stopping, received.data(), 32, false) ||
         !proof(key, "host", client, server, expected) || received != expected ||
-        !proof(key, "app", client, server, expected) || !transfer(sock, expected.data(), 32, true))
+        !proof(key, "app", client, server, expected) || !transfer(sock, stopping, expected.data(), 32, true))
         return false;
     uint8_t accepted = 0;
-    return transfer(sock, &accepted, 1, false) && accepted == 1;
+    return transfer(sock, stopping, &accepted, 1, false) && accepted == 1;
 }
 
-bool packet(SOCKET sock, uint32_t type, uint32_t id, uint32_t offset, std::span<const uint8_t> payload)
+bool packet(SOCKET sock, const std::atomic_bool &stopping, uint32_t type, uint32_t id, uint32_t offset, std::span<const uint8_t> payload)
 {
     if (payload.size() > Chunk)
         return false;
@@ -150,7 +84,7 @@ bool packet(SOCKET sock, uint32_t type, uint32_t id, uint32_t offset, std::span<
     put(bytes.data() + 12, id);
     put(bytes.data() + 16, offset);
     std::copy(payload.begin(), payload.end(), bytes.begin() + 20);
-    return transfer(sock, bytes.data(), 20 + payload.size(), true);
+    return transfer(sock, stopping, bytes.data(), 20 + payload.size(), true);
 }
 
 bool frame(SOCKET sock, uint32_t type, uint32_t id, const Rgb &rgb, const std::atomic_bool &stopping)
@@ -159,7 +93,7 @@ bool frame(SOCKET sock, uint32_t type, uint32_t id, const Rgb &rgb, const std::a
         return true;
     const auto i420 = AppHook::rgb_to_i420(rgb.bytes, rgb.width, rgb.height);
     for (size_t i = 0; i < i420.size(); i += Chunk)
-        if (stopping || !packet(sock, type, id, static_cast<uint32_t>(i),
+        if (stopping || !packet(sock, stopping, type, id, static_cast<uint32_t>(i),
                                 std::span(i420).subspan(i, std::min(Chunk, i420.size() - i))))
             return false;
     return true;
@@ -170,6 +104,9 @@ class AppHook::Impl
 {
   public:
     explicit Impl(bool server) : server(server) {}
+    winrt::handle work{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+    winrt::handle networkReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    SOCKET sessionSocket = INVALID_SOCKET; // Protected by mutex while the worker owns the socket.
     bool server;
     mutable std::mutex mutex;
     std::thread worker;
@@ -187,13 +124,13 @@ class AppHook::Impl
     bool receive(SOCKET sock)
     {
         uint8_t header[4];
-        if (!transfer(sock, header, sizeof(header), false))
+        if (!transfer(sock, stopping, header, sizeof(header), false))
             return false;
         const size_t size = get(header);
         if (size < 16 || size > 16 + Chunk)
             return false;
         std::array<uint8_t, 16 + Chunk> record;
-        if (!transfer(sock, record.data(), size, false) || get(record.data()) != 0x3147554d)
+        if (!transfer(sock, stopping, record.data(), size, false) || get(record.data()) != 0x3147554d)
             return false;
         const uint32_t type = get(record.data() + 4);
         std::lock_guard lock(mutex);
@@ -224,6 +161,10 @@ class AppHook::Impl
 
     void session(SOCKET sock)
     {
+        ResetEvent(networkReady.get());
+        if (WSAEventSelect(sock, networkReady.get(), FD_READ | FD_CLOSE))
+            return;
+        HANDLE events[] = {networkReady.get(), work.get()};
         uint32_t id = 0;
         uint64_t lastIdle = 0;
         Clock::time_point heartbeat{};
@@ -257,7 +198,7 @@ class AppHook::Impl
             if (now >= heartbeat || lastActive != on || lastRumble != vibrating)
             {
                 const uint8_t a = on, r = vibrating;
-                if (!packet(sock, Active, 0, 0, {&a, 1}) || !packet(sock, Rumble, 0, 0, {&r, 1}))
+                if (!packet(sock, stopping, Active, 0, 0, {&a, 1}) || !packet(sock, stopping, Rumble, 0, 0, {&r, 1}))
                     break;
                 lastActive = on;
                 lastRumble = vibrating;
@@ -266,22 +207,29 @@ class AppHook::Impl
             for (const auto &cmd : keyboard)
             {
                 auto data = cmd.cancel ? std::vector<uint8_t>{} : EncodeKeyboard(cmd.request);
-                if (!packet(sock, cmd.cancel ? KeyboardCancel : KeyboardOpen, cmd.request.id, 0, data))
+                if (!packet(sock, stopping, cmd.cancel ? KeyboardCancel : KeyboardOpen, cmd.request.id, 0, data))
                     return;
             }
             const std::span<const uint8_t> audioBytes(reinterpret_cast<const uint8_t *>(audio.data()),
                                                       audio.size() * 2);
             for (size_t i = 0; i < audioBytes.size(); i += Chunk)
-                if (!packet(sock, Pcm, 0, 0, audioBytes.subspan(i, std::min(Chunk, audioBytes.size() - i))))
+                if (!packet(sock, stopping, Pcm, 0, 0, audioBytes.subspan(i, std::min(Chunk, audioBytes.size() - i))))
                     return;
             if (!frame(sock, Idle, ++id, logo, stopping) || !frame(sock, Video, ++id, next, stopping))
                 break;
-            WSAPOLLFD fd{sock, POLLRDNORM, 0};
-            const int ready = WSAPoll(&fd, 1, 2);
-            if (ready < 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL)))
-                break;
-            if (ready && !receive(sock))
-                break;
+            // Wake on new audio/video or socket input. A short WSAPoll timeout
+            // alone can round up to a full Windows timer tick and batch PCM.
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(heartbeat - Clock::now());
+            const DWORD timeout = static_cast<DWORD>(std::clamp<int64_t>(left.count(), 0, 250));
+            const auto ready = WaitForMultipleObjects(2, events, FALSE, timeout);
+            if (ready == WAIT_OBJECT_0)
+            {
+                WSANETWORKEVENTS network{};
+                if (WSAEnumNetworkEvents(sock, networkReady.get(), &network)) break;
+                if ((network.lNetworkEvents & FD_READ) && !receive(sock)) break;
+                if (network.lNetworkEvents & FD_CLOSE) break;
+            }
+            else if (ready != WAIT_OBJECT_0 + 1 && ready != WAIT_TIMEOUT) break;
         }
     }
 
@@ -295,11 +243,11 @@ class AppHook::Impl
             winrt::init_apartment();
             while (!stopping)
             {
-                Endpoint endpoint{};
+                windows::Endpoint endpoint{};
                 bool found = false;
                 try
                 {
-                    found = discover(endpoint, stopping);
+                    found = windows::DiscoverEndpoint(endpoint, stopping);
                 }
                 catch (const winrt::hresult_error &)
                 {
@@ -309,6 +257,15 @@ class AppHook::Impl
                     SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
                     if (sock != INVALID_SOCKET)
                     {
+                        {
+                            std::lock_guard lock(mutex);
+                            if (stopping)
+                            {
+                                closesocket(sock);
+                                break;
+                            }
+                            sessionSocket = sock;
+                        }
                         DWORD timeout = 1500;
                         int noDelay = 1;
                         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&timeout),
@@ -322,10 +279,11 @@ class AppHook::Impl
                         addr.sin_port = htons(endpoint.port);
                         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
                         if (connect(sock, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0 &&
-                            authenticate(sock, endpoint.key))
+                            authenticate(sock, endpoint.key, stopping))
                             session(sock);
-                        closesocket(sock);
                         std::lock_guard lock(mutex);
+                        sessionSocket = INVALID_SOCKET;
+                        closesocket(sock);
                         if (linked)
                             ++revision;
                         linked = false;
@@ -360,6 +318,11 @@ bool AppHook::start(const std::string &path, std::string &error)
         error = "Choose the local Barista Windows service.";
         return false;
     }
+    if (!m_impl->work || !m_impl->networkReady)
+    {
+        error = "Cannot create the Windows AppHook wake event.";
+        return false;
+    }
     if (m_impl->worker.joinable())
     {
         error = "AppHook already started";
@@ -372,6 +335,12 @@ bool AppHook::start(const std::string &path, std::string &error)
 void AppHook::stop()
 {
     m_impl->stopping = true;
+    SetEvent(m_impl->work.get());
+    {
+        std::lock_guard lock(m_impl->mutex);
+        if (m_impl->sessionSocket != INVALID_SOCKET)
+            shutdown(m_impl->sessionSocket, SD_BOTH);
+    }
     if (m_impl->worker.joinable())
         m_impl->worker.join();
 }
@@ -383,6 +352,7 @@ void AppHook::set_active(bool active)
 {
     std::lock_guard lock(m_impl->mutex);
     m_impl->active = active;
+    SetEvent(m_impl->work.get());
     if (!active)
     {
         m_impl->pending = {};
@@ -404,6 +374,7 @@ void AppHook::submit_rgb(std::vector<uint8_t> rgb, unsigned width, unsigned heig
     }
     else
         m_impl->pending = {std::move(rgb), width, height};
+    SetEvent(m_impl->work.get());
 }
 void AppHook::submit_pcm(std::span<const int16_t> samples)
 {
@@ -416,11 +387,13 @@ void AppHook::submit_pcm(std::span<const int16_t> samples)
     audio.insert(audio.end(), samples.begin(), samples.end());
     if (audio.size() > MaxAudioSamples)
         audio.erase(audio.begin(), audio.end() - MaxAudioSamples);
+    SetEvent(m_impl->work.get());
 }
 void AppHook::submit_rumble(bool on)
 {
     std::lock_guard lock(m_impl->mutex);
     m_impl->rumble = on;
+    SetEvent(m_impl->work.get());
 }
 bool AppHook::read_input(std::array<uint8_t, 128> &report) const
 {
@@ -436,6 +409,7 @@ bool AppHook::request_keyboard(const KeyboardRequest &r)
     if (!m_impl->linked || !ValidKeyboard(r) || m_impl->commands.size() >= 16)
         return false;
     m_impl->commands.push_back({r, false, 0});
+    SetEvent(m_impl->work.get());
     return true;
 }
 bool AppHook::cancel_keyboard(uint32_t id)
@@ -447,6 +421,7 @@ bool AppHook::cancel_keyboard(uint32_t id)
     cmd.cancel = true;
     cmd.request.id = id;
     m_impl->commands.push_back(std::move(cmd));
+    SetEvent(m_impl->work.get());
     return true;
 }
 bool AppHook::read_keyboard_result(KeyboardResult &result)
