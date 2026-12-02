@@ -110,6 +110,7 @@ barista::api::SessionStatus DecodeStatus(const QVariantMap& value)
     status.interfaceName = value.value("interface").toString().toStdString();
     status.ownedByCaller = value.value("ownedByCaller").toBool();
     status.busy = value.value("busy").toBool();
+    status.needsPairing = value.value("needsPairing").toBool();
     status.mediaEndpoint = value.value("mediaEndpoint").toString().toStdString();
     status.application.connected = value.value("appConnected").toBool();
     status.application.name = value.value("appName").toString().toStdString();
@@ -312,10 +313,12 @@ void ControlClient::Call(const QString& method, const QVariantList& arguments)
             const auto request = QJsonDocument::fromVariant(QVariantMap{{"method", method}, {"arguments", arguments}});
             lease->write(request.toJson(QJsonDocument::Compact) + '\n');
         });
-        connect(lease, &QProcess::readyReadStandardOutput, this, [lease,finish] {
+        connect(lease, &QProcess::readyReadStandardOutput, this, [this,lease,finish] {
             while (lease->canReadLine()) {
                 const auto line = lease->readLine().trimmed();
-                if (line.startsWith("READY ") && line.size() == 38 && !lease->property("ready").toBool()) {
+                if (line == "STAGE USB") emit RadioSetupProgress("Preparing the USB Wi-Fi adapter…");
+                else if (line == "STAGE GUEST") emit RadioSetupProgress("Starting the Linux guest and GamePad network…");
+                else if (line.startsWith("READY ") && line.size() == 38 && !lease->property("ready").toBool()) {
                     lease->setProperty("ready", true);
                     lease->setProperty("sessionId", QString::fromLatin1(line.mid(6)));
                     finish(true, {}, {});

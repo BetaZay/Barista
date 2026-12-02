@@ -33,6 +33,7 @@ def status_probe():
 
 BUSID = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/barista/busid/raw")
 CONTROL = Path("/dev/virtio-ports/org.barista.control.1")
+CREDENTIALS = Path("/var/lib/drcd/credentials.conf")
 STATUS_FIELDS = set("""
     apiVersion serviceVersion platform running phase pairingStep connected mode interface
     batteryAvailable battery ownedByCaller busy error errorCode errorAction appConnected
@@ -56,12 +57,19 @@ class GuestControl:
             raise RuntimeError("The selected USB adapter is no longer connected")
         return self.radio
 
+    def needs_pairing(self):
+        # The native saved-pad list was added after AP credentials. Only
+        # declare a fresh installation when both sources are empty.
+        return not CREDENTIALS.exists() and not self.service.SavedGamePads(timeout=15)
+
     def invoke(self, method, request):
         if method == "GetStatus":
             import dbus
             status = self.service.GetStatus(timeout=15)
-            return {str(k): bool(v) if isinstance(v, dbus.Boolean) else v
-                    for k, v in status.items() if k in STATUS_FIELDS}
+            result = {str(k): bool(v) if isinstance(v, dbus.Boolean) else v
+                      for k, v in status.items() if k in STATUS_FIELDS}
+            result["needsPairing"] = self.needs_pairing()
+            return result
         if method == "ListAdapters":
             radio = self.adapter()
             return [radio] if radio else []
@@ -75,6 +83,8 @@ class GuestControl:
             code = request.get("code", "")
             if method == "Pair" and (not isinstance(code, str) or not re.fullmatch(r"[0-3]{4}", code)):
                 raise ValueError("Enter four pairing symbols")
+            if method == "Start" and self.needs_pairing():
+                raise ValueError("Open GamePads → Add GamePad to pair this installation first.")
             radio = self.adapter()
             if not radio or not radio["ap"]:
                 raise ValueError("Select a USB wireless adapter with access-point support")

@@ -1227,6 +1227,9 @@ Window::Window(bool smokeTest)
     connect(m_start,&QPushButton::clicked,this,[this] {
         CheckInstalledVersion();
         if (m_restartRequired) return;
+#ifdef Q_OS_WIN
+        if (NeedsInitialPairing()) { OpenPairing(); return; }
+#endif
         ShowWindow();
         const QString interface = InterfaceName(m_interface);
         if (!ConfirmWifi(false,interface)) return;
@@ -1279,7 +1282,13 @@ Window::Window(bool smokeTest)
     if (!smokeTest) m_tray->show();
 
     connect(&m_client,&ControlClient::Status,this,&Window::ApplyStatus);
-    connect(&m_client,&ControlClient::GamePads,this,&Window::ApplyGamePads);
+    connect(&m_client,&ControlClient::GamePads,this,[this](const auto& pads) {
+#ifdef Q_OS_WIN
+        m_confirmedEmptyPads = pads.empty();
+#endif
+        ApplyGamePads(pads);
+        ApplyStatus(m_lastStatus);
+    });
     connect(&m_client,&ControlClient::Diagnostics,this,
         [this](const QString& report,const QString& directory,const QStringList& files,const QString& sessionId) {
             const QString selected = m_logFiles->currentText();
@@ -1318,8 +1327,17 @@ Window::Window(bool smokeTest)
         RefreshDiagnostics();
         ApplyStatus(m_lastStatus);
     });
+#ifdef Q_OS_WIN
+    connect(&m_client, &ControlClient::RadioSetupProgress, this, [this](const QString& stage) {
+        m_radioSetupProgress = stage;
+        ApplyStatus(m_lastStatus);
+    });
+#endif
     connect(&m_client,&ControlClient::Pending,this,[this](bool pending) {
         m_pending = pending;
+#ifdef Q_OS_WIN
+        m_radioSetupProgress.clear();
+#endif
         if (pending) m_operationError.clear();
         ApplyStatus(m_lastStatus);
     });
@@ -1493,9 +1511,21 @@ barista::api::SessionMode Window::Mode() const
 }
 void Window::RefreshSavedGamePads()
 {
+#ifdef Q_OS_WIN
+    m_confirmedEmptyPads = false;
+#endif
     ApplyGamePads({});
+    ApplyStatus(m_lastStatus);
     if (!m_smokeTest) m_client.RefreshGamePads();
 }
+#ifdef Q_OS_WIN
+bool Window::NeedsInitialPairing() const
+{
+    return m_confirmedEmptyPads && m_lastStatus.needsPairing && m_lastStatus.available &&
+        !m_lastStatus.running && !m_lastStatus.busy && !m_pending &&
+        m_lastStatus.phase == barista::api::SessionPhase::Idle;
+}
+#endif
 void Window::RefreshDiagnostics()
 {
     if (!m_smokeTest) m_client.RefreshDiagnostics();
@@ -1597,10 +1627,17 @@ void Window::ApplyGamePads(const std::vector<barista::api::GamePad>& gamePads)
 {
     const QString selected = m_savedGamePads->currentItem()
         ? m_savedGamePads->currentItem()->data(Qt::UserRole).toString() : QString();
+#ifdef Q_OS_WIN
+    // The Windows service persists its own per-account list across guest boots.
+    QMap<QString,QString> records;
+#else
     auto records = m_smokeTest ? QMap<QString,QString>{} : LoadSavedGamePadsCache();
+#endif
     for (const auto& gamePad : gamePads)
         records.insert(QString::fromStdString(gamePad.mac), QString::fromStdString(gamePad.name));
+#ifndef Q_OS_WIN
     if (!m_smokeTest) SaveSavedGamePadsCache(records);
+#endif
     m_savedGamePads->clear();
     for (auto it = records.cbegin(); it != records.cend(); ++it) {
         const QString name = it.value().isEmpty() ? "Wii U GamePad" : it.value();
@@ -1674,6 +1711,11 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     Tone sessionTone = Tone::Neutral;
     QString sessionText;
     QString hint;
+#ifdef Q_OS_WIN
+    const QString setupStage = m_radioSetupProgress.isEmpty() ? QStringLiteral("Preparing the Windows backend…") : m_radioSetupProgress;
+#else
+    const QString setupStage = QStringLiteral("Waiting for permission…");
+#endif
     if (activating) {
         sessionText = "● Starting service"; sessionTone = Tone::Warning;
         hint = "Starting Barista in the background…";
@@ -1688,7 +1730,11 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         hint = "Releasing the Wi-Fi adapter…";
     } else if (busy) {
         sessionText = "● Preparing"; sessionTone = Tone::Warning;
+#ifdef Q_OS_WIN
+        hint = setupStage;
+#else
         hint = "Complete any permission prompt, then allow a moment for setup.";
+#endif
     } else if (running && !owned) {
         sessionText = "● GamePad in use"; sessionTone = Tone::Warning;
         hint = "Another Barista window owns the current session.";
@@ -1716,7 +1762,7 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     if (activating) {
         waitingStage = "Starting Barista service…";
     } else if (busy && phase == barista::api::SessionPhase::Idle) {
-        waitingStage = "Waiting for permission…";
+        waitingStage = setupStage;
     } else if (startingConnection) {
         switch (status.pairingStep)
         {
@@ -1856,6 +1902,11 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         appConnected ? "Screen, audio, and controls connected." : "Open a supported app on your computer.");
     if (!appConnected) m_appName->setToolTip({});
     m_start->setVisible(!running);
+#ifdef Q_OS_WIN
+    const bool pairFirst = NeedsInitialPairing();
+    m_start->setText(pairFirst ? "Pair a GamePad" : "Connect GamePad");
+    m_trayStart->setText(pairFirst ? "Pair a GamePad" : "Start");
+#endif
     m_stop->setVisible(running);
     const bool supported = Mode() == barista::api::SessionMode::Real || status.capabilities.controller ||
         status.capabilities.controllerSetup;
@@ -1955,7 +2006,7 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         case barista::api::PairingStep::CreatingNetwork: stage = "Creating network…"; break;
         case barista::api::PairingStep::None:
             stage = phase == barista::api::SessionPhase::Idle
-                ? "Waiting for permission…" : "Starting pairing…";
+                ? setupStage : QStringLiteral("Starting pairing…");
             break;
         }
     } else if (pairingError) {

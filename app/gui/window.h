@@ -85,6 +85,11 @@ private:
     QMap<QString,QLabel*> m_health;
     barista::api::SessionStatus m_lastStatus;
     QString m_operationError;
+#ifdef Q_OS_WIN
+    QString m_radioSetupProgress;
+    bool m_confirmedEmptyPads = false;
+    bool NeedsInitialPairing() const;
+#endif
     QString m_logDirectory, m_supportReport;
     QStringList m_availableInterfaces;
     QStringList DiscoverAdapterNames();

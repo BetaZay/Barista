@@ -28,6 +28,9 @@ signals:
     void GamePads(const std::vector<barista::api::GamePad>& gamePads);
     void Error(const QString& message);
     void Pending(bool pending);
+#ifdef Q_OS_WIN
+    void RadioSetupProgress(const QString& stage);
+#endif
     void Stopped(bool success);
     void Diagnostics(const QString& report, const QString& directory, const QStringList& files, const QString& sessionId);
 private:

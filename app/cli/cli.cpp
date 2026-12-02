@@ -52,10 +52,12 @@ int GuiSessionLease()
     QLockFile lock(directory + "/radio-" + adapter.toString(QUuid::WithoutBraces) + ".lock");
     if (!lock.tryLock()) { errors << "Another Barista session is preparing this USB adapter."; return 1; }
     QString binding, error;
+    out << "STAGE USB\n" << Qt::flush;
     if (!windows::SetUsbSharing(adapter.toString(), true, error, &binding)) {
         errors << error << '\n'; return 1;
     }
     QVariant result;
+    out << "STAGE GUEST\n" << Qt::flush;
     bool success = windows::CallHost(method, args, result, error);
     if (success) {
         const auto session = result.toMap().value("windowsSessionId").toString();

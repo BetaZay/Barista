@@ -21,6 +21,20 @@ QString Profile(const QString& sid)
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/users/" + sid + "/";
 }
+bool NeedsPairing(const QString& profile)
+{
+    return !QFileInfo::exists(profile + "pairings.raw") || QFileInfo::exists(profile + "needs-pairing");
+}
+void RecordPairingState(const QString& profile, bool needsPairing)
+{
+    const auto marker = profile + "needs-pairing";
+    if (needsPairing)
+    {
+        QSaveFile file(marker);
+        if (file.open(QIODevice::WriteOnly)) file.commit();
+    }
+    else QFile::remove(marker);
+}
 }
 void HostBackend::close()
 {
@@ -40,6 +54,12 @@ void HostBackend::cachePads()
     QJsonValue pads;
     QString error;
     if (m_owner.isEmpty() || !guestCall("SavedGamePads", pads, error) || !pads.isArray()) return;
+    QJsonValue status;
+    if (guestCall("GetStatus", status, error))
+    {
+        const auto needs = status.toObject().value("needsPairing");
+        if (needs.isBool()) RecordPairingState(Profile(m_owner), needs.toBool());
+    }
     QSaveFile file(Profile(m_owner) + "gamepads.json");
     if (!file.open(QIODevice::WriteOnly)) return;
     const auto data = QJsonDocument(pads.toArray()).toJson(QJsonDocument::Compact);
@@ -74,6 +94,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, const QString& method, con
             return Ok(status);
         }
         return Ok(QJsonObject{{"available",installed},{"apiVersion",3},{"platform","windows"},
+            {"needsPairing", !m_guest.running() && NeedsPairing(Profile(sid))},
             {"phase",m_guest.running() ? "busy" : "idle"},{"running",m_guest.running()},
             {"connected",false},{"ownedByCaller",false},{"busy",m_guest.running()},
             {"interface",""},{"error",installed ? "" : "Install the offline Barista runtime."}});
@@ -124,15 +145,32 @@ QJsonObject HostBackend::dispatch(const QString& sid, const QString& method, con
         !QRegularExpression("^(?:[A-Z]{2})?$").match(country).hasMatch() ||
         (pair && !QRegularExpression("^[0-3]{4}$").match(args.at(1).toString()).hasMatch()))
         return Fail("Invalid wireless adapter, mode, country, or pairing code.");
+    const QString pairFirst = QStringLiteral("Open GamePads and choose Add GamePad to pair this installation first.");
+    const auto profile = Profile(sid);
+    if (start && NeedsPairing(profile)) return Fail(pairFirst);
     auto radio = ResolveUsbRadio(id.toString(), error);
     if (!radio) return Fail(error);
     if (radio->bindingGuid.isEmpty()) return Fail("Share this USB adapter in Settings > Support before starting.");
     if (radio->attached || !radio->disconnected) return Fail("The selected USB adapter must be disconnected and available.");
     if (!QRegularExpression("^[1-9][0-9]*-[0-9]+(?:\\.[0-9]+)*$").match(radio->busId).hasMatch())
         return Fail("Invalid USB bus ID from usbipd.");
-    if (!m_guest.start(radio->busId, Profile(sid) + "pairings.raw", error)) return Fail(error);
+    if (!m_guest.start(radio->busId, profile + "pairings.raw", error)) return Fail(error);
     m_owner = sid;
     m_adapter = id.toString();
+    if (start)
+    {
+        QJsonValue status;
+        if (!guestCall("GetStatus", status, error)) { close(); return Fail(error); }
+        if (status.toObject().value("needsPairing").toBool())
+        {
+            RecordPairingState(profile, true);
+            close();
+            return Fail(pairFirst);
+        }
+    }
+    // Once a pair operation begins, the guest can enroll a pad even if the
+    // frontend disconnects before the next clean shutdown.
+    if (pair) RecordPairingState(profile, false);
     QJsonObject request{{"method",pair ? "Pair" : "Start"},{"country",country},{"usbId",radio->usbId}};
     if (pair) request["code"] = args.at(1);
     if (!m_guest.call(request, value, error)) { close(); return Fail(error); }

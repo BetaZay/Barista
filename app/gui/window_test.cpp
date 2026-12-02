@@ -208,6 +208,21 @@ int main(int argc, char** argv)
                 Q_ARG(barista::api::SessionStatus,status)),"apply status");
         };
         apply(); Check(start->isEnabled() && pair->isEnabled() && !stop->isEnabled(),"idle actions");
+#ifdef Q_OS_WIN
+        status.needsPairing = true; apply();
+        Check(start->text() == "Connect GamePad", "unknown saved-pad list retains Connect");
+        emit client->GamePads({});
+        Check(start->text() == "Pair a GamePad", "empty fresh profile offers first pairing");
+        start->click();
+        auto* firstPair = window.findChild<QDialog*>("pairingDialog");
+        Check(firstPair->isVisible() && operations == 0, "first use opens pairing before any radio operation");
+        firstPair->reject();
+        emit client->GamePads({{"00:11:22:33:44:55","Saved GamePad"}});
+        Check(start->text() == "Connect GamePad", "a known pad retains Connect");
+        status.needsPairing = false; apply();
+        emit client->GamePads({});
+        Check(start->text() == "Connect GamePad", "an empty list with existing pairing state retains Connect");
+#endif
         gameMirroringMode->click();
         Check(gameMirroringMode->isChecked() && !desktopPanel->isHidden(), "game mirroring shows sharing controls");
         Check(window.findChild<QPushButton*>("desktopKeyboardButton")->isHidden(), "game mirroring hides desktop keyboard");
@@ -302,10 +317,20 @@ int main(int argc, char** argv)
         startDialog->show();
         QApplication::processEvents();
         status.busy = true; apply();
+#ifdef Q_OS_WIN
+        Check(pairingStage->text() == "Preparing the Windows backend…" && pairingSymbols->isHidden(),
+            "pending Windows setup hides symbols before readiness");
+        for (const QString stage : {"Preparing the USB Wi-Fi adapter…", "Starting the Linux guest and GamePad network…"}) {
+            emit client->RadioSetupProgress(stage);
+            Check(pairingStage->text() == stage && startStatus->text() == stage && pairingSymbols->isHidden(),
+                "Windows progress follows the active USB setup or guest startup step");
+        }
+#else
         Check(pairingStage->text() == "Waiting for permission…" && pairingSymbols->isHidden(),
             "pending authorization hides symbols even before the service phase changes");
         Check(startStatus->text() == "Waiting for permission…",
             "standard start popup reports pending authorization");
+#endif
         status.busy = false; status.phase = barista::api::SessionPhase::Preparing; apply();
         Check(pairingStage->text() == "Starting pairing…" && !pair->isEnabled() && pairingSymbols->isHidden(),
             "the service Preparing phase shows progress and prevents a duplicate request");

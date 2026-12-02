@@ -17,6 +17,10 @@ bin\barista-cli.exe --status
 ```
 
 Opening the installed Barista frontend requests administrator access for USB setup.
+On a fresh installation, choose **Pair a GamePad**. Wait for the symbols before
+pressing SYNC. The window shows USB preparation and guest startup while the
+radio comes online. On the development PC, a cold start took 54 seconds from
+the pairing request to the symbol prompt. Once enrolled, use **Connect GamePad**.
 Barista takes over a disconnected USB radio selected by the user. A share created
 for a frontend session is released on stop. An existing share stays owned by its
 creator. The command-line client also supports explicit `--share` and `--unshare`
