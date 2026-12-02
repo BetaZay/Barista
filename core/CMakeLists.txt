@@ -212,6 +212,8 @@ if(BUILD_TESTING)
         add_test(NAME drcd_minih264_tests COMMAND drcd_minih264_tests)
 
         add_executable(drcd_minih264_cabac_probe tests/minih264_cabac_probe.cpp)
+        add_executable(drcd_h264_qp_skip_probe tests/h264_qp_skip_probe.cpp)
+        target_link_libraries(drcd_h264_qp_skip_probe PRIVATE barista_drh_encoder)
         add_executable(drcd_native_encoder_benchmark tests/native_encoder_benchmark.cpp)
         target_link_libraries(drcd_native_encoder_benchmark PRIVATE barista_drh_encoder)
         target_link_libraries(drcd_minih264_cabac_probe PRIVATE barista_drh_encoder)
@@ -228,6 +230,15 @@ if(BUILD_TESTING)
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/test-minih264-cabac.py
                     $<TARGET_FILE:drcd_minih264_cabac_probe> ${DRCD_TEST_FFMPEG} fast)
             set_tests_properties(drcd_minih264_fast_reconstruction PROPERTIES TIMEOUT 60)
+            foreach(qp IN ITEMS 28 30)
+                add_test(NAME drcd_minih264_qp${qp}_reconstruction
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/test-minih264-cabac.py
+                        $<TARGET_FILE:drcd_minih264_cabac_probe> ${DRCD_TEST_FFMPEG} qp${qp})
+                set_tests_properties(drcd_minih264_qp${qp}_reconstruction PROPERTIES TIMEOUT 60)
+            endforeach()
+            add_test(NAME drcd_h264_qp_after_skips
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/test-qp-after-skips.py
+                    $<TARGET_FILE:drcd_h264_qp_skip_probe> ${DRCD_TEST_FFMPEG})
         endif()
 
         add_executable(drcd_format_slot_tests tests/format_slot_scheduler_tests.cpp)

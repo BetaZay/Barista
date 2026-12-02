@@ -37,6 +37,8 @@ int main(int argc, char** argv)
     EncoderOptions options;
     options.disablePlanarPrediction = argc != 5 || std::string(argv[4]) != "planar";
     options.fastSearch = argc == 5 && std::string(argv[4]) == "fast";
+    if (argc == 5 && std::string(argv[4]) == "qp28") options.gamepadQp = 28;
+    if (argc == 5 && std::string(argv[4]) == "qp30") options.gamepadQp = 30;
     NativeEncoder native(options);
     std::string error;
     if (!native.IsValid() || native.Encode({}, false, error) || error.empty())
@@ -88,7 +90,7 @@ int main(int argc, char** argv)
     H264E_run_param_t run{};
     run.encode_speed = options.fastSearch ? 9 : 5;
     run.frame_type = idr ? H264E_FRAME_TYPE_KEY : H264E_FRAME_TYPE_P;
-    run.qp_min = run.qp_max = 32;
+    run.qp_min = run.qp_max = options.gamepadQp;
     run.drh_cabac_context = &slice;
     unsigned char* coded; int size;
     if (H264E_encode(enc, scratch, &run, &input, &coded, &size))

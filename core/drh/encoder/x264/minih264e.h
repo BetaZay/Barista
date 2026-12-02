@@ -11004,7 +11004,10 @@ static int rc_frame_start(h264e_enc_t *enc, int is_intra, int is_refers_to_long_
     qp = enc->rc.qp;
 
     enc->rc.qp_smooth = qp << 8;
-    enc->rc.prev_qp = qp;
+    // The GamePad supplies an implicit QP32 slice header, even when a later
+    // coded macroblock signals a different quantizer. mb_write advances
+    // prev_qp only when it writes mb_qp_delta; mb_deblock uses that value.
+    enc->rc.prev_qp = enc->param.b_drh_mode ? 32 : qp;
 
     return (enc->rc.vbv_bits > enc->param.vbv_size_bytes*8);
 }
@@ -11690,8 +11693,11 @@ int H264E_encode(H264E_persist_t *enc, H264E_scratch_t *scratch, const H264E_run
     }
     if (enc->param.b_drh_mode)
     {
-        enc->run_param.qp_min = 32;
-        enc->run_param.qp_max = 32;
+        int qp = enc->run_param.qp_min;
+        if (!enc->run_param.drh_cabac_context || qp != enc->run_param.qp_max ||
+            (qp != 28 && qp != 30))
+            qp = 32;
+        enc->run_param.qp_min = enc->run_param.qp_max = qp;
     }
 
     enc->speed.disable_deblock = (opt->encode_speed == 8 || opt->encode_speed == 10);
@@ -11750,7 +11756,7 @@ int H264E_encode(H264E_persist_t *enc, H264E_scratch_t *scratch, const H264E_run
         pic_init_qp = MAX(pic_init_qp, enc->run_param.qp_min);
 
         //temp only two layers!
-        enc->sps.pic_init_qp = pic_init_qp;
+        enc->sps.pic_init_qp = enc->param.b_drh_mode ? 32 : pic_init_qp;
         enc->next_idr_pic_id ^= 1;
         enc->frame.num = 0;
 

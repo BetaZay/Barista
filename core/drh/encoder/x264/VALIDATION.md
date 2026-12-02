@@ -54,14 +54,28 @@ worker contains the native encoder implementation. A fresh Ninja Debug build
 with `BARISTA_BUILD_ENGINE=OFF` passes all six desktop-only tests (local socket
 access is required for the single-instance test).
 
-The environment-selectable native configuration exposes fast search and planar prediction.
-`DRCD_VIDEO_QP`, `DRCD_QP28`, `DRCD_LEGACY_ENCODER_QUALITY`, and
-`DRCD_INTRA_REFRESH` are retired encoder settings and have no effect. QP is fixed
-at 32; recovery uses requested IDRs and a proactive reset after 60 frames,
-not cyclic intra-refresh. The retained native adapter also selects explicit
+The native encoder defaults to QP32. Set `DRCD_GAMEPAD_QP=30` or
+`DRCD_GAMEPAD_QP=28` to opt into a lower quantizer. The slice still begins
+at QP32. A signed CABAC macroblock delta changes it at the first Intra16x16
+or residual-bearing macroblock. The value carries across all five chunks.
+Uncoded and skipped macroblocks retain the previous QP for deblocking.
+The end of each slice resets this state. `DRCD_VIDEO_QP`, `DRCD_QP28`,
+`DRCD_LEGACY_ENCODER_QUALITY`, and `DRCD_INTRA_REFRESH` remain retired.
+Fast search and planar prediction are independently selectable. Recovery
+uses requested IDRs and a proactive reset after 60 frames. The native adapter selects explicit
 zero-motion P coding; trial history and physical results are recorded below. Status messages
 report those native behaviors rather than the former x264 policies.
 No GamePad hardware playback or radio timing validation is claimed here.
+
+The QP28 and QP30 reconstruction tests cover 300 pictures using the implicit
+GamePad headers. A separate test delays the first coded inter macroblock
+until the third transport chunk and checks its decoded luma against the
+H.264 inverse transform for each supported QP. In a four-frame Wind Waker HD
+fixture the CABAC payloads totaled 47,609 bytes at QP32, 59,058 at QP30
+and 72,282 at QP28. Visible luma PSNR rose on all four frames and excess
+error at 16-pixel boundaries fell. The QP32 payload and references matched
+the previous encoder byte-for-byte. These frame sizes measure compression
+on that sample. Radio capacity and physical compatibility require a live test.
 
 The native adapter now explicitly skips unused CAVLC residual serialization,
 while diagnostic callers retain complete CAVLC by default. An old/new native

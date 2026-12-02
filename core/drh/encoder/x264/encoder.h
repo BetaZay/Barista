@@ -10,6 +10,7 @@ struct EncoderOptions
 {
     bool fastSearch = false;
     bool disablePlanarPrediction = true;
+    int gamepadQp = 32;
 };
 
 EncoderOptions OptionsFromEnvironment();

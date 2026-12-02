@@ -14,7 +14,7 @@ public:
     {
     }
 
-    void Encode(CabacMacroblock mb)
+    void Encode(CabacMacroblock mb, int qpDelta = 0)
     {
         if (m_count >= 1620 || m_writer.IsFinished())
             throw std::logic_error("CABAC slice already contains a complete frame");
@@ -23,7 +23,8 @@ public:
         const auto* top = m_count >= 54 ? &m_top[x] : nullptr;
         if (m_count)
             m_writer.EncodeTerminal();
-        EncodeMacroblockHeader(m_writer, m_contexts, m_kind, mb, left, top);
+        EncodeMacroblockHeader(m_writer, m_contexts, m_kind, mb, left, top, qpDelta, m_previousQpDelta);
+        m_previousQpDelta = (mb.cbp || mb.type >= 6) && qpDelta != 0;
         EncodeMacroblockResidual(m_writer, m_contexts, mb, left, top);
         m_topLeft = m_top[x];
         m_left = mb;
@@ -78,5 +79,6 @@ private:
     CabacMacroblock m_topLeft;
     std::array<size_t, 4> m_ends{};
     unsigned m_count = 0;
+    bool m_previousQpDelta = false;
 };
 }
