@@ -36,4 +36,13 @@ bool SetUsbSharing(const QString& adapterGuid, bool share, QString& result, QStr
 bool ReleaseUsbBinding(const QString& binding, QString& error);
 QString HostReport(const Inventory& inventory);
 bool PrepareHypervisor(QString& message);
+enum class UsbSupport { Missing, Ready, NeedsAttention };
+struct SetupRequirements
+{
+    bool hypervisorReady = false;
+    UsbSupport usb = UsbSupport::Missing;
+    QString usbDetail;
+};
+SetupRequirements InspectSetupRequirements();
+bool IsInstalledHost(const QString& binDirectory);
 }

@@ -12,6 +12,10 @@
 #include <QDialog>
 #include <QPushButton>
 #include <memory>
+#ifdef Q_OS_WIN
+#include "windows_setup.h"
+#include <QSettings>
+#endif
 #ifdef BARISTA_LINUX_CONTROL
 #include <unistd.h>
 #endif
@@ -47,9 +51,29 @@ int main(int argc,char** argv)
         app.setQuitOnLastWindowClosed(false);
     }
     if (smoke && app.windowIcon().pixmap(32,32).isNull()) { qCritical("Embedded Barista logo is missing"); return 1; }
-    Window window(smoke); window.show();
+    bool openSupport = false;
+#ifdef Q_OS_WIN
+    QSettings setupSettings;
+    if (!smoke && barista::windows::NeedsFirstRun(setupSettings) &&
+        barista::windows::IsInstalledHost(QCoreApplication::applicationDirPath()))
+    {
+        using namespace barista::windows;
+        WindowsSetup setup(setupSettings, InstalledSetupOperations());
+        QObject::connect(instance.get(), &SingleInstance::ShowRequested, &setup, [&setup] {
+            setup.showNormal();
+            setup.raise();
+            setup.activateWindow();
+        });
+        const int result = setup.exec();
+        if (result == QDialog::Rejected) return 0;
+        openSupport = result == WindowsSetup::OpenSupport;
+    }
+#endif
+    Window window(smoke);
+    if (openSupport) window.OpenSupportSettings();
+    window.show();
     if (instance) QObject::connect(instance.get(),&SingleInstance::ShowRequested,&window,&Window::ShowWindow);
-    if (!smoke && app.arguments().contains("--background")) window.RunInBackground();
+    if (!smoke && !openSupport && app.arguments().contains("--background")) window.RunInBackground();
     if (smoke && app.arguments().contains("--smoke-pairing"))
         window.OpenPairing();
     if (smoke && (app.arguments().contains("--smoke-advanced") ||

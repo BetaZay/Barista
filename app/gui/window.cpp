@@ -1037,8 +1037,9 @@ Window::Window(bool smokeTest)
         const auto output = probe->readAllStandardOutput().trimmed();
         const auto status = QJsonDocument::fromJson(output).object();
         QString errors = QString::fromUtf8(probe->readAllStandardError()).trimmed();
-        if (exit == QProcess::NormalExit && code == 0 &&
-            (probe->arguments().contains("--prepare") || probe->arguments().contains("-File")))
+        if (exit == QProcess::NormalExit &&
+            ((code == 0 && probe->arguments().contains("--prepare")) ||
+             ((code == 0 || code == 3010) && probe->arguments().contains("-File"))))
             guestResult->setText(QString::fromUtf8(output));
         else if (exit == QProcess::NormalExit && code == 0 && status.contains("phase"))
             guestResult->setText(QString("Linux service %1 · %2 during the check. The test guest has shut down.").arg(
@@ -1368,6 +1369,11 @@ Window::Window(bool smokeTest)
 }
 
 void Window::ShowWindow() { showNormal(); raise(); activateWindow(); }
+void Window::OpenSupportSettings()
+{
+    m_tabs->setCurrentIndex(2);
+    m_settingsTabs->setCurrentIndex(2);
+}
 void Window::CheckInstalledVersion()
 {
     QFile info(QStringLiteral(BARISTA_BUILD_INFO_PATH));

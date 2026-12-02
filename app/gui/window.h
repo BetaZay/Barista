@@ -24,6 +24,7 @@ signals:
     void PairingStopRequested();
 public slots:
     void ShowWindow();
+    void OpenSupportSettings();
     void RunInBackground();
     void Quit();
     void OpenPairing();

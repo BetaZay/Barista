@@ -9,6 +9,8 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QThread>
+#include <QDir>
+#include <QSettings>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -130,6 +132,54 @@ static QString UsbipdExecutable()
     const auto path = QString::fromWCharArray(location) + "/usbipd-win/usbipd.exe";
     CoTaskMemFree(location);
     return QFileInfo(path).isFile() ? path : QString();
+}
+
+bool IsInstalledHost(const QString& binDirectory)
+{
+    // Host-only builds and unpacked diagnostic copies share the same filenames.
+    // Only the full MSI registers this exact host binary with Windows.
+    QSettings service(QStringLiteral("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Barista"),
+                      QSettings::NativeFormat);
+    QString image = service.value("ImagePath").toString().trimmed();
+    if (image.startsWith('"') && image.endsWith('"')) image = image.mid(1, image.size() - 2);
+    const auto installed = QFileInfo(image).canonicalFilePath();
+    const auto local = QFileInfo(QDir(binDirectory).filePath("barista-host.exe")).canonicalFilePath();
+    return !local.isEmpty() && installed.compare(local, Qt::CaseInsensitive) == 0;
+}
+
+SetupRequirements InspectSetupRequirements()
+{
+    SetupRequirements result;
+    result.hypervisorReady = HypervisorStatus() == "present";
+    const auto exe = UsbipdExecutable();
+    const auto service = UsbServiceStatus();
+    if (exe.isEmpty() && service == "absent") return result;
+    result.usb = UsbSupport::NeedsAttention;
+    if (exe.isEmpty() || service == "absent")
+    {
+        result.usbDetail = "Repair the existing usbipd-win installation in Windows Settings, then check again.";
+        return result;
+    }
+    const auto native = QDir::toNativeSeparators(exe).toStdWString();
+    const DWORD size = GetFileVersionInfoSizeW(native.c_str(), nullptr);
+    std::vector<unsigned char> data(size);
+    VS_FIXEDFILEINFO* version = nullptr;
+    UINT length = 0;
+    if (!size || !GetFileVersionInfoW(native.c_str(), 0, size, data.data()) ||
+        !VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&version), &length) ||
+        length < sizeof(*version) || version->dwSignature != VS_FFI_SIGNATURE ||
+        HIWORD(version->dwFileVersionMS) != 5 || LOWORD(version->dwFileVersionMS) < 3)
+    {
+        result.usbDetail = "Barista supports usbipd-win 5.3 or newer within version 5. Check the installed version before using a USB adapter.";
+        return result;
+    }
+    if (service != "running")
+    {
+        result.usbDetail = "The usbipd service is unavailable. Start it in Windows Services, then check again.";
+        return result;
+    }
+    result.usb = UsbSupport::Ready;
+    return result;
 }
 
 std::optional<UsbRadio> ResolveUsbRadio(const QString& adapterGuid, QString& error)
