@@ -145,8 +145,9 @@ GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& 
     return outcome;
 }
 
-void GuestSession::close()
+bool GuestSession::close()
 {
+    bool cleanShutdown = false;
     if (running())
     {
         // On service shutdown the cancellation flag is set. Send the request
@@ -154,7 +155,9 @@ void GuestSession::close()
         QJsonObject req{{"version",1},{"method","Shutdown"},{"id",QUuid::createUuid().toString(QUuid::Id128)}};
         m_process.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + '\n');
         if (m_process.bytesToWrite()) m_process.waitForBytesWritten(1000);
-        if (!m_process.waitForFinished(20000)) { m_process.kill(); m_process.waitForFinished(5000); }
+        if (m_process.waitForFinished(20000))
+            cleanShutdown = m_process.exitStatus() == QProcess::NormalExit && m_process.exitCode() == 0;
+        else { m_process.kill(); m_process.waitForFinished(5000); }
     }
     if (m_job) CloseHandle(m_job);
     m_console.stop();
@@ -163,5 +166,6 @@ void GuestSession::close()
     m_controlError.clear();
     m_mediaToken.clear();
     m_appHookClients = {};
+    return cleanShutdown;
 }
 }

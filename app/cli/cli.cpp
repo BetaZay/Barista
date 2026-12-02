@@ -220,6 +220,7 @@ int Run(int argc, char** argv)
     parser.addOption({"share", "Share the selected disconnected USB adapter until --unshare."});
     parser.addOption({"unshare", "End sharing of the selected USB adapter."});
     parser.addOption({"check-guest", "Boot the offline guest health check."});
+    parser.addOption({"initialize-guest", "Prepare this account's GamePad state and verify the installed Linux backend without a radio."});
     parser.addOption({"guest-image", "Boot a trusted Barista guest disk for offline --status.", "qcow2"});
     parser.addOption({"qemu", "QEMU executable to use with --guest-image.", "absolute-path"});
 #endif
@@ -248,7 +249,7 @@ int Run(int argc, char** argv)
     QString action;
     const QStringList actions{"list", "interfaces", "status", "pair", "start", "stop", "prepare", "diagnostics"
 #ifdef Q_OS_WIN
-        , "share", "unshare", "check-guest"
+        , "share", "unshare", "check-guest", "initialize-guest"
 #endif
     };
     for (const auto& name : actions)
@@ -346,6 +347,11 @@ int Run(int argc, char** argv)
         fail(message);
         return false;
     };
+    if (action == "initialize-guest") {
+        if (!hostCall("InitializeLinuxBackend")) return 1;
+        out << value.toString() << '\n';
+        return 0;
+    }
     if (action == "status") {
         if (!hostCall("GetStatus")) return 1;
         out << QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact) << '\n';

@@ -16,7 +16,7 @@ public:
     ~GuestSession();
     bool start(const QString& busId, const QString& stateFile, QString& error);
     GuestReply call(QJsonObject request, QJsonValue& result, QString& error);
-    void close();
+    bool close();
     bool running() const { return m_process.state() != QProcess::NotRunning; }
     QJsonObject appHook(quint32 pipeClientPid);
     void resolveAppHookClient(QJsonObject& status) const { m_appHookClients.identify(m_mediaPort, status); }

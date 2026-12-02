@@ -1,7 +1,8 @@
 #include "host_backend.h"
 #include "host_inventory.h"
 #include <QCoreApplication>
-#include <QStandardPaths>
+#include <QFile>
+#include <QTemporaryDir>
 #include <iostream>
 
 namespace
@@ -9,6 +10,11 @@ namespace
 enum class Query { Good, Error, Timeout, Broken, Incomplete };
 Query next = Query::Good;
 int shutdowns = 0;
+bool offline = false;
+bool needsPairing = true;
+bool cleanShutdown = true;
+QString lastState;
+int radioRequests = 0;
 }
 
 namespace barista::windows
@@ -17,15 +23,23 @@ namespace barista::windows
 // real adapter. A private child gives GuestSession its normal process lifetime.
 std::optional<UsbRadio> ResolveUsbRadio(const QString&, QString&)
 {
+    ++radioRequests;
     return UsbRadio{"1-1","0000:0000","fake-binding",false,true};
 }
 GuestSession::~GuestSession() { close(); }
-bool GuestSession::start(const QString&, const QString&, QString&)
+bool GuestSession::start(const QString& busId, const QString& stateFile, QString&)
 {
+    offline = busId.isEmpty();
+    lastState = stateFile;
+    if (offline && !QFile::exists(stateFile))
+    {
+        QFile disk(stateFile);
+        if (!disk.open(QIODevice::WriteOnly | QIODevice::NewOnly) || disk.write("profile") != 7) return false;
+    }
     m_process.start(QCoreApplication::applicationFilePath(), {"--fake-guest"});
     return m_process.waitForStarted(2000);
 }
-void GuestSession::close()
+bool GuestSession::close()
 {
     if (running())
     {
@@ -33,6 +47,7 @@ void GuestSession::close()
         m_process.closeWriteChannel();
         m_process.waitForFinished(2000);
     }
+    return cleanShutdown;
 }
 QJsonObject GuestSession::appHook(quint32) { return {}; }
 GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
@@ -44,7 +59,8 @@ GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& 
         if (next == Query::Timeout) { error = "Synthetic timeout"; return GuestReply::Timeout; }
         if (next == Query::Broken) { error = "Synthetic transport loss"; return GuestReply::Disconnected; }
         if (next == Query::Incomplete) { result = QJsonObject{}; return GuestReply::Ok; }
-        result = QJsonObject{{"phase","runtime"},{"running",true}};
+        result = QJsonObject{{"phase",offline ? "idle" : "runtime"},{"running",!offline},
+            {"engineInstalled",true},{"hostapdInstalled",true},{"serviceVersion","0.1.0"},{"needsPairing",needsPairing}};
     }
     return GuestReply::Ok;
 }
@@ -54,15 +70,33 @@ int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     if (argc == 2) { std::string s; std::getline(std::cin,s); return 0; }
-    QStandardPaths::setTestModeEnabled(true);
     using namespace barista::windows;
     std::atomic_bool stopping = false;
-    HostBackend backend(stopping);
+    QTemporaryDir profiles;
+    if (!profiles.isValid()) return 1;
+    HostBackend backend(stopping, profiles.path());
     const QString owner = "S-1-5-21-111", other = "S-1-5-21-222";
+    const auto initialize = [&](const QString& sid) { return backend.dispatch(sid, 0, "InitializeLinuxBackend", {})["ok"].toBool(); };
+    next = Query::Incomplete;
+    if (initialize(owner) || shutdowns != 1 || !offline) return 1;
+    const auto profile = profiles.path() + '/' + owner + '/';
+    if (lastState != profile + "pairings.raw" || !QFile::exists(profile + "needs-pairing")) return 1;
+    next = Query::Good;
+    if (!initialize(owner) || shutdowns != 2 || radioRequests) return 1;
+    needsPairing = false;
+    cleanShutdown = false;
+    if (initialize(owner) || !QFile::exists(profile + "needs-pairing")) return 1;
+    cleanShutdown = true;
+    if (!initialize(owner) || QFile::exists(profile + "needs-pairing") || radioRequests) return 1;
+    QFile saved(lastState);
+    if (!saved.open(QIODevice::ReadOnly) || saved.readAll() != "profile") return 1;
+    saved.close();
+    shutdowns = 0;
     const auto start = backend.dispatch(owner, 0, "PairWithCountry",
         {"{05050505-0505-0505-0505-050505050505}","0123","real","US"});
     const QString session = start["result"].toObject()["windowsSessionId"].toString();
     if (!start["ok"].toBool() || session.size() != 32) return 1;
+    if (!initialize(owner) || initialize(other) || radioRequests != 1 || shutdowns) return 1;
     for (auto issue : {Query::Error, Query::Timeout, Query::Broken, Query::Incomplete})
     {
         next = issue;

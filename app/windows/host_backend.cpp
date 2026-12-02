@@ -17,25 +17,57 @@ namespace
 {
 QJsonObject Fail(const QString& message) { return {{"ok",false},{"error",message}}; }
 QJsonObject Ok(QJsonValue value) { return {{"ok",true},{"result",value}}; }
-QString Profile(const QString& sid)
-{
-    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/users/" + sid + "/";
-}
 bool NeedsPairing(const QString& profile)
 {
     return !QFileInfo::exists(profile + "pairings.raw") || QFileInfo::exists(profile + "needs-pairing");
 }
-void RecordPairingState(const QString& profile, bool needsPairing)
+bool RecordPairingState(const QString& profile, bool needsPairing)
 {
     const auto marker = profile + "needs-pairing";
     if (needsPairing)
     {
         QSaveFile file(marker);
-        if (file.open(QIODevice::WriteOnly)) file.commit();
+        return file.open(QIODevice::WriteOnly) && file.commit();
     }
-    else QFile::remove(marker);
+    return !QFileInfo::exists(marker) || QFile::remove(marker);
 }
 }
+HostBackend::HostBackend(const std::atomic_bool& stopping, const QString& profilesDirectory)
+    : m_guest(stopping), m_stopping(stopping), m_profilesDirectory(profilesDirectory.isEmpty()
+          ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/users" : profilesDirectory)
+{
+}
+
+QString HostBackend::profileFor(const QString& sid) const
+{
+    return m_profilesDirectory + '/' + sid + '/';
+}
+
+QJsonObject HostBackend::initializeGuest(const QString& sid)
+{
+    // dispatch has already checked ownership. Leave an active session alone.
+    if (m_guest.running()) return Ok("This account already has an active Linux backend.");
+    const QString profile = profileFor(sid);
+    const QString disk = profile + "pairings.raw";
+    if (!QFileInfo::exists(disk) && (!QDir().mkpath(profile) || !RecordPairingState(profile, true)))
+        return Fail("Could not prepare the private GamePad profile.");
+    QString error;
+    if (!m_guest.start({}, disk, error)) return Fail(error);
+    QJsonValue reply;
+    const bool received = guestCall("GetStatus", reply, error);
+    const bool cleanShutdown = m_guest.close();
+    if (!received) return Fail(error);
+    if (!cleanShutdown) return Fail("The Linux backend did not shut down cleanly. Retry setup.");
+    const auto status = reply.toObject();
+    const auto needsPairing = status.value("needsPairing");
+    if (status.value("phase").toString() != "idle" || !needsPairing.isBool() ||
+        !status.value("engineInstalled").toBool() || !status.value("hostapdInstalled").toBool() ||
+        status.value("serviceVersion").toString().isEmpty())
+        return Fail("The Linux backend did not report a ready GamePad service.");
+    if (!RecordPairingState(profile, needsPairing.toBool())) return Fail("Could not save the GamePad setup status.");
+    return Ok(QStringLiteral("Linux service %1 is ready.").arg(status.value("serviceVersion").toString()));
+}
+
 void HostBackend::close()
 {
     m_guest.close();
@@ -58,9 +90,9 @@ void HostBackend::cachePads()
     if (guestCall("GetStatus", status, error))
     {
         const auto needs = status.toObject().value("needsPairing");
-        if (needs.isBool()) RecordPairingState(Profile(m_owner), needs.toBool());
+        if (needs.isBool()) RecordPairingState(profileFor(m_owner), needs.toBool());
     }
-    QSaveFile file(Profile(m_owner) + "gamepads.json");
+    QSaveFile file(profileFor(m_owner) + "gamepads.json");
     if (!file.open(QIODevice::WriteOnly)) return;
     const auto data = QJsonDocument(pads.toArray()).toJson(QJsonDocument::Compact);
     if (file.write(data) == data.size()) file.commit();
@@ -109,7 +141,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
             return Ok(status);
         }
         return Ok(QJsonObject{{"available",installed},{"apiVersion",3},{"platform","windows"},
-            {"needsPairing", !m_guest.running() && NeedsPairing(Profile(sid))},
+            {"needsPairing", !m_guest.running() && NeedsPairing(profileFor(sid))},
             {"phase",m_guest.running() ? "busy" : "idle"},{"running",m_guest.running()},
             {"connected",false},{"ownedByCaller",false},{"busy",m_guest.running()},
             {"interface",""},{"error",installed ? "" : "Install the offline Barista runtime."}});
@@ -121,11 +153,12 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
             if (!guestCall(method, value, error)) return Fail(error);
             return Ok(value);
         }
-        QFile file(Profile(sid) + "gamepads.json");
+        QFile file(profileFor(sid) + "gamepads.json");
         if (!file.open(QIODevice::ReadOnly)) return Ok(QJsonArray{});
         return Ok(QJsonDocument::fromJson(file.read(65536)).array());
     }
     if (m_guest.running() && !mine) return Fail("Another Windows account is using the GamePad backend.");
+    if (method == "InitializeLinuxBackend") return initializeGuest(sid);
     if (method == "GetMediaTiming")
     {
         if (!m_guest.running()) return Ok(QString{});
@@ -166,7 +199,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
         (pair && !QRegularExpression("^[0-3]{4}$").match(args.at(1).toString()).hasMatch()))
         return Fail("Invalid wireless adapter, mode, country, or pairing code.");
     const QString pairFirst = QStringLiteral("Open GamePads and choose Add GamePad to pair this installation first.");
-    const auto profile = Profile(sid);
+    const auto profile = profileFor(sid);
     if (start && NeedsPairing(profile)) return Fail(pairFirst);
     auto radio = ResolveUsbRadio(id.toString(), error);
     if (!radio) return Fail(error);

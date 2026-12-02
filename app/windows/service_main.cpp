@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 #include <QUuid>
 #include <windows.h>
 #include <sddl.h>
@@ -146,7 +147,7 @@ DWORD Exchange(HANDLE pipe, HANDLE event, HostBackend& backend)
     return ERROR_SUCCESS;
 }
 
-DWORD Serve(const QString& name, bool managed)
+DWORD Serve(const QString& name, bool managed, const QString& profilesDirectory = {})
 {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     // GR + FILE_WRITE_DATA. GENERIC_WRITE would also grant FILE_CREATE_PIPE_INSTANCE.
@@ -163,7 +164,7 @@ DWORD Serve(const QString& name, bool managed)
     const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!event) { const DWORD error = GetLastError(); CloseHandle(pipe); return error; }
 
-    HostBackend backend(stopping);
+    HostBackend backend(stopping, profilesDirectory);
     if (managed) Report(SERVICE_RUNNING);
     DWORD error = ERROR_SUCCESS;
     do
@@ -207,8 +208,9 @@ int main(int argc, char** argv)
     if (app.arguments().size() == 3 && app.arguments().at(1) == "--test-instance")
     {
         const QUuid id(app.arguments().at(2));
-        if (id.isNull()) return 1;
-        return Serve(QStringLiteral("Barista.Test.") + id.toString(QUuid::Id128), false) == ERROR_SUCCESS ? 0 : 1;
+        QTemporaryDir profiles;
+        if (id.isNull() || !profiles.isValid()) return 1;
+        return Serve(QStringLiteral("Barista.Test.") + id.toString(QUuid::Id128), false, profiles.path()) == ERROR_SUCCESS ? 0 : 1;
     }
     SERVICE_TABLE_ENTRYW table[] = {
         {const_cast<wchar_t*>(barista::windows::HostServiceName), ServiceMain}, {nullptr, nullptr}};

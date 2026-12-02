@@ -133,10 +133,10 @@ std::optional<bool> InstalledGuestStatus(QString& result)
     return ok;
 }
 
-bool ReadServicePipe(const QString& name, DWORD expectedPid, QString& result)
+bool ReadServicePipe(const QString& name, DWORD expectedPid, QString& result, const QString& method)
 {
     QVariant reply;
-    const bool ok = Exchange(name, expectedPid, "CheckLinuxBackend", {}, reply, result);
+    const bool ok = Exchange(name, expectedPid, method, {}, reply, result);
     if (ok) result = reply.toString();
     return ok;
 }
