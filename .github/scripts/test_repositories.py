@@ -142,7 +142,8 @@ class WindowsReleaseTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"GH_REPO": "test/Barista"})
     @patch("repositories.download")
-    @patch("repositories.read_manifest", return_value={"version": "0.1.5", "source": "a" * 40, "windows": {}})
+    @patch("repositories.read_manifest", return_value={"version": "0.1.5", "source": "a" * 40,
+                                                      "windows": {"file": "Barista.msi", "sha256": "b" * 64}})
     @patch("repositories.verify_windows")
     @patch("repositories.run")
     def test_stable_tag_must_match_preview_source(self, run, verify, manifest, download):
@@ -173,13 +174,71 @@ class WindowsReleaseTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "CI metadata"):
                             repositories.windows_input(meta["version"], meta["source"])
                 repositories.write_json(Path("dist/windows-build.json"), meta)
-                record = repositories.windows_input(meta["version"], meta["source"])
+                with self.assertRaisesRegex(ValueError, "Missing Windows setup"):
+                    repositories.windows_input(meta["version"], meta["source"])
+                record = repositories.windows_input(meta["version"], meta["source"], legacy_msi_only=True)
                 self.assertEqual(record, {"file": package.name, "sha256": checksum, "guest_sha256": "b" * 64})
                 run.return_value = properties.replace("B5D551E3", "00000000")
                 with self.assertRaisesRegex(ValueError, "product identity"):
                     repositories.windows_input(meta["version"], meta["source"])
             finally:
                 os.chdir(original)
+
+    @patch.dict(os.environ, {"WINDOWS_PREVIEW": "true"})
+    @patch("repositories.run")
+    def test_setup_metadata_and_executable_must_match(self, run):
+        with tempfile.TemporaryDirectory() as root:
+            original = Path.cwd()
+            os.chdir(root)
+            try:
+                dist = Path("dist")
+                dist.mkdir()
+                msi = dist / "Barista.msi"
+                msi.write_bytes(b"MSI fixture")
+                setup = dist / "BaristaSetup.exe"
+                run.return_value = ("Property\tValue\ns72\tl0\nProperty\tProperty\nProductVersion\t0.1.5\n"
+                                    "ProductName\tBarista\nUpgradeCode\t{B5D551E3-4526-44E6-893E-A71355CB6A7F}")
+                meta = {"source": "a" * 40, "version": "0.1.5", "guest_sha256": "b" * 64,
+                        "msi_sha256": repositories.digest(msi), "setup_sha256": "c" * 64}
+                def check():
+                    repositories.write_json(dist / "windows-build.json", meta)
+                    return repositories.windows_input(meta["version"], meta["source"])
+
+                with self.assertRaisesRegex(ValueError, "Missing Windows setup"):
+                    check()
+                setup.write_bytes(b"wrong format")
+                with self.assertRaisesRegex(ValueError, "Invalid Windows setup"):
+                    check()
+                dos = b"MZ" + bytes(58) + (64).to_bytes(4, "little")
+                pe = b"PE\0\0\x64\x86\x01\0" + bytes(12) + (112).to_bytes(2, "little")
+                optional_and_section = b"\x0b\x02" + bytes(110 + 40)
+                setup.write_bytes(dos + pe + b"\x02\x20" + optional_and_section)
+                with self.assertRaisesRegex(ValueError, "PE32\\+ x64 executable"):
+                    check()
+                setup.write_bytes(dos + pe + b"\x02\x00" + optional_and_section)
+                with self.assertRaisesRegex(ValueError, "CI metadata"):
+                    check()
+                meta["setup_sha256"] = repositories.digest(setup)
+                self.assertEqual(check()["setup"], {"file": setup.name, "sha256": meta["setup_sha256"]})
+                del meta["setup_sha256"]
+                with self.assertRaisesRegex(ValueError, "Missing Windows setup"):
+                    check()
+            finally:
+                os.chdir(original)
+
+    @patch("repositories.run")
+    def test_manifest_restricts_setup_name_and_digest(self, run):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            win = {"file": "Barista.msi", "sha256": "a" * 64, "guest_sha256": "b" * 64}
+            manifest = {"version":"0.1.5", "packages":dict.fromkeys(repositories.TARGETS, {}), "windows":win}
+            repositories.write_json(directory / "build.json", manifest)
+            self.assertEqual(repositories.read_manifest(directory), manifest)
+            for file, checksum in [("../BaristaSetup.exe", "c" * 64), ("BaristaSetup.exe", "bad")]:
+                win["setup"] = {"file":file, "sha256":checksum}
+                repositories.write_json(directory / "build.json", manifest)
+                with self.assertRaisesRegex(ValueError, "Invalid Windows setup archive record"):
+                    repositories.read_manifest(directory)
 
 
 if __name__ == "__main__":
