@@ -49,12 +49,31 @@ physical pad displayed the tester's live OSScreen output. Pressing A registered
 in the tester and the HOME menu displayed its labels. A separate cold boot of
 the release guest rendered both Jost weights. Closing the tester kept the pad
 connected. Cemu then launched The Wind Waker HD using Vulkan, reported 30 FPS
-on the PC, and reconnected through AppHook. GamePad frame pacing and sustained
-audio still need a hardware measurement.
+on the PC, and reconnected through AppHook. The GamePad showed the game and
+played its stereo audio at the correct pitch after Cemu used two channels for
+the 48 kHz stream when the local GamePad audio device was disabled.
 
 During playback, `barista-cli.exe --diagnostics` and **Settings → Support**
 include the latest guest encoder timing and UDP transport counters when the
-Linux service has produced a sample.
+Linux service has produced a sample. In nine five-second Wind Waker samples
+the guest encoded 2,613 frames and none exceeded the 16.7 ms encode budget.
+Cemu reported 30 FPS for the title while the guest encoded the GamePad stream
+at about 58 frames per second.
+
+To measure Cemu's part of the video path, set
+`$env:CEMU_BARISTA_CAPTURE_TIMING='1'` before starting the local Vulkan build.
+Cemu's log reports the time from queuing a GamePad capture to handing it to
+the AppHook, along with skipped captures and buffer allocations. The guest's
+encode timing and Cemu's capture timing are separate measurements. Measuring
+physical button-to-display latency requires observing the button and screen.
+
+Wind Waker on the RTX 4060 supplied an 854×480 packed 10-bit GamePad surface.
+The Windows client preserves its 854 visible columns and pads the ten hidden
+columns of the encoded frame. On four consecutive title-screen pictures the
+corrected input preserved every visible luma sample before encoding. The
+release encoder's decoded output measured 36.74 dB pooled luma PSNR against
+that input. Clouds and fine lettering lost detail in the offline decode of
+these title-screen frames.
 
 ## Build the host
 
