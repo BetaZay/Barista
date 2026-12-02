@@ -35,6 +35,21 @@ pair, start, status and stop requests over virtio serial. It writes pairing data
 
 The offline package can include the signed x64 usbipd-win 5.3.0 installer. **Settings → Support → Set up USB support** reuses a compatible installation or installs the upstream USB server and driver with Windows elevation. Barista applies no custom firewall rules. The upstream installer creates an inbound rule for local subnets. Setup leaves all devices unshared on a fresh installation. [Upstream release and sources](https://github.com/dorssel/usbipd-win/releases/tag/v5.3.0)
 
+## Cemu on Windows
+
+Connect the saved GamePad in Barista. In the Windows build of the BetaZay Cemu
+fork with AppHook support, select **Options → General settings → Barista →
+Enable Barista GamePad bridge**. The client discovers the installed service at
+`barista://local`. For button and stick input, add **Wii U GamePad 1** from the
+**WiiUGamePad** API to Cemu's emulated Wii U GamePad in **Input settings**.
+
+On the development PC, the installed guest reconnected the saved GamePad on the
+TP-Link Nano after an MSI upgrade. Cemu 2.8 loaded HTButtonTester 2.2 and the
+physical pad displayed the tester's live OSScreen output. Pressing A registered
+in the tester and the HOME menu displayed its labels. A separate cold boot of
+the release guest rendered both Jost weights. Sustained gameplay and audio
+still need a hardware run.
+
 ## Build the host
 
 Use a Visual Studio 2022 x64 developer PowerShell, the Windows SDK, CMake, Ninja and the Qt 6 MSVC kit with Widgets, Network, SVG and Multimedia. The reference build used Qt 6.8.3. Point `Qt6_ROOT` at the kit directory.
