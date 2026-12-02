@@ -155,7 +155,7 @@ bool GuestSession::close()
         QJsonObject req{{"version",1},{"method","Shutdown"},{"id",QUuid::createUuid().toString(QUuid::Id128)}};
         m_process.write(QJsonDocument(req).toJson(QJsonDocument::Compact) + '\n');
         if (m_process.bytesToWrite()) m_process.waitForBytesWritten(1000);
-        if (m_process.waitForFinished(20000))
+        if (!running() || m_process.waitForFinished(20000))
             cleanShutdown = m_process.exitStatus() == QProcess::NormalExit && m_process.exitCode() == 0;
         else { m_process.kill(); m_process.waitForFinished(5000); }
     }
