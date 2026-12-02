@@ -112,6 +112,11 @@ else()
 endif()
 
 if(BUILD_TESTING)
+    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(barista_apphook_pixels_tests tests/app_hook_pixels_tests.cpp)
+        target_link_libraries(barista_apphook_pixels_tests PRIVATE drc_ipc)
+        add_test(NAME barista_apphook_pixels_tests COMMAND barista_apphook_pixels_tests)
+    endif()
     if(WIN32)
         # Only endpoint discovery is replaced by a private test listener.
         add_executable(barista_windows_apphook_stream_test tests/windows_apphook_stream_test.cpp

@@ -1,4 +1,5 @@
 #include "api/app_hook.h"
+#include <algorithm>
 #include <array>
 
 namespace barista::api
@@ -6,9 +7,16 @@ namespace barista::api
 std::vector<uint8_t> AppHook::rgb_to_i420(std::span<const uint8_t> rgb, unsigned width, unsigned height)
 {
     if (!width || !height || width > 8192 || height > 8192 || rgb.size() != size_t(width) * height * 3) return {};
-    // All rows use the same nearest-neighbor horizontal scale.
     std::array<unsigned, Width> sourceX;
-    for (unsigned x = 0; x < Width; ++x) sourceX[x] = (x * width / Width) * 3;
+    if (width == 854 && height == Height)
+    {
+        // The GamePad displays 854 columns. Extend the right edge into its coded padding.
+        for (unsigned x = 0; x < Width; ++x) sourceX[x] = std::min(x, width - 1) * 3;
+    }
+    else
+    {
+        for (unsigned x = 0; x < Width; ++x) sourceX[x] = (x * width / Width) * 3;
+    }
     std::vector<uint8_t> out(FrameBytes);
     // For RGB8 these BT.601 coefficients yield Y in [16,235] and U/V in [16,240].
     const auto luma = [](const uint8_t* p) { return ((66*p[0] + 129*p[1] + 25*p[2] + 128) >> 8) + 16; };
