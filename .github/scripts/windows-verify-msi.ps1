@@ -48,7 +48,8 @@ if ('Barista' -notin @(Read-MsiColumn 'SELECT `Name` FROM `ServiceInstall`') -or
     throw 'Barista service registration is missing'
 }
 $files = @(Read-MsiColumn 'SELECT `FileName` FROM `File`') | ForEach-Object { ($_ -split '\|')[-1] }
-foreach ($name in 'Qt6Core.dll','Qt6Widgets.dll','Qt6Multimedia.dll','Qt6Svg.dll','qwindows.dll','bios-256k.bin','setup-usb.ps1') {
+foreach ($name in 'Qt6Core.dll','Qt6Widgets.dll','Qt6Multimedia.dll','Qt6Svg.dll','qwindows.dll',
+    'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','bios-256k.bin','setup-usb.ps1') {
     if ($name -notin $files) { throw "Missing runtime dependency: $name" }
 }
 
