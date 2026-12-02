@@ -15,6 +15,12 @@
 #include "../windows/host_inventory.h"
 #include "../windows/guest_status.h"
 #include "../windows/host_service.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QLockFile>
+#include <QStandardPaths>
+#include <QUuid>
 #endif
 #ifdef BARISTA_LINUX_CONTROL
 #include <QDBusArgument>
@@ -30,6 +36,44 @@ namespace
 {
 volatile std::sig_atomic_t interrupted = 0;
 void Interrupt(int) { interrupted = 1; }
+
+#ifdef Q_OS_WIN
+int GuiSessionLease()
+{
+    QTextStream input(stdin), out(stdout), errors(stderr);
+    const auto command = QJsonDocument::fromJson(input.readLine(2048).toUtf8()).object();
+    const auto method = command.value("method").toString();
+    const auto args = command.value("arguments").toVariant().toList();
+    const QUuid adapter(args.value(0).toString());
+    if ((method != "PairWithCountry" && method != "StartSessionWithCountry") || adapter.isNull())
+        return 2;
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (!QDir().mkpath(directory)) { errors << "Could not create the adapter lock directory."; return 1; }
+    QLockFile lock(directory + "/radio-" + adapter.toString(QUuid::WithoutBraces) + ".lock");
+    if (!lock.tryLock()) { errors << "Another Barista session is preparing this USB adapter."; return 1; }
+    QString binding, error;
+    if (!windows::SetUsbSharing(adapter.toString(), true, error, &binding)) {
+        errors << error << '\n'; return 1;
+    }
+    QVariant result;
+    bool success = windows::CallHost(method, args, result, error);
+    if (success) {
+        const auto session = result.toMap().value("windowsSessionId").toString();
+        if (!QRegularExpression("^[0-9a-fA-F]{32}$").match(session).hasMatch()) {
+            success = false;
+            error = "Windows service returned an incompatible session identifier.";
+        } else {
+            out << "READY " << session << '\n' << Qt::flush;
+            // Both normal Stop and an unexpected GUI exit close this pipe.
+            input.readLine();
+            success = windows::CallHost("StopSession", {session}, result, error);
+        }
+    }
+    if (!success) errors << error << '\n';
+    if (!windows::ReleaseUsbBinding(binding, error)) { errors << error << '\n'; return 1; }
+    return success ? 0 : 1;
+}
+#endif
 
 QStringList Interfaces()
 {
@@ -69,6 +113,8 @@ QDBusMessage Call(const QDBusConnection& bus, const QString& method,
     return watcher.reply();
 }
 
+#endif
+#if defined(BARISTA_LINUX_CONTROL) || defined(Q_OS_WIN)
 void Wait()
 {
     QEventLoop loop;
@@ -91,6 +137,42 @@ void PrintStatus(const QVariantMap& status, QTextStream& out)
             << status.value("errorAction").toString() << '\n';
     out.flush();
 }
+
+template<class ReadStatus>
+int MonitorSession(const QString& action, const QString& code, const bool& stopping,
+    QTextStream& out, QTextStream& error, ReadStatus readStatus)
+{
+    int result = 0;
+    QString lastProgress;
+    bool pairingShown = false;
+    while (!interrupted && !stopping)
+    {
+        QVariantMap status;
+        if (!readStatus(status)) return 1;
+        const auto phase = status.value("phase").toString();
+        const auto progress = phase + '/' + status.value("pairingStep").toString() + '/' +
+            (status.value("connected").toBool() ? "connected" : "disconnected");
+        if (!status.value("error").toString().isEmpty() || phase == "failed")
+        {
+            PrintStatus(status, error);
+            result = 1;
+            break;
+        }
+        if (progress != lastProgress) { PrintStatus(status, out); lastProgress = progress; }
+        if (action == "pair" && phase == "pairing" && !pairingShown && !status.value("busy").toBool())
+        {
+            const QStringList symbols{"Spade", "Heart", "Diamond", "Club"};
+            out << "Pair now: press SYNC on the GamePad and enter: ";
+            for (const auto digit : code) out << symbols[digit.digitValue()] << "  ";
+            out << '\n' << Qt::flush;
+            pairingShown = true;
+        }
+        if (!status.value("running").toBool() && !status.value("busy").toBool()) break;
+        Wait();
+    }
+    return result;
+}
+
 #endif
 }
 
@@ -112,6 +194,10 @@ int Run(int argc, char** argv)
     app.setApplicationName("Barista");
     app.setOrganizationName("Barista");
     app.setApplicationVersion(BARISTA_VERSION_STRING);
+#ifdef Q_OS_WIN
+    if (app.arguments().size() == 2 && app.arguments().at(1) == "--gui-session-lease")
+        return GuiSessionLease();
+#endif
     QCommandLineParser parser;
     parser.setApplicationDescription("Control Barista from the terminal. Run barista without options to open the GUI.\n"
         "Start and pair stay in the foreground; Ctrl+C or barista --stop ends the session.");
@@ -121,6 +207,9 @@ int Run(int argc, char** argv)
     parser.addOption({"interfaces", "List local wireless adapters without contacting the service."});
     parser.addOption({"status", "Show the current session."});
 #ifdef Q_OS_WIN
+    parser.addOption({"share", "Share the selected disconnected USB adapter until --unshare."});
+    parser.addOption({"unshare", "End sharing of the selected USB adapter."});
+    parser.addOption({"check-guest", "Boot the offline guest health check."});
     parser.addOption({"guest-image", "Boot a trusted Barista guest disk for offline --status.", "qcow2"});
     parser.addOption({"qemu", "QEMU executable to use with --guest-image.", "absolute-path"});
 #endif
@@ -147,7 +236,12 @@ int Run(int argc, char** argv)
     if (parser.isSet("help") || parser.isSet("help-all")) { out << parser.helpText(); return 0; }
     if (parser.isSet("version")) { out << "Barista " << app.applicationVersion() << '\n'; return 0; }
     QString action;
-    for (const auto* name : {"list", "interfaces", "status", "pair", "start", "stop", "prepare", "diagnostics"})
+    const QStringList actions{"list", "interfaces", "status", "pair", "start", "stop", "prepare", "diagnostics"
+#ifdef Q_OS_WIN
+        , "share", "unshare", "check-guest"
+#endif
+    };
+    for (const auto& name : actions)
     {
         if (!parser.isSet(name)) continue;
         if (!action.isEmpty()) return fail("Choose exactly one action. See --help.", 2);
@@ -157,12 +251,16 @@ int Run(int argc, char** argv)
         return fail("Choose one action such as --list, --pair, or --start. See --help.", 2);
     const bool session = action == "start" || action == "pair";
     for (const auto* option : {"interface", "mode", "country", "code"})
-        if (parser.isSet(option) && (!session || (QString(option) == "code" && action != "pair")))
+        if (parser.isSet(option) && !((action == "share" || action == "unshare") && QString(option) == "interface") && (!session || (QString(option) == "code" && action != "pair")))
             return fail(QString("--%1 is only valid with %2.").arg(option,
                 QString(option) == "code" ? "--pair" : "--start or --pair"), 2);
     const auto mode = api::ParseSessionMode(parser.value("mode").toStdString());
     if (!mode || (*mode != api::SessionMode::Real && *mode != api::SessionMode::Controller))
         return fail("Choose --mode real or controller. Desktop and game mirroring use the GUI's capture controls.", 2);
+#ifdef Q_OS_WIN
+    if (session && *mode != api::SessionMode::Real)
+        return fail("The Windows backend supports --mode real for GamePad sessions.", 2);
+#endif
     const auto country = parser.value("country").toUpper();
     if (!country.isEmpty() && !api::ValidRegulatoryCountry(country.toStdString()))
         return fail("--country must be a two-letter country code, such as US.", 2);
@@ -172,9 +270,9 @@ int Run(int argc, char** argv)
 #ifdef Q_OS_WIN
     if (parser.isSet("qemu") && !parser.isSet("guest-image"))
         return fail("--qemu requires --guest-image.", 2);
-    if (parser.isSet("guest-image") || action == "status")
+    if (parser.isSet("guest-image") || action == "check-guest")
     {
-        if (action != "status") return fail("--guest-image is only valid with --status.", 2);
+        if (action != "status" && action != "check-guest") return fail("--guest-image is only valid with --status or --check-guest.", 2);
         QString result;
         if (!parser.isSet("guest-image"))
         {
@@ -210,12 +308,65 @@ int Run(int argc, char** argv)
             for (auto it = inventory.radios.cbegin(); it != inventory.radios.cend(); ++it)
                 out << "  " << it.key() << "  " << it.value().Label() << '\n';
             if (inventory.radios.isEmpty() && inventory.error.isEmpty()) out << "  None found.\n";
-            if (action == "list") out << "Saved GamePads: Windows session backend unavailable.\n";
+            if (action == "list") {
+                QVariant value;
+                QString message;
+                if (!windows::CallHost("SavedGamePads", {}, value, message)) return fail(message);
+                out << "Saved GamePads:\n";
+                for (const auto& entry : value.toList()) {
+                    const auto pad = entry.toMap();
+                    out << "  " << pad.value("mac").toString() << "  " << pad.value("name").toString() << '\n';
+                }
+                if (value.toList().isEmpty()) out << "  None reported.\n";
+            }
         }
         if (!inventory.error.isEmpty()) return fail(inventory.error);
         return 0;
     }
-    return fail("The experimental Windows build supports adapter discovery and host diagnostics. GamePad sessions are unavailable.");
+    QVariant value;
+    QString message;
+    auto hostCall = [&](const QString& method, const QVariantList& args = {}) {
+        if (windows::CallHost(method, args, value, message)) return true;
+        fail(message);
+        return false;
+    };
+    if (action == "status") {
+        if (!hostCall("GetStatus")) return 1;
+        out << QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact) << '\n';
+        return 0;
+    }
+    if (action == "stop") return hostCall("StopSession") ? 0 : 1;
+    const auto inventory = windows::DiscoverRadios();
+    QString adapter = parser.value("interface");
+    if (adapter.isEmpty() && session) {
+        const auto saved = QSettings().value("interface").toString();
+        if (inventory.radios.contains(saved)) adapter = saved;
+        else if (inventory.radios.size() == 1) adapter = inventory.radios.firstKey();
+    }
+    adapter = QUuid(adapter).toString();
+    if (!inventory.radios.contains(adapter)) return fail("Choose a USB adapter GUID from --interfaces with --interface.", 2);
+    if (action == "share" || action == "unshare") {
+        if (!windows::SetUsbSharing(adapter, action == "share", message)) return fail(message);
+        out << message << '\n';
+        return 0;
+    }
+    QVariantList args{adapter};
+    if (action == "pair") {
+        if (code.isEmpty())
+            for (int i = 0; i < 4; ++i) code += QString::number(QRandomGenerator::global()->bounded(4u));
+        args << code;
+    }
+    args << parser.value("mode") << country;
+    interrupted = 0;
+    std::signal(SIGINT, Interrupt);
+    std::signal(SIGTERM, Interrupt);
+    if (!hostCall(action == "pair" ? "PairWithCountry" : "StartSessionWithCountry", args)) return 1;
+    const int result = MonitorSession(action, code, false, out, error, [&](QVariantMap& status) {
+        if (!hostCall("GetStatus")) return false;
+        status = value.toMap();
+        return true;
+    });
+    return hostCall("StopSession") ? result : 1;
 #else
     const auto interfaces = Interfaces();
     if (action == "interfaces" || action == "list")
@@ -297,35 +448,12 @@ int Run(int argc, char** argv)
     arguments << parser.value("mode") << country;
     if (!checked(Call(systemBus, action == "pair" ? "PairWithCountry" : "StartSessionWithCountry", arguments)))
         return 1;
-    int result = 0;
-    QString lastProgress;
-    bool pairingShown = false;
-    while (!interrupted && !control.stopping)
-    {
+    int result = MonitorSession(action, code, control.stopping, out, error, [&](QVariantMap& status) {
         const QDBusReply<QVariantMap> reply = Call(systemBus, "GetStatus");
-        if (!reply.isValid()) { result = fail(reply.error().message()); break; }
-        const auto status = reply.value();
-        const auto phase = status.value("phase").toString();
-        const auto progress = phase + '/' + status.value("pairingStep").toString() + '/' +
-            (status.value("connected").toBool() ? "connected" : "disconnected");
-        if (!status.value("error").toString().isEmpty() || phase == "failed")
-        {
-            PrintStatus(status, error);
-            result = 1;
-            break;
-        }
-        if (progress != lastProgress) { PrintStatus(status, out); lastProgress = progress; }
-        if (action == "pair" && phase == "pairing" && !pairingShown && !status.value("busy").toBool())
-        {
-            const QStringList symbols{"Spade", "Heart", "Diamond", "Club"};
-            out << "Pair now: press SYNC on the GamePad and enter: ";
-            for (const auto digit : code) out << symbols[digit.digitValue()] << "  ";
-            out << '\n' << Qt::flush;
-            pairingShown = true;
-        }
-        if (!status.value("running").toBool() && !status.value("busy").toBool()) break;
-        Wait();
-    }
+        if (!reply.isValid()) { fail(reply.error().message()); return false; }
+        status = reply.value();
+        return true;
+    });
     out << "Stopping session...\n" << Qt::flush;
     if (!checked(Call(systemBus, "StopSession"))) result = 1;
     // The service also tears down the worker if this D-Bus owner disappears.

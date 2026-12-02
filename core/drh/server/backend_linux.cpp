@@ -382,6 +382,29 @@ bool WritePairingCredentialsBlob(const std::string& runtime_ssid, const std::str
 	return true;
 }
 
+bool IsUsbIpDevice(const std::filesystem::path& device)
+{
+	return std::any_of(device.begin(), device.end(), [](const auto& component) {
+		return component.string().starts_with("vhci_hcd.");
+	});
+}
+
+bool UseHtForPairing(const std::string& iface)
+{
+	std::error_code ec;
+	const auto device = std::filesystem::canonical(std::filesystem::path("/sys/class/net") / iface / "device", ec);
+	if (ec || !IsUsbIpDevice(device))
+		return true;
+
+	// The forwarded Nano loses the association TX report during its HT beacon
+	// update. Use legacy rates for WPS; runtime uses its own HT configuration.
+	std::string vendor, product;
+	std::ifstream(device.parent_path() / "idVendor") >> vendor;
+	std::ifstream(device.parent_path() / "idProduct") >> product;
+	const auto driver = std::filesystem::canonical(device / "driver", ec);
+	return ec || driver.filename() != "rtw88_8821au" || vendor != "2357" || product != "011e";
+}
+
 bool WritePairingHostapdConfig(
 	const std::string& iface,
 	const barista::drh::MacAddress& ap_mac,
@@ -449,7 +472,7 @@ bool WritePairingHostapdConfig(
 		<< "wmm_ac_vo_cwmin=4\n"
 		<< "wmm_ac_vo_cwmax=5\n"
 		<< "wmm_ac_vo_txop_limit=47\n"
-		<< "ieee80211n=1\n"
+		<< "ieee80211n=" << (UseHtForPairing(iface) ? 1 : 0) << "\n"
 		<< "ssid=" << pairing_ssid << "\n"
 		<< "ieee8021x=1\n"
 		<< "eapol_version=1\n"
@@ -2649,9 +2672,7 @@ private:
 	{
 		std::error_code ec;
 		const auto device = std::filesystem::canonical(std::filesystem::path("/sys/class/net") / m_ap_interface / "device", ec);
-		const bool forwarded = !ec && std::any_of(device.begin(), device.end(), [](const auto& component) {
-			return component.string().starts_with("vhci_hcd.");
-		});
+		const bool forwarded = !ec && IsUsbIpDevice(device);
 		for (int attempt = 0; attempt < (forwarded ? 1 : 8); ++attempt)
 		{
 			if (is_stop_requested())

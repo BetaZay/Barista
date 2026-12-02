@@ -12,9 +12,9 @@ namespace barista::api
 constexpr size_t Width = 864, Height = 480;
 constexpr size_t FrameBytes = Width * Height * 3 / 2;
 
-// MUG (Media User Gateway) is Barista's Linux-local AppHook transport. It lets
-// any desktop application provide screen/audio and receive GamePad input; no
-// pairing keys or hardware privileges cross this interface.
+// AppHook sends application video/audio and returns GamePad input. Linux
+// clients use the session's Unix socket. Windows clients use "barista://local"
+// to discover the current user's guest through the installed Windows service.
 struct KeyboardRequest
 {
     uint32_t id = 0;

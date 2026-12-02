@@ -1,10 +1,10 @@
 # Windows experiment
 
-The native Qt application lists physical USB and built-in Wi-Fi adapters in Settings. The Support page shows driver and virtualization diagnostics. **Check Linux backend** boots the bundled test guest on demand and reports its service version and phase. Pairing and streaming remain Linux hardware trials.
+The native Qt frontend controls the Linux radio backend through the installed Windows service. Select the dedicated USB Wi-Fi adapter in Settings, set the country where you operate it, and use the normal pairing screen. Built-in PCIe Wi-Fi appears in the inventory. This backend can forward USB adapters.
 
 ## Local packages
 
-The **offline MSI** contains the Windows frontend, CLI, service worker, QEMU and a standalone Ubuntu disk. It registers the worker as an on-demand LocalService service. A smaller host-only MSI supports radio discovery and diagnostics. For a portable run, keep the offline build's `bin`, `plugins` and `runtime` directories together and open `bin/Barista.exe`.
+The **offline MSI** contains the Windows frontend, CLI, service worker, QEMU and a standalone Ubuntu disk. It registers the worker as an on-demand LocalService service. A smaller host-only MSI supports radio discovery and diagnostics. Install the offline MSI for frontend sessions. Portable builds support diagnostics.
 
 Guest startup requires x64 Windows, firmware virtualization and Windows Hypervisor Platform. **Settings → Support → Set up Windows hypervisor** or `barista-cli.exe --prepare` checks the feature and requests elevation to enable it if needed. The command leaves restart timing to the user. WSL and separate VM setup are unnecessary.
 
@@ -16,9 +16,18 @@ bin\barista-cli.exe --diagnostics
 bin\barista-cli.exe --status
 ```
 
-With the offline MSI installed, the last command starts the Windows service. The client verifies the named-pipe server's PID against the Service Control Manager. The service accepts one read-only check, uses the installed runtime and disk, then stops. Its Windows job object supervises QEMU. In a portable directory the CLI can launch the same guest under the current user.
+Opening the installed Barista frontend requests administrator access for USB setup.
+Barista takes over a disconnected USB radio selected by the user. A share created
+for a frontend session is released on stop. An existing share stays owned by its
+creator. The command-line client also supports explicit `--share` and `--unshare`
+with an adapter GUID.
 
-The launcher boots an ephemeral snapshot, exchanges a versioned, request-ID-matched status message over a private virtio serial port, then waits for guest shutdown. The guest queries the existing Linux D-Bus service. This check uses no guest network interface, USB device, shared folder or TCP listener. Developers can select their own trusted experiment image and QEMU executable with `--status --guest-image PATH --qemu ABSOLUTE_PATH`. Explicit paths run under the caller's account and never reach the service.
+The Windows service runs as LocalService. It checks the calling account, validates the
+selected adapter against usbipd and the physical Windows interface, and starts a
+WHPX guest on demand. The guest owns the Linux D-Bus session and executes the
+pair, start, status and stop requests over virtio serial. It writes pairing data to a
+64 MiB state disk per Windows account. The packaged Ubuntu system disk is ephemeral.
+`--status` reports host readiness when the guest is idle. `--check-guest` exercises the Linux status path.
 
 The offline package can include the signed x64 usbipd-win 5.3.0 installer. **Settings → Support → Set up USB support** reuses a compatible installation or installs the upstream USB server and driver with Windows elevation. Barista applies no custom firewall rules. The upstream installer creates an inbound rule for local subnets. Setup leaves all devices unshared on a fresh installation. [Upstream release and sources](https://github.com/dorssel/usbipd-win/releases/tag/v5.3.0)
 
@@ -82,3 +91,29 @@ unattended trial that stops when the four symbols appear. This hardware trial ru
 separately from the MSI's read-only Support check. For a new trial image, pass
 `--engine <path to a Release Linux x64 drcd built from this branch>` to
 `scripts/windows-guest-smoke.py` during provisioning.
+
+The physical GamePad completed WPS enrollment and connected to the runtime AP
+on US channel 149. Two earlier captures showed the pad acknowledging the
+association response over the air. In the traced failure the guest kernel
+never reported that ACK to hostapd. The driver journal recorded a firmware TX
+report timeout and beacon upload errors. Extending the pairing window to 180
+seconds alone did not resolve it.
+
+For a USB/IP-forwarded TP-Link Nano (`2357:011e`, `rtw88_8821au`), the engine
+uses 5 GHz legacy rates during pairing. With that setting the guest reported
+the association ACK, hostapd reported WPS success, and the native CLI reported
+a connected GamePad. The runtime AP used 802.11n. The trial ended at the first
+runtime connection. Reconnect and sustained media/input need separate tests.
+
+For a direct client comparison, add `--native-cli` to the full trial command.
+The guest runs its installed `/usr/bin/barista-cli --pair` in a private D-Bus
+login session. That CLI owns the service request and supplies the symbol prompt.
+Add `--trace-tx` to a native CLI trial to record management-frame submissions
+and transmit-status callbacks in the guest kernel. The trial prints the trace
+when the CLI exits. Match the status cookie against the hostapd log from the
+same run. Authentication and association responses have separate cookies.
+On rtw88 radios, the same trace includes available driver function entry times
+for firmware messages, TX report enqueue, handling and purge, and beacon updates.
+`trace-ready` lists the selected functions. Firmware message entries include
+other notifications, so use the TX report handler to identify report processing.
+The Windows runner forwards its output and releases the USB binding on exit.

@@ -15,10 +15,21 @@ and defines clean-install and physical GamePad tests.
 | System D-Bus | Yes | No | No | Linux host | Implemented |
 | AppHook/MUG1 | No | Yes | Yes | Same Linux user/session | Implemented |
 | Legacy `/tmp/drcd.sock` | Legacy commands | No | No | Linux host | Compatibility only |
-| VM/network transport | Planned | Planned | Planned | Host to bundled guest | Not implemented |
+| Windows guest control | Yes | No | No | Local service to private virtio port | Experimental |
+| Windows AppHook | No | Yes | Yes | Session owner to bundled guest | Experimental |
 
-No stable TCP port, VM discovery mechanism, or network wire schema exists
-today. Code must not treat MUG1 packets or D-Bus variant maps as that schema.
+On Windows an application creates `AppHook(false)`, calls
+`start("barista://local", error)`, and checks `connected()`. The client discovers
+the active guest through the installed service, verifies its process ID with
+the Service Control Manager, and requests a short-lived media capability.
+The service restricts discovery to the Windows user who owns the radio session.
+
+The connector authenticates the guest and vice versa with independent HMAC
+proofs over both parties' random challenges. A dedicated loopback connection
+carries length-prefixed MUG1 records over a private virtio port. The guest
+reconstructs packet boundaries for the Linux worker's Unix sequenced-packet
+socket. Input reports and keyboard results travel back over the same connection.
+The client reports a connection only after the guest opens the worker socket.
 
 ## Recommended bundled-VM shape
 

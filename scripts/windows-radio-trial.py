@@ -19,6 +19,8 @@ def main():
     parser.add_argument("--busid", required=True, help="the disconnected USB radio selected in usbipd list")
     parser.add_argument("--share", action="store_true", help="temporarily bind the radio with Windows elevation")
     parser.add_argument("--ready-only", action="store_true", help="stop after confirming pairing readiness")
+    parser.add_argument("--native-cli", action="store_true", help="use the installed Linux CLI in the guest")
+    parser.add_argument("--trace-tx", action="store_true", help="trace kernel management-frame TX during native pairing")
     parser.add_argument("--pair", action="store_true")
     parser.add_argument("--country", default="", help="two-letter country of operation")
     args = parser.parse_args()
@@ -28,6 +30,10 @@ def main():
         parser.error("invalid regulatory country")
     if args.ready_only and not args.pair:
         parser.error("--ready-only requires --pair")
+    if args.trace_tx and not args.native_cli:
+        parser.error("--trace-tx requires --native-cli")
+    if args.native_cli and (not args.pair or args.ready_only):
+        parser.error("--native-cli requires --pair and runs a full pairing attempt")
     disk = args.disk.resolve(strict=True)
     programs = Path(os.environ["ProgramFiles"])
     usbipd = programs / "usbipd-win/usbipd.exe"
@@ -122,9 +128,11 @@ def trial(args, disk, programs, usb_id):
                 if event["usbId"] != usb_id or not event["ap"]:
                     raise RuntimeError("guest radio identity or AP capability mismatch")
                 checked = True
-                request = ({"method": "Pair", "usbId": usb_id, "code": code, "country": args.country, "readyOnly": args.ready_only}
+                request = ({"method": "Pair", "usbId": usb_id, "code": code, "country": args.country, "readyOnly": args.ready_only, "nativeCli": args.native_cli, "traceTx": args.trace_tx}
                            if args.pair else {"method": "Stop"})
                 channel.sendall(json.dumps(request).encode() + b"\n")
+            if event["event"] == "cli" and event["message"] == "GamePad connected: yes":
+                connected = True
             if event["event"] == "session":
                 connected |= event["connected"]
                 if event["phase"] == "pairing" and not symbols_shown:
@@ -140,4 +148,9 @@ def trial(args, disk, programs, usb_id):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit("Pairing trial interrupted.")
+    except queue.Empty:
+        raise SystemExit("Timed out waiting for the Linux guest to report its next pairing event.")

@@ -1,5 +1,5 @@
 #include "api/app_hook.h"
-#include "api/keyboard_text.h"
+#include "api/app_hook_wire.h"
 
 #include <algorithm>
 #include <atomic>
@@ -26,35 +26,7 @@ namespace barista::api
 namespace
 {
 using Clock = std::chrono::steady_clock;
-constexpr size_t Chunk = 16384;
-constexpr size_t MaxAudioSamples = 4800 * 2; // bounded to 100ms, never grow latency
-enum Type : uint32_t { Video = 1, Idle = 2, Active = 3, Pcm = 4, Input = 5, Reject = 6, Rumble = 7, KeyboardOpen = 8, KeyboardCancel = 9, KeyboardReply = 10 };
-// Fixed little-endian local protocol: magic, type, frame ID, byte offset.
-void put(uint8_t* p, uint32_t v) { for (unsigned i = 0; i < 4; ++i) p[i] = v >> (8 * i); }
-uint32_t get(const uint8_t* p)
-{
-    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
-}
-bool ValidKeyboard(const KeyboardRequest& request)
-{
-    std::vector<uint32_t> characters;
-    if (!request.id || request.maxCharacters == 0 || request.maxCharacters > 1024 ||
-        request.title.size() > 256 || request.initialText.size() > 4096 ||
-        !Utf8Characters(request.title, characters) ||
-        !Utf8Characters(request.initialText, characters)) return false;
-    return characters.size() <= request.maxCharacters;
-}
-std::vector<uint8_t> EncodeKeyboard(const KeyboardRequest& request)
-{
-    std::vector<uint8_t> payload(12 + request.title.size() + request.initialText.size());
-    put(payload.data(), request.maxCharacters);
-    put(payload.data() + 4, request.password ? 1 : 0);
-    put(payload.data() + 8, request.title.size());
-    std::copy(request.title.begin(), request.title.end(), payload.begin() + 12);
-    std::copy(request.initialText.begin(), request.initialText.end(), payload.begin() + 12 + request.title.size());
-    return payload;
-}
-struct Rgb { std::vector<uint8_t> bytes; unsigned width = 0, height = 0; };
+using namespace mug;
 
 bool is_pid_alive(pid_t pid)
 {
@@ -754,30 +726,6 @@ void AppHook::read_pcm(std::span<uint8_t> output)
             uint16_t v = static_cast<uint16_t>(m_impl->audio.front()); m_impl->audio.pop_front();
             output[i + channel * 2] = v; output[i + channel * 2 + 1] = v >> 8;
         }
-}
-std::vector<uint8_t> AppHook::rgb_to_i420(std::span<const uint8_t> rgb, unsigned width, unsigned height)
-{
-    if (!width || !height || width > 8192 || height > 8192 || rgb.size() != size_t(width) * height * 3) return {};
-    std::vector<uint8_t> out(FrameBytes, 128);
-    // RGB full range -> BT.601 limited-range I420, scale to the fixed DRC surface.
-    for (size_t y = 0; y < Height; y += 2)
-        for (size_t x = 0; x < Width; x += 2)
-        {
-            int rsum = 0, gsum = 0, bsum = 0;
-            for (size_t dy = 0; dy < 2; ++dy)
-                for (size_t dx = 0; dx < 2; ++dx)
-                {
-                    size_t offset = (((y + dy) * height / Height) * width + (x + dx) * width / Width) * 3;
-                    int r = rgb[offset], g = rgb[offset + 1], b = rgb[offset + 2];
-                    out[(y + dy) * Width + x + dx] = std::clamp(((66*r + 129*g + 25*b + 128) >> 8) + 16, 16, 235);
-                    rsum += r; gsum += g; bsum += b;
-                }
-            const int r = rsum / 4, g = gsum / 4, b = bsum / 4;
-            size_t chroma = (y / 2) * (Width / 2) + x / 2;
-            out[Width * Height + chroma] = std::clamp(((-38*r - 74*g + 112*b + 128) >> 8) + 128, 16, 240);
-            out[Width * Height * 5 / 4 + chroma] = std::clamp(((112*r - 94*g - 18*b + 128) >> 8) + 128, 16, 240);
-        }
-    return out;
 }
 AppHook::ConnectedAppInfo AppHook::connected_app() const
 {

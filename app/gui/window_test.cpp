@@ -418,8 +418,15 @@ int main(int argc, char** argv)
             const auto selectedInterface = selectedName(interfaceCombo);
             QTimer::singleShot(0,[&] {
                 if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+#ifdef Q_OS_WIN
+                    warned = dialog->text().contains(selectedInterface) &&
+                        dialog->informativeText().contains("disconnected USB Wi-Fi adapter") &&
+                        dialog->informativeText().contains("releases its temporary share") &&
+                        dialog->informativeText().contains("US");
+#else
                     warned = dialog->text().contains("Internet access") && dialog->text().contains(selectedInterface) &&
                         dialog->informativeText().contains("US") && dialog->informativeText().contains("system-wide");
+#endif
                     safeDefault = dialog->defaultButton() == dialog->button(QMessageBox::Cancel);
                     dialog->reject();
                 }
@@ -577,7 +584,14 @@ int main(int argc, char** argv)
         QTimer::singleShot(0,[&] {
             for (auto* widget : QApplication::topLevelWidgets())
                 if (auto* warning = qobject_cast<QMessageBox*>(widget)) {
-                    retryConfirmed = warning->text().contains("take over"); warning->reject();
+#ifdef Q_OS_WIN
+                    retryConfirmed = warning->text().contains("wlan0") &&
+                        warning->informativeText().contains("disconnected USB Wi-Fi adapter") &&
+                        warning->defaultButton() == warning->button(QMessageBox::Cancel);
+#else
+                    retryConfirmed = warning->text().contains("take over");
+#endif
+                    warning->reject();
                 }
         });
         errorRetry->click();
@@ -630,6 +644,10 @@ int main(int argc, char** argv)
         sessionLog.remove(); copyDiagnostics->click();
         Check(QApplication::clipboard()->text() == "previous clipboard","missing session log cannot silently replace clipboard with incomplete report");
         status.serviceVersion = "9.9.999"; apply();
+#ifdef Q_OS_WIN
+        Check(start->isEnabled() && pair->isEnabled(), "independent guest package version allows compatible Windows sessions");
+        status.apiVersion = barista::api::ApiVersion + 1; apply();
+#endif
         Check(!start->isEnabled() && !pair->isEnabled(),"software mismatch blocks new sessions");
         Check(window.findChild<QLabel*>("updateStatus")->text().contains("Restart Barista"),"software mismatch explains required restart");
         window.OpenPairing();

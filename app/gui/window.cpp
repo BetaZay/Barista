@@ -572,6 +572,38 @@ Window::Window(bool smokeTest)
     m_refreshAdapters = new QPushButton(CafeIcon(CafeSymbol::Refresh),"Refresh",settingsPage);
     m_refreshAdapters->setObjectName("refreshAdaptersButton");
     adapterRow->addWidget(m_refreshAdapters);
+#ifdef Q_OS_WIN
+    auto* usbSharing = new QPushButton("USB sharing…", settingsPage);
+    adapterRow->addWidget(usbSharing);
+    auto* shareProcess = new QProcess(this);
+    connect(usbSharing, &QPushButton::clicked, this, [this, usbSharing, shareProcess] {
+        const auto adapter = InterfaceName(m_interface);
+        if (QUuid(adapter).isNull()) return;
+        QMessageBox dialog(QMessageBox::Question, "USB sharing",
+            QString("Share %1 with usbipd-win? Sharing persists until you unshare the adapter. "
+                    "Other computers permitted by your usbipd-win firewall settings may access it while shared.").arg(AdapterLabel(adapter)),
+            QMessageBox::Cancel, this);
+        auto* share = dialog.addButton("Share adapter", QMessageBox::AcceptRole);
+        auto* unshare = dialog.addButton("Unshare adapter", QMessageBox::ActionRole);
+        dialog.exec();
+        if (dialog.clickedButton() != share && dialog.clickedButton() != unshare) return;
+        usbSharing->setEnabled(false);
+        shareProcess->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe",
+            {dialog.clickedButton() == share ? "--share" : "--unshare", "--interface", adapter});
+    });
+    connect(shareProcess, &QProcess::errorOccurred, this, [this, usbSharing, shareProcess](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        usbSharing->setEnabled(true);
+        QMessageBox::warning(this, "USB sharing", shareProcess->errorString());
+    });
+    connect(shareProcess, &QProcess::finished, this, [this, usbSharing, shareProcess](int code, QProcess::ExitStatus exit) {
+        usbSharing->setEnabled(true);
+        if (exit == QProcess::NormalExit && code == 0)
+            QMessageBox::information(this, "USB sharing", QString::fromUtf8(shareProcess->readAllStandardOutput()).trimmed());
+        else
+            QMessageBox::warning(this, "USB sharing", QString::fromUtf8(shareProcess->readAllStandardError()).trimmed());
+    });
+#endif
     settingsForm->addRow("GamePad &adapter:",adapterRow);
     connect(m_refreshAdapters,&QPushButton::clicked,this,&Window::RefreshAdapters);
     m_country = new QLineEdit(settingsPage);
@@ -592,9 +624,15 @@ Window::Window(bool smokeTest)
     m_mode = new QComboBox(settingsPage);
     m_mode->setObjectName("modeCombo");
     m_mode->addItem("Screen + controller","real");
+#ifdef Q_OS_WIN
+    if (smokeTest) {
+#endif
     m_mode->addItem("Controller only","controller");
     m_mode->addItem("Desktop","desktop");
     m_mode->addItem("Game mirroring","game-mirroring");
+#ifdef Q_OS_WIN
+    }
+#endif
     m_mode->hide();
     auto* modeButtons = new QButtonGroup(this);
     auto* modes = new QHBoxLayout;
@@ -980,7 +1018,7 @@ Window::Window(bool smokeTest)
             {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", usbScript});
     });
     connect(checkGuest, &QPushButton::clicked, this, [runGuestAction] {
-        runGuestAction("--status", "Starting the Linux backend for an offline status check…");
+        runGuestAction("--check-guest", "Starting the Linux backend for an offline status check…");
     });
     connect(prepareGuest, &QPushButton::clicked, this, [this, runGuestAction] {
         if (QMessageBox::question(this, "Set up Windows hypervisor",
@@ -1266,11 +1304,16 @@ Window::Window(bool smokeTest)
         m_connectionRequested = false;
         m_waitingDialog->hide();
         if (!isVisible()) ShowWindow();
+#ifdef Q_OS_WIN
+        m_operationError = error;
+        m_message->setText(error);
+#else
         const QString code = QString::fromLatin1(barista::api::ClassifyDiagnosticMessage(error.toStdString()));
         const auto advice = barista::api::AdviceForDiagnostic(code.toStdString());
         m_operationError = error + "\n\nCode: " + code + "\nTry this: " +
             QString::fromUtf8(advice.action.data(),static_cast<qsizetype>(advice.action.size()));
         m_message->setText("That didn't complete. Open Settings → Support for details.");
+#endif
         m_message->show();
         RefreshDiagnostics();
         ApplyStatus(m_lastStatus);
@@ -1317,9 +1360,14 @@ void Window::CheckInstalledVersion()
                 m_restartRequired = true;
         }
     }
+#ifndef Q_OS_WIN
     if (!m_lastStatus.serviceVersion.empty() &&
         QString::fromStdString(m_lastStatus.serviceVersion) != qApp->applicationVersion())
         m_restartRequired = true;
+#else
+    if (m_lastStatus.available && m_lastStatus.apiVersion != barista::api::ApiVersion)
+        m_restartRequired = true;
+#endif
     if (m_restartRequired) {
         const QString message = "Restart Barista to finish updating. New sessions are paused until you restart.";
         m_updateStatus->setText(message);
@@ -1411,6 +1459,13 @@ bool Window::ConfirmWifi(bool pairing, const QString& interface)
     if (!ValidAdapterId(interface) || !m_availableInterfaces.contains(interface)) {
         m_message->setText("Choose an available Wi-Fi adapter in Settings → General first."); m_message->show(); return false;
     }
+#ifdef Q_OS_WIN
+    QMessageBox warning(QMessageBox::Question, pairing ? "Pair your GamePad?" : "Start Barista?",
+        QString("Use %1 for this GamePad session?").arg(AdapterLabel(interface)), QMessageBox::NoButton, this);
+    QString information = "Barista temporarily shares the selected disconnected USB Wi-Fi adapter through usbipd-win. "
+        "The session releases its temporary share when it ends. Other computers permitted by your usbipd-win firewall settings may access the adapter while shared.";
+    if (pairing) information += " Pairing can replace the GamePad’s saved Wii U connection.";
+#else
     QMessageBox warning(QMessageBox::Warning, pairing ? "Pair your GamePad?" : "Start Barista?",
         QString("Barista will take over Wi-Fi adapter %1 for your GamePad. Internet access through this adapter will be interrupted. Use Ethernet or another Wi-Fi adapter to stay online.")
             .arg(interface), QMessageBox::NoButton, this);
@@ -1419,6 +1474,7 @@ bool Window::ConfirmWifi(bool pairing, const QString& interface)
         : (barista::ServiceIntegrationName() == "systemd"
             ? "Stop releases the adapter; you may need to reconnect to your Wi-Fi network. Barista starts NetworkManager and loads controller support if needed. Your desktop may ask for permission."
             : "Stop releases the adapter; you may need to reconnect to your Wi-Fi network. NetworkManager must already be enabled. Barista loads controller support if needed. Your desktop may ask for permission.");
+#endif
     const QString country = m_country->text().trimmed().toUpper();
     if (!country.isEmpty())
         information += QString(" If the system is using the world regulatory domain, Barista will temporarily apply %1 system-wide and restore the prior setting when this session stops. Confirm %1 matches your physical location.").arg(country);
@@ -1622,8 +1678,8 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         sessionText = "● Starting service"; sessionTone = Tone::Warning;
         hint = "Starting Barista in the background…";
     } else if (!available && status.error && status.error->diagnosticCode == "WINDOWS_RADIO_SESSION_UNAVAILABLE") {
-        sessionText = "● GamePad pairing unavailable";
-        hint = "The Windows app can run a Linux service check in Settings → Support.";
+        sessionText = "● Windows service unavailable";
+        hint = QString::fromStdString(status.error->message);
     } else if (!available) {
         sessionText = "● Service unavailable"; sessionTone = Tone::Bad;
         hint = "Automatic startup did not complete. Open Settings → Support to retry.";
@@ -1812,7 +1868,13 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         validCountry && validAdapter);
     m_stop->setEnabled(available && running && !busy && owned && phase != barista::api::SessionPhase::Stopping);
     m_waitingStop->setEnabled(m_stop->isEnabled());
+#ifdef Q_OS_WIN
+    const bool canEditPair = false;
+    m_renamePair->setToolTip("Renaming saved GamePads is unavailable in the Windows backend.");
+    m_removePair->setToolTip("Removing saved GamePads is unavailable in the Windows backend.");
+#else
     const bool canEditPair = available && !running && !busy && m_savedGamePads->currentItem();
+#endif
     m_renamePair->setEnabled(canEditPair);
     m_removePair->setEnabled(canEditPair);
     m_trayStart->setEnabled(m_start->isEnabled());

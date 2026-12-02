@@ -2,6 +2,40 @@
 set -eu
 trap 'poweroff' EXIT
 exec > /dev/ttyS1 2>&1
+if [ -e /sys/firmware/qemu_fw_cfg/by_name/opt/barista/control/raw ] || [ -e /dev/virtio-ports/org.barista.control.1 ]; then
+    state=/dev/disk/by-id/virtio-barista-state
+    udevadm settle --timeout=15
+    test -b "$state"
+    dev=$(basename "$(readlink -f "$state")")
+    test "$(cat "/sys/class/block/$dev/serial")" = barista-state
+    test "$(blockdev --getsize64 "$state")" = 67108864
+    fs_type=$(blkid -p -s TYPE -o value "$state" || true)
+    if [ -z "$fs_type" ]; then
+        # A new state disk is exactly 64 MiB of zeroes. Never format a damaged
+        # filesystem or an unrelated disk with an unrecognized signature.
+        cmp -s -n 67108864 "$state" /dev/zero
+        mkfs.ext4 -q -L barista-state "$state"
+    else
+        test "$fs_type" = ext4
+        test "$(blkid -p -s LABEL -o value "$state")" = barista-state
+    fi
+    systemctl stop barista.service
+    store=/run/barista-guest-state
+    install -d -m 0700 "$store"
+    mount -t ext4 -o nodev,nosuid,noexec "$state" "$store"
+    for name in barista drcd; do
+        install -d -m 0700 "$store/$name" "/var/lib/$name"
+        mount --bind "$store/$name" "/var/lib/$name"
+    done
+    systemctl start barista.service
+    if [ -e /sys/firmware/qemu_fw_cfg/by_name/opt/barista/media-token/raw ]; then
+        python3 /opt/barista-test/media.py &
+    fi
+    python3 /opt/barista-test/status.py --control
+    systemctl stop barista.service
+    sync
+    exit $?
+fi
 if [ -e /sys/firmware/qemu_fw_cfg/by_name/opt/barista/busid/raw ]; then
     python3 /opt/barista-test/radio.py
     exit $?

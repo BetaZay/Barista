@@ -1,0 +1,142 @@
+#include "host_backend.h"
+#include "host_inventory.h"
+#include "guest_status.h"
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QUuid>
+
+namespace barista::windows
+{
+namespace
+{
+QJsonObject Fail(const QString& message) { return {{"ok",false},{"error",message}}; }
+QJsonObject Ok(QJsonValue value) { return {{"ok",true},{"result",value}}; }
+QString Profile(const QString& sid)
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/users/" + sid + "/";
+}
+}
+void HostBackend::close()
+{
+    m_guest.close();
+    m_owner.clear();
+    m_adapter.clear();
+    m_sessionId.clear();
+}
+
+bool HostBackend::guestCall(const QString& method, QJsonValue& value, QString& error)
+{
+    return m_guest.call({{"method",method}}, value, error);
+}
+
+void HostBackend::cachePads()
+{
+    QJsonValue pads;
+    QString error;
+    if (m_owner.isEmpty() || !guestCall("SavedGamePads", pads, error) || !pads.isArray()) return;
+    QSaveFile file(Profile(m_owner) + "gamepads.json");
+    if (!file.open(QIODevice::WriteOnly)) return;
+    const auto data = QJsonDocument(pads.toArray()).toJson(QJsonDocument::Compact);
+    if (file.write(data) == data.size()) file.commit();
+}
+
+QJsonObject HostBackend::dispatch(const QString& sid, const QString& method, const QJsonArray& args)
+{
+    static const QRegularExpression sidFormat("^S-1-[0-9]+(?:-[0-9]+)+$");
+    if (!sidFormat.match(sid).hasMatch()) return Fail("Could not verify the Windows account.");
+    const QDir runtime(QCoreApplication::applicationDirPath() + "/../runtime");
+    const bool installed = QFileInfo::exists(runtime.absoluteFilePath("guest.qcow2")) &&
+                           QFileInfo::exists(runtime.absoluteFilePath("qemu/qemu-system-x86_64.exe"));
+    const bool pair = method == "PairWithCountry";
+    const bool start = method == "StartSessionWithCountry";
+    if (!pair && !start && !args.isEmpty() && !(method == "StopSession" && args.size() == 1 && args.first().isString()))
+        return Fail("Unexpected Windows backend arguments.");
+    if (!m_guest.running() && !m_owner.isEmpty()) close();
+    const bool mine = m_owner == sid;
+    QJsonValue value;
+    QString error;
+
+    if (method == "GetStatus")
+    {
+        if (m_guest.running() && mine)
+        {
+            if (!guestCall(method, value, error)) { close(); return Fail(error); }
+            auto status = value.toObject();
+            status["available"] = true;
+            status["interface"] = m_adapter;
+            status["windowsSessionId"] = m_sessionId;
+            return Ok(status);
+        }
+        return Ok(QJsonObject{{"available",installed},{"apiVersion",3},{"platform","windows"},
+            {"phase",m_guest.running() ? "busy" : "idle"},{"running",m_guest.running()},
+            {"connected",false},{"ownedByCaller",false},{"busy",m_guest.running()},
+            {"interface",""},{"error",installed ? "" : "Install the offline Barista runtime."}});
+    }
+    if (method == "SavedGamePads")
+    {
+        if (mine && m_guest.running())
+        {
+            if (!guestCall(method, value, error)) return Fail(error);
+            return Ok(value);
+        }
+        QFile file(Profile(sid) + "gamepads.json");
+        if (!file.open(QIODevice::ReadOnly)) return Ok(QJsonArray{});
+        return Ok(QJsonDocument::fromJson(file.read(65536)).array());
+    }
+    if (m_guest.running() && !mine) return Fail("Another Windows account is using the GamePad backend.");
+    if (method == "GetAppHook")
+        return mine && m_guest.running() ? Ok(m_guest.appHook()) : Fail("Start a Barista session to connect an app.");
+    if (method == "CheckLinuxBackend")
+    {
+        if (m_guest.running())
+        {
+            if (!guestCall("GetStatus",value,error)) return Fail(error);
+            return Ok(QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact)));
+        }
+        QString result;
+        if (!ReadGuestStatus(runtime.absoluteFilePath("guest.qcow2"),
+                runtime.absoluteFilePath("qemu/qemu-system-x86_64.exe"), result, &m_stopping)) return Fail(result);
+        return Ok(result);
+    }
+    if (method == "StopSession")
+    {
+        if (!m_guest.running()) return Ok(true);
+        if (!args.isEmpty() && args.first().toString() != m_sessionId)
+            return Fail("The requested GamePad session has already ended.");
+        const bool ok = guestCall("Stop", value, error);
+        if (ok) cachePads();
+        close();
+        return ok ? Ok(true) : Fail(error);
+    }
+    if (!pair && !start) return Fail("Unknown Windows backend method.");
+    if (m_guest.running()) return Fail("Stop the current GamePad session before starting another.");
+    if (args.size() != (pair ? 4 : 3)) return Fail("Invalid session arguments.");
+    const QUuid id(args.at(0).toString());
+    const auto mode = args.at(args.size()-2).toString();
+    const auto country = args.last().toString();
+    if (id.isNull() || (mode != "real" && mode != "auto") ||
+        !QRegularExpression("^(?:[A-Z]{2})?$").match(country).hasMatch() ||
+        (pair && !QRegularExpression("^[0-3]{4}$").match(args.at(1).toString()).hasMatch()))
+        return Fail("Invalid wireless adapter, mode, country, or pairing code.");
+    auto radio = ResolveUsbRadio(id.toString(), error);
+    if (!radio) return Fail(error);
+    if (radio->bindingGuid.isEmpty()) return Fail("Share this USB adapter in Settings > Support before starting.");
+    if (radio->attached || !radio->disconnected) return Fail("The selected USB adapter must be disconnected and available.");
+    if (!QRegularExpression("^[1-9][0-9]*-[0-9]+(?:\\.[0-9]+)*$").match(radio->busId).hasMatch())
+        return Fail("Invalid USB bus ID from usbipd.");
+    if (!m_guest.start(radio->busId, Profile(sid) + "pairings.raw", error)) return Fail(error);
+    m_owner = sid;
+    m_adapter = id.toString();
+    QJsonObject request{{"method",pair ? "Pair" : "Start"},{"country",country},{"usbId",radio->usbId}};
+    if (pair) request["code"] = args.at(1);
+    if (!m_guest.call(request, value, error)) { close(); return Fail(error); }
+    m_sessionId = QUuid::createUuid().toString(QUuid::Id128);
+    return Ok(QJsonObject{{"windowsSessionId", m_sessionId}});
+}
+}

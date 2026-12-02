@@ -20,8 +20,10 @@ def make_seed(output, engine=None):
     for source, destination in (
         (ROOT / "install.sh", "/opt/barista-test/install.sh"),
         (GUEST / "prepare.sh", "/opt/barista-test/prepare.sh"),
+        (GUEST / "engine.sh", "/opt/barista-test/engine.sh"),
         (GUEST / "check.sh", "/opt/barista-test/check.sh"),
         (GUEST / "status.py", "/opt/barista-test/status.py"),
+        (GUEST / "media.py", "/opt/barista-test/media.py"),
         (GUEST / "radio.py", "/opt/barista-test/radio.py"),
         (GUEST / "check.service", "/etc/systemd/system/barista-guest-check.service"),
     ):

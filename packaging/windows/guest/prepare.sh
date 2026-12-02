@@ -7,7 +7,8 @@ seed=$(mktemp -d)
 mount -o ro /dev/disk/by-label/cidata "$seed"
 if [ -f "$seed/barista-engine" ]; then
     engine=$(dpkg-query -L barista | grep '/barista-engine$')
-    install -m 0755 "$seed/barista-engine" "$engine"
+    install -m 0755 "$seed/barista-engine" "$engine.guest"
+    install -m 0755 /opt/barista-test/engine.sh "$engine"
 fi
 umount "$seed"
 rmdir "$seed"

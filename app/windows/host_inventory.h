@@ -2,6 +2,7 @@
 
 #include <QMap>
 #include <QString>
+#include <optional>
 
 namespace barista::windows
 {
@@ -11,6 +12,7 @@ struct Radio
     QString bus;
     QString hardwareId;
     QString driverVersion;
+    QString instanceId;
 
     QString Label() const;
 };
@@ -24,6 +26,14 @@ struct Inventory
 };
 
 Inventory DiscoverRadios();
+struct UsbRadio
+{
+    QString busId, usbId, bindingGuid;
+    bool attached = false, disconnected = false;
+};
+std::optional<UsbRadio> ResolveUsbRadio(const QString& adapterGuid, QString& error);
+bool SetUsbSharing(const QString& adapterGuid, bool share, QString& result, QString* createdBinding = nullptr);
+bool ReleaseUsbBinding(const QString& binding, QString& error);
 QString HostReport(const Inventory& inventory);
 bool PrepareHypervisor(QString& message);
 }

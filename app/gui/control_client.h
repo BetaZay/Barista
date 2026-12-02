@@ -3,12 +3,14 @@
 #include <QObject>
 #include <QStringList>
 #include <QVariantList>
+class QProcess;
 
 // Transport seam: the widget layer has no D-Bus, polkit, uinput or Unix headers.
 class ControlClient : public QObject {
     Q_OBJECT
 public:
     explicit ControlClient(QObject* parent = nullptr) : QObject(parent) {}
+    ~ControlClient() override;
     void Refresh();
     void Start(const barista::api::StartSessionRequest& request);
     void Pair(const barista::api::PairRequest& request);
@@ -31,6 +33,10 @@ signals:
 private:
     void Call(const QString& method, const QVariantList& arguments = {});
     bool m_pollPending = false, m_operationPending = false, m_desktopInputPending = false;
+#ifdef Q_OS_WIN
+    bool m_gamePadsPending = false;
+    QProcess* m_radioLease = nullptr;
+#endif
     bool m_stopAfterOperation = false;
     qint64 m_nextRetry = 0;
 };

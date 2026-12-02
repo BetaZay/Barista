@@ -1,6 +1,8 @@
-#include "guest_status.h"
+#include "host_backend.h"
 #include "host_service.h"
 #include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QUuid>
@@ -13,6 +15,8 @@ namespace
 using namespace barista::windows;
 SERVICE_STATUS_HANDLE statusHandle = nullptr;
 std::atomic_bool stopping = false;
+constexpr int RequestLimit = 8192;
+constexpr int ReplyLimit = 65536;
 
 void Report(DWORD state, DWORD error = NO_ERROR)
 {
@@ -35,64 +39,155 @@ DWORD WINAPI Control(DWORD code, DWORD, void*, void*)
     return NO_ERROR;
 }
 
+// Every pending operation is reaped before its OVERLAPPED or buffer is reused.
+DWORD Complete(HANDLE pipe, OVERLAPPED& op, DWORD error, QDeadlineTimer deadline, DWORD& count)
+{
+    if (error != ERROR_IO_PENDING) return error;
+    while (!stopping && !deadline.hasExpired())
+    {
+        const DWORD waited = WaitForSingleObject(op.hEvent, 100);
+        if (waited == WAIT_OBJECT_0)
+            return GetOverlappedResult(pipe, &op, &count, FALSE) ? ERROR_SUCCESS : GetLastError();
+        if (waited == WAIT_FAILED) break;
+    }
+    CancelIoEx(pipe, &op);
+    GetOverlappedResult(pipe, &op, &count, TRUE);
+    return stopping ? ERROR_OPERATION_ABORTED : ERROR_TIMEOUT;
+}
+
+DWORD Read(HANDLE pipe, HANDLE event, char* buffer, DWORD length, QDeadlineTimer deadline, DWORD& count)
+{
+    OVERLAPPED op{};
+    op.hEvent = event;
+    ResetEvent(event);
+    if (ReadFile(pipe, buffer, length, &count, &op)) return ERROR_SUCCESS;
+    return Complete(pipe, op, GetLastError(), deadline, count);
+}
+
+QString CallerSid(HANDLE pipe)
+{
+    // Named-pipe impersonation identifies the author of the most recent read.
+    // OpenAsSelf allows querying an identification-level token.
+    HANDLE token = nullptr;
+    if (!ImpersonateNamedPipeClient(pipe)) return {};
+    const BOOL opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token);
+    if (!RevertToSelf()) qFatal("Could not revert named pipe impersonation");
+    if (!opened) return {};
+
+    alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
+    DWORD size = 0;
+    const BOOL read = GetTokenInformation(token, TokenUser, storage, sizeof(storage), &size);
+    CloseHandle(token);
+    LPWSTR text = nullptr;
+    if (!read || !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(storage)->User.Sid, &text)) return {};
+    const QString sid = QString::fromWCharArray(text);
+    LocalFree(text);
+    return sid;
+}
+
+QJsonObject Error(const QString& message)
+{
+    return {{"ok", false}, {"error", message}};
+}
+
+DWORD Exchange(HANDLE pipe, HANDLE event, HostBackend& backend)
+{
+    QDeadlineTimer deadline(5000);
+    QByteArray input;
+    char buffer[1024];
+    DWORD count = 0;
+    while (!input.contains('\n') && input.size() < RequestLimit)
+    {
+        const DWORD length = static_cast<DWORD>(qMin<qsizetype>(sizeof(buffer), RequestLimit - input.size()));
+        const DWORD error = Read(pipe, event, buffer, length, deadline, count);
+        if (error != ERROR_SUCCESS) return error;
+        if (!count) return ERROR_BROKEN_PIPE;
+        input.append(buffer, count);
+    }
+
+    QJsonObject reply = Error("Invalid Windows service request.");
+    if (stopping) return ERROR_OPERATION_ABORTED;
+    if (input.indexOf('\n') == input.size() - 1)
+    {
+        const auto request = QJsonDocument::fromJson(input).object();
+        if (request.value("method").isString() && request.value("args").isArray())
+        {
+            const QString sid = CallerSid(pipe);
+            reply = sid.isEmpty() ? Error("Unable to verify the Windows caller.")
+                                  : backend.dispatch(sid, request.value("method").toString(), request.value("args").toArray());
+        }
+    }
+
+    auto wire = QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n';
+    if (wire.size() > ReplyLimit)
+        wire = QJsonDocument(Error("Windows service reply exceeds the size limit.")).toJson(QJsonDocument::Compact) + '\n';
+    deadline = QDeadlineTimer(5000);
+    qsizetype offset = 0;
+    while (offset < wire.size())
+    {
+        OVERLAPPED op{};
+        op.hEvent = event;
+        ResetEvent(event);
+        const DWORD remaining = static_cast<DWORD>(wire.size() - offset);
+        if (!WriteFile(pipe, wire.constData() + offset, remaining, &count, &op))
+        {
+            const DWORD error = Complete(pipe, op, GetLastError(), deadline, count);
+            if (error != ERROR_SUCCESS) return error;
+        }
+        if (!count) return ERROR_BROKEN_PIPE;
+        offset += count;
+    }
+
+    // DisconnectNamedPipe discards unread data. The client closes after reading
+    // the reply. An overlapped read lets SCM stop even if a client stays open.
+    Read(pipe, event, buffer, 1, QDeadlineTimer(5000), count);
+    return ERROR_SUCCESS;
+}
+
 DWORD Serve(const QString& name, bool managed)
 {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
+    // GR + FILE_WRITE_DATA. GENERIC_WRITE would also grant FILE_CREATE_PIPE_INSTANCE.
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;;GA;;;SY)(A;;GA;;;OW)(A;;GA;;;LS)(A;;GR;;;IU)", SDDL_REVISION_1, &descriptor, nullptr))
+            L"D:P(A;;GA;;;SY)(A;;GA;;;OW)(A;;GA;;;LS)(A;;0x12008b;;;IU)", SDDL_REVISION_1, &descriptor, nullptr))
         return GetLastError();
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
     const auto path = (QStringLiteral("\\\\.\\pipe\\") + name).toStdWString();
-    HANDLE pipe = CreateNamedPipeW(path.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED |
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 8192, 0, 0, &attributes);
+    const HANDLE pipe = CreateNamedPipeW(path.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, ReplyLimit, RequestLimit, 0, &attributes);
     const DWORD createError = pipe == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
     LocalFree(descriptor);
     if (createError) return createError;
-    OVERLAPPED operation{};
-    operation.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!operation.hEvent) { const auto error = GetLastError(); CloseHandle(pipe); return error; }
+    const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!event) { const DWORD error = GetLastError(); CloseHandle(pipe); return error; }
+
+    HostBackend backend(stopping);
     if (managed) Report(SERVICE_RUNNING);
-    DWORD error = ConnectNamedPipe(pipe, &operation) ? ERROR_SUCCESS : GetLastError();
-    DWORD bytes = 0;
-    if (error == ERROR_PIPE_CONNECTED) error = ERROR_SUCCESS;
-    if (error == ERROR_IO_PENDING)
+    DWORD error = ERROR_SUCCESS;
+    do
     {
-        for (int i = 0; i < 60 && !stopping.load(); ++i)
-            if (WaitForSingleObject(operation.hEvent, 250) != WAIT_TIMEOUT) break;
-        if (!GetOverlappedResult(pipe, &operation, &bytes, FALSE))
+        OVERLAPPED op{};
+        op.hEvent = event;
+        ResetEvent(event);
+        DWORD count = 0;
+        error = ConnectNamedPipe(pipe, &op) ? ERROR_SUCCESS : GetLastError();
+        if (managed && error == ERROR_NO_DATA)
         {
-            error = GetLastError();
-            CancelIoEx(pipe, &operation);
-            GetOverlappedResult(pipe, &operation, &bytes, TRUE);
+            DisconnectNamedPipe(pipe);
+            continue;
         }
-        else error = ERROR_SUCCESS;
-    }
-    if (error == ERROR_SUCCESS && !stopping.load())
-    {
-        // Both paths are relative to the installed service binary. Client data
-        // never selects an executable, disk, command, USB device or path.
-        const auto runtime = QCoreApplication::applicationDirPath() + "/../runtime/";
-        QString result;
-        const bool ok = ReadGuestStatus(runtime + "guest.qcow2",
-            runtime + "qemu/qemu-system-x86_64.exe", result, &stopping);
-        const auto reply = QJsonDocument(QJsonObject{{"ok", ok}, {"result", result}})
-            .toJson(QJsonDocument::Compact) + '\n';
-        OVERLAPPED write{};
-        write.hEvent = operation.hEvent;
-        ResetEvent(write.hEvent);
-        if (!WriteFile(pipe, reply.data(), static_cast<DWORD>(reply.size()), &bytes, &write))
-        {
-            error = GetLastError();
-            if (error == ERROR_IO_PENDING)
-            {
-                if (WaitForSingleObject(write.hEvent, 5000) != WAIT_OBJECT_0) CancelIoEx(pipe, &write);
-                error = GetOverlappedResult(pipe, &write, &bytes, TRUE) ? ERROR_SUCCESS : GetLastError();
-            }
-        }
-    }
-    CloseHandle(operation.hEvent);
+        if (error == ERROR_PIPE_CONNECTED) error = ERROR_SUCCESS;
+        error = Complete(pipe, op, error, managed ? QDeadlineTimer(QDeadlineTimer::Forever) : QDeadlineTimer(15000), count);
+        if (error != ERROR_SUCCESS) break;
+        error = Exchange(pipe, event, backend);
+        DisconnectNamedPipe(pipe);
+        // A client that times out or disconnects must not stop the service.
+        if (managed) error = ERROR_SUCCESS;
+    } while (managed && !stopping);
+
+    CloseHandle(event);
     CloseHandle(pipe);
-    return error;
+    return stopping ? ERROR_SUCCESS : error;
 }
 
 void WINAPI ServiceMain(DWORD, wchar_t**)

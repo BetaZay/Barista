@@ -2,8 +2,20 @@
 
 #include <QSysInfo>
 #include <QUuid>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QThread>
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#include <shlobj.h>
 #include <setupapi.h>
+#include <cfgmgr32.h>
 #include <devguid.h>
 #include <netcfgx.h>
 #include <ipifcons.h>
@@ -99,12 +111,142 @@ Inventory DiscoverRadios()
                 reinterpret_cast<PBYTE>(bus.data()), sizeof(bus), nullptr);
             Radio radio{DriverString(key, L"DriverDesc"), QString::fromWCharArray(bus.data()),
                 DriverString(key, L"MatchingDeviceId"), DriverString(key, L"DriverVersion")};
+            std::array<wchar_t, MAX_DEVICE_ID_LEN> instance{};
+            if (SetupDiGetDeviceInstanceIdW(devices, &device, instance.data(),
+                static_cast<DWORD>(instance.size()), nullptr))
+                radio.instanceId = QString::fromWCharArray(instance.data());
             if (!id.isNull()) result.radios.insert(id.toString(), radio);
         }
         RegCloseKey(key);
     }
     SetupDiDestroyDeviceInfoList(devices);
     return result;
+}
+
+static QString UsbipdExecutable()
+{
+    PWSTR location = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &location))) return {};
+    const auto path = QString::fromWCharArray(location) + "/usbipd-win/usbipd.exe";
+    CoTaskMemFree(location);
+    return QFileInfo(path).isFile() ? path : QString();
+}
+
+std::optional<UsbRadio> ResolveUsbRadio(const QString& adapterGuid, QString& error)
+{
+    const QUuid guid(adapterGuid);
+    const auto inventory = DiscoverRadios();
+    const auto it = inventory.radios.constFind(guid.toString());
+    if (guid.isNull() || it == inventory.radios.cend() || it->bus.compare("USB", Qt::CaseInsensitive) != 0 ||
+        it->instanceId.isEmpty())
+    {
+        error = "Select a dedicated physical USB Wi-Fi adapter in Settings.";
+        return {};
+    }
+    const auto exe = UsbipdExecutable();
+    if (exe.isEmpty()) { error = "Install usbipd-win using Settings → Support."; return {}; }
+    QProcess process;
+    process.start(exe, {"state"});
+    if (!process.waitForFinished(10000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+    {
+        error = "Could not query usbipd-win. Check that its Windows service is running.";
+        return {};
+    }
+    const auto devices = QJsonDocument::fromJson(process.readAllStandardOutput()).object().value("Devices").toArray();
+    for (const auto& entry : devices)
+    {
+        const auto obj = entry.toObject();
+        const auto id = obj.value("InstanceId").toString();
+        if (id.compare(it->instanceId, Qt::CaseInsensitive) != 0) continue;
+        static const QRegularExpression vidPid(R"(^USB\\VID_([0-9a-f]{4})&PID_([0-9a-f]{4})(?:&|\\))",
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression validBus(R"(^[1-9][0-9]*-[0-9]+(?:\.[0-9]+)*$)");
+        const auto match = vidPid.match(id);
+        const auto bus = obj.value("BusId").toString();
+        const auto binding = obj.value("PersistedGuid").toString();
+        if (!match.hasMatch() || !validBus.match(bus).hasMatch() || (!binding.isEmpty() && QUuid(binding).isNull())) break;
+        MIB_IF_ROW2 row{};
+        const GUID nativeGuid = guid;
+        bool disconnected = ConvertInterfaceGuidToLuid(&nativeGuid, &row.InterfaceLuid) == NO_ERROR &&
+            GetIfEntry2(&row) == NO_ERROR && row.Type == IF_TYPE_IEEE80211 &&
+            row.MediaConnectState == MediaConnectStateDisconnected && row.OperStatus == IfOperStatusDown;
+        return UsbRadio{bus, (match.captured(1) + ":" + match.captured(2)).toLower(), binding,
+            !obj.value("ClientIPAddress").toString().isEmpty(), disconnected};
+    }
+    error = "usbipd-win could not identify the selected USB radio. Refresh the adapter list.";
+    return {};
+}
+
+bool SetUsbSharing(const QString& adapterGuid, bool share, QString& result, QString* createdBinding)
+{
+    if (createdBinding) createdBinding->clear();
+    const auto radio = ResolveUsbRadio(adapterGuid, result);
+    if (!radio) return false;
+    if (radio->attached || (share && !radio->disconnected))
+    {
+        result = "Disconnect this adapter from Wi-Fi and stop any active USB session first.";
+        return false;
+    }
+    if (share == !radio->bindingGuid.isEmpty()) { result = share ? "Adapter already shared." : "Adapter already unshared."; return true; }
+    const QString command = share ? "bind --busid " + radio->busId :
+        "unbind --guid " + QUuid(radio->bindingGuid).toString(QUuid::WithoutBraces);
+    const auto exe = UsbipdExecutable();
+    if (exe.isEmpty()) { result = "usbipd-win is unavailable."; return false; }
+    if (createdBinding && !IsUserAnAdmin()) {
+        result = "Run Barista as administrator to temporarily share this USB adapter.";
+        return false;
+    }
+    SHELLEXECUTEINFOW setup{sizeof(setup)};
+    setup.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    setup.lpVerb = IsUserAnAdmin() ? L"open" : L"runas";
+    setup.lpFile = reinterpret_cast<const wchar_t*>(exe.utf16());
+    setup.lpParameters = reinterpret_cast<const wchar_t*>(command.utf16());
+    setup.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&setup)) { result = "Windows did not authorize changing USB sharing."; return false; }
+    WaitForSingleObject(setup.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(setup.hProcess, &code);
+    CloseHandle(setup.hProcess);
+    if (code != 0) { result = QString("usbipd-win returned error %1.").arg(code); return false; }
+    const auto updated = ResolveUsbRadio(adapterGuid, result);
+    if (!updated || (share != !updated->bindingGuid.isEmpty()))
+    {
+        result = "Could not confirm the updated sharing state. Refresh and check usbipd list.";
+        return false;
+    }
+    if (share && createdBinding) *createdBinding = updated->bindingGuid;
+    result = share ? "USB adapter shared. Choose Unshare USB to release it." : "USB adapter unshared.";
+    return true;
+}
+
+bool ReleaseUsbBinding(const QString& binding, QString& error)
+{
+    if (binding.isEmpty()) return true;
+    const QUuid id(binding);
+    const auto exe = UsbipdExecutable();
+    if (id.isNull() || exe.isEmpty()) { error = "Could not locate the temporary USB binding."; return false; }
+    for (int attempt = 0; attempt < 15; ++attempt)
+    {
+        QProcess state;
+        state.start(exe, {"state"});
+        if (!state.waitForFinished(10000) || state.exitCode() != 0) break;
+        const auto devices = QJsonDocument::fromJson(state.readAllStandardOutput()).object().value("Devices");
+        if (!devices.isArray()) break;
+        bool busy = false;
+        for (const auto& device : devices.toArray()) {
+            const auto entry = device.toObject();
+            if (QUuid(entry.value("PersistedGuid").toString()) != id) continue;
+            busy = !entry.value("ClientIPAddress").toString().isEmpty();
+            break;
+        }
+        // An unplugged device can still have a persisted binding. Unbind by its
+        // exact GUID, never by a bus ID that Windows may have reassigned.
+        if (!busy && QProcess::execute(exe, {"unbind", "--guid", id.toString(QUuid::WithoutBraces)}) == 0)
+            return true;
+        QThread::msleep(200);
+    }
+    error = "Could not release the temporary USB share. Check usbipd list after stopping the session.";
+    return false;
 }
 
 bool PrepareHypervisor(QString& message)
@@ -153,7 +295,7 @@ QString HostReport(const Inventory& inventory)
 {
     QString report = QStringLiteral("Barista Windows host report\nWindows kernel: %1\n"
         "Windows Hypervisor Platform: %2\nUSB/IP host service: %3\n"
-        "GamePad backend: experimental, unavailable\n").arg(
+        "GamePad backend: Ubuntu guest with a shared USB Wi-Fi adapter\n").arg(
             QSysInfo::kernelVersion(), HypervisorStatus(), UsbServiceStatus());
     if (!inventory.error.isEmpty()) report += inventory.error + '\n';
     report += QStringLiteral("Physical wireless adapters: %1\n").arg(inventory.radios.size());
