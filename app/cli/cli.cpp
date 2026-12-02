@@ -117,10 +117,10 @@ QDBusMessage Call(const QDBusConnection& bus, const QString& method,
 
 #endif
 #if defined(BARISTA_LINUX_CONTROL) || defined(Q_OS_WIN)
-void Wait()
+void Wait(int milliseconds = 250)
 {
     QEventLoop loop;
-    QTimer::singleShot(250, &loop, &QEventLoop::quit);
+    QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
     loop.exec();
 }
 
@@ -140,6 +140,8 @@ void PrintStatus(const QVariantMap& status, QTextStream& out)
     out.flush();
 }
 
+enum class MonitorRead { Ready, Retry, Ended, Error };
+
 template<class ReadStatus>
 int MonitorSession(const QString& action, const QString& code, const bool& stopping,
     QTextStream& out, QTextStream& error, ReadStatus readStatus)
@@ -150,7 +152,13 @@ int MonitorSession(const QString& action, const QString& code, const bool& stopp
     while (!interrupted && !stopping)
     {
         QVariantMap status;
-        if (!readStatus(status)) return 1;
+        switch (readStatus(status))
+        {
+        case MonitorRead::Retry: Wait(1000); continue;
+        case MonitorRead::Ended: return 0;
+        case MonitorRead::Error: return 1;
+        case MonitorRead::Ready: break;
+        }
         const auto phase = status.value("phase").toString();
         const auto progress = phase + '/' + status.value("pairingStep").toString() + '/' +
             (status.value("connected").toBool() ? "connected" : "disconnected");
@@ -369,12 +377,43 @@ int Run(int argc, char** argv)
     std::signal(SIGINT, Interrupt);
     std::signal(SIGTERM, Interrupt);
     if (!hostCall(action == "pair" ? "PairWithCountry" : "StartSessionWithCountry", args)) return 1;
+    const auto sessionId = value.toMap().value("windowsSessionId").toString();
+    const QRegularExpression sessionIdFormat("^[0-9a-fA-F]{32}$");
+    if (!sessionIdFormat.match(sessionId).hasMatch())
+        return fail("The Windows service did not return a valid session identifier.");
+    QString lastReadError;
+    bool sessionEnded = false;
     const int result = MonitorSession(action, code, false, out, error, [&](QVariantMap& status) {
-        if (!hostCall("GetStatus")) return false;
+        if (!windows::CallHost("GetStatus", {}, value, message))
+        {
+            if (message != lastReadError)
+                error << "Status read failed. Monitoring will retry. " << message << '\n' << Qt::flush;
+            lastReadError = message;
+            return MonitorRead::Retry;
+        }
         status = value.toMap();
-        return true;
+        const auto observedId = status.value("windowsSessionId").toString();
+        if (observedId != sessionId)
+        {
+            const auto phase = status.value("phase").toString();
+            const bool noSession = phase == "idle" && status.value("running").isValid() && !status.value("running").toBool();
+            const bool otherOwner = phase == "busy" && status.value("busy").toBool();
+            if (!sessionIdFormat.match(observedId).hasMatch() && !noSession && !otherOwner)
+            {
+                const QString incomplete = "Incomplete Windows session status. Monitoring will retry.";
+                if (lastReadError != incomplete) error << incomplete << '\n' << Qt::flush;
+                lastReadError = incomplete;
+                return MonitorRead::Retry;
+            }
+            sessionEnded = true;
+            out << "The original Windows GamePad session has ended.\n" << Qt::flush;
+            return MonitorRead::Ended;
+        }
+        lastReadError.clear();
+        return MonitorRead::Ready;
     });
-    return hostCall("StopSession") ? result : 1;
+    if (sessionEnded) return result;
+    return hostCall("StopSession", {sessionId}) ? result : 1;
 #else
     const auto interfaces = Interfaces();
     if (action == "interfaces" || action == "list")
@@ -458,9 +497,9 @@ int Run(int argc, char** argv)
         return 1;
     int result = MonitorSession(action, code, control.stopping, out, error, [&](QVariantMap& status) {
         const QDBusReply<QVariantMap> reply = Call(systemBus, "GetStatus");
-        if (!reply.isValid()) { fail(reply.error().message()); return false; }
+        if (!reply.isValid()) { fail(reply.error().message()); return MonitorRead::Error; }
         status = reply.value();
-        return true;
+        return MonitorRead::Ready;
     });
     out << "Stopping session...\n" << Qt::flush;
     if (!checked(Call(systemBus, "StopSession"))) result = 1;

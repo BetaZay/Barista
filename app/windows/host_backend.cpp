@@ -46,7 +46,7 @@ void HostBackend::close()
 
 bool HostBackend::guestCall(const QString& method, QJsonValue& value, QString& error)
 {
-    return m_guest.call({{"method",method}}, value, error);
+    return m_guest.call({{"method",method}}, value, error) == GuestReply::Ok;
 }
 
 void HostBackend::cachePads()
@@ -77,7 +77,12 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     const bool start = method == "StartSessionWithCountry";
     if (!pair && !start && !args.isEmpty() && !(method == "StopSession" && args.size() == 1 && args.first().isString()))
         return Fail("Unexpected Windows backend arguments.");
-    if (!m_guest.running() && !m_owner.isEmpty()) close();
+    if (!m_guest.running() && !m_owner.isEmpty())
+    {
+        const bool ownerPolling = method == "GetStatus" && m_owner == sid;
+        close();
+        if (ownerPolling) return Fail("The Linux guest process exited during the GamePad session.");
+    }
     const bool mine = m_owner == sid;
     QJsonValue value;
     QString error;
@@ -86,8 +91,17 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     {
         if (m_guest.running() && mine)
         {
-            if (!guestCall(method, value, error)) { close(); return Fail(error); }
+            const auto outcome = m_guest.call({{"method",method}}, value, error);
+            if (outcome != GuestReply::Ok)
+            {
+                if (!m_guest.running()) { close(); return Fail(error); }
+                // A status read never shuts a live guest down. Keep its owner,
+                // USB session and AppHook available, including when control is lost.
+                return Fail("Could not read the active Windows GamePad session status. " + error);
+            }
             auto status = value.toObject();
+            if (!status.value("running").isBool() || !status.value("phase").isString())
+                return Fail("The active Windows GamePad session returned incomplete status.");
             m_guest.resolveAppHookClient(status);
             status["available"] = true;
             status["interface"] = m_adapter;
@@ -179,7 +193,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     if (pair) RecordPairingState(profile, false);
     QJsonObject request{{"method",pair ? "Pair" : "Start"},{"country",country},{"usbId",radio->usbId}};
     if (pair) request["code"] = args.at(1);
-    if (!m_guest.call(request, value, error)) { close(); return Fail(error); }
+    if (m_guest.call(request, value, error) != GuestReply::Ok) { close(); return Fail(error); }
     m_sessionId = QUuid::createUuid().toString(QUuid::Id128);
     return Ok(QJsonObject{{"windowsSessionId", m_sessionId}});
 }

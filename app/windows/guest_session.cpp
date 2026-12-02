@@ -1,6 +1,5 @@
 #include "guest_session.h"
 #include <QCoreApplication>
-#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -18,30 +17,6 @@ QJsonObject GuestSession::appHook(quint32 pipeClientPid)
 {
     m_appHookClients.remember(pipeClientPid);
     return {{"port", m_mediaPort}, {"token", QString::fromLatin1(m_mediaToken)}};
-}
-
-bool GuestSession::receive(QJsonObject& reply, int timeoutMs, QString& error)
-{
-    QDeadlineTimer deadline(timeoutMs);
-    QByteArray diagnostic;
-    while (!deadline.hasExpired() && !m_stopping.load())
-    {
-        diagnostic = (diagnostic + m_process.readAllStandardError()).right(1200);
-        if (m_process.bytesAvailable() > 65536) break;
-        if (m_process.canReadLine())
-        {
-            const auto line = m_process.readLine(65537).trimmed();
-            if (!line.startsWith('{')) continue; // WHPX startup notices
-            reply = QJsonDocument::fromJson(line).object();
-            if (reply.value("version").toInt() == 1) return true;
-            break;
-        }
-        if (!running()) break;
-        m_process.waitForReadyRead(250);
-    }
-    error = QStringLiteral("The Linux guest did not return a valid reply.");
-    if (!diagnostic.trimmed().isEmpty()) error += " " + QString::fromLocal8Bit(diagnostic.trimmed());
-    return false;
 }
 
 bool GuestSession::start(const QString& busId, const QString& stateFile, QString& error)
@@ -118,29 +93,35 @@ bool GuestSession::start(const QString& busId, const QString& stateFile, QString
     if (child) CloseHandle(child);
     if (!assigned) { error = "Could not supervise the Linux guest."; close(); return false; }
     QJsonObject hello;
-    if (receive(hello, 120000, error) && hello.value("ready").toBool()) return true;
+    if (ReceiveGuestReply(m_process, {}, 120000, m_stopping, hello, error) == GuestReply::Ok && hello.value("ready").toBool()) return true;
     if (error.isEmpty()) error = hello.value("error").toString("Linux guest control failed to initialize.");
     close();
     return false;
 }
 
-bool GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
+GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
 {
+    if (!m_controlError.isEmpty()) { error = m_controlError; return GuestReply::Disconnected; }
+    if (!running()) { error = "The Linux guest process has exited."; return GuestReply::Disconnected; }
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     request.insert("version", 1);
     request.insert("id", id);
     const auto line = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
-    QJsonObject reply;
-    if (!running() || m_process.write(line) != line.size() ||
-        (m_process.bytesToWrite() && !m_process.waitForBytesWritten(5000)) ||
-        !receive(reply, 150000, error) || reply.value("id").toString() != id)
+    if (m_process.write(line) != line.size() ||
+        (m_process.bytesToWrite() && !m_process.waitForBytesWritten(5000)))
     {
-        if (error.isEmpty()) error = "Lost the Linux guest control connection.";
-        return false;
+        m_controlError = error = "Cannot write to the Linux guest control connection.";
+        return GuestReply::Disconnected;
     }
-    if (!reply.value("ok").toBool()) { error = reply.value("error").toString("Guest request failed."); return false; }
-    result = reply.value("result");
-    return true;
+    // Native GetStatus can issue two consecutive 15-second D-Bus queries.
+    const auto method = request.value("method").toString();
+    const int timeout = method == "GetStatus" ? 35000 :
+        (method == "GetMediaTiming" || method == "SavedGamePads") ? 20000 : 150000;
+    QJsonObject reply;
+    const auto outcome = ReceiveGuestReply(m_process, id, timeout, m_stopping, reply, error);
+    if (outcome == GuestReply::Disconnected || outcome == GuestReply::Invalid) m_controlError = error;
+    if (outcome == GuestReply::Ok) result = reply.value("result");
+    return outcome;
 }
 
 void GuestSession::close()
@@ -157,6 +138,7 @@ void GuestSession::close()
     if (m_job) CloseHandle(m_job);
     m_job = nullptr;
     m_mediaPort = 0;
+    m_controlError.clear();
     m_mediaToken.clear();
     m_appHookClients = {};
 }

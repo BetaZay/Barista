@@ -18,19 +18,32 @@ bool Exchange(const QString& name, DWORD expectedPid, const QString& method, con
     const auto path = (QStringLiteral("\\\\.\\pipe\\") + name).toStdWString();
     using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
     Handle pipe(nullptr, CloseHandle);
+    DWORD openError = ERROR_FILE_NOT_FOUND;
     while (!startup.hasExpired())
     {
         HANDLE raw = CreateFileW(path.c_str(), FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
             0, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (raw != INVALID_HANDLE_VALUE) { pipe.reset(raw); break; }
-        const DWORD winError = GetLastError();
-        if (winError != ERROR_PIPE_BUSY && winError != ERROR_FILE_NOT_FOUND) break;
+        openError = GetLastError();
+        if (openError != ERROR_PIPE_BUSY && openError != ERROR_FILE_NOT_FOUND) break;
         QThread::msleep(80);
     }
-    ULONG pid = 0;
-    if (!pipe || !GetNamedPipeServerProcessId(pipe.get(), &pid) || pid != expectedPid)
+    if (!pipe)
     {
-        error = QStringLiteral("Could not verify the Windows service connection.");
+        if (openError == ERROR_PIPE_BUSY) error = "The Windows service pipe is busy. Try again shortly.";
+        else if (openError == ERROR_FILE_NOT_FOUND) error = "The Windows service pipe is unavailable.";
+        else error = QStringLiteral("Could not open the Windows service pipe (Windows error %1).").arg(openError);
+        return false;
+    }
+    ULONG pid = 0;
+    if (!GetNamedPipeServerProcessId(pipe.get(), &pid))
+    {
+        error = QStringLiteral("Could not query the Windows service pipe's process ID (Windows error %1).").arg(GetLastError());
+        return false;
+    }
+    if (pid != expectedPid)
+    {
+        error = "The Windows pipe's process ID does not match the service manager.";
         return false;
     }
     const QJsonObject request{{"method", method}, {"args", QJsonArray::fromVariantList(arguments)}};
