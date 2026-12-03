@@ -10,6 +10,8 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
+import tarfile
 import tempfile
 import uuid
 
@@ -66,6 +68,53 @@ def make_seed(output, engine=None, gamepad_qp=None, package=None, version=None, 
         image.add_file(str(package.resolve(strict=True)), "/BARISTA.DEB;1", rr_name="barista.deb")
     image.write(str(output))
     image.close()
+
+
+def build_provision_seed(argv):
+    parser = argparse.ArgumentParser(prog=f"{Path(__file__).name} seed",
+                                     description="Create the Windows provisioning seed from the tested Linux DEB.")
+    parser.add_argument("--package", required=True, type=Path)
+    parser.add_argument("--version", required=True, help="Barista application version")
+    parser.add_argument("--source", required=True, help="full source commit of the tested package")
+    parser.add_argument("--output", required=True, type=Path, help="new directory for seed.iso and recipe.json")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version) or not re.fullmatch(r"[0-9a-f]{40}", args.source):
+        parser.error("expected a numeric Barista version and a full Git commit")
+    package = args.package.resolve(strict=True)
+    fields = subprocess.check_output([
+        "dpkg-deb", "--show", "--showformat=${Package}\n${Architecture}\n${Version}\n", package
+    ], text=True).splitlines()
+    if len(fields) != 3 or fields[:2] != ["barista", "amd64"] or not re.fullmatch(
+            re.escape(args.version) + r"-[0-9]+", fields[2]):
+        parser.error("expected the tested amd64 Barista package for this version")
+    package_version = fields[2]
+    pins = json.loads((GUEST / "base.json").read_text(encoding="utf-8"))
+    if (not re.fullmatch(r"[0-9a-f]{64}", pins["baseSha256"])
+            or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", pins["aptSnapshot"])):
+        parser.error("invalid pinned Ubuntu digest or snapshot")
+    output = args.output.resolve()
+    if output.exists():
+        parser.error("provisioning output directory already exists")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+        work = Path(temporary)
+        with tempfile.TemporaryFile(dir=work) as contents:
+            subprocess.run(["dpkg-deb", "--fsys-tarfile", package], stdout=contents, check=True)
+            contents.seek(0)
+            with tarfile.open(fileobj=contents, mode="r:") as archive:
+                build_info = archive.extractfile("./usr/share/barista/build-info").read().decode().splitlines()
+        if f"version={args.version}" not in build_info or f"revision={args.source}" not in build_info:
+            parser.error("packaged build-info differs from the release version or source commit")
+        payload = work / "provision"
+        payload.mkdir()
+        seed = payload / "seed.iso"
+        make_seed(seed, gamepad_qp=pins["gamepadQp"], package=package, version=package_version, snapshot=pins["aptSnapshot"])
+        with seed.open("rb") as stream:
+            seed_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        recipe = {**pins, "seedSha256": seed_digest, "version": args.version, "source": args.source,
+                  "packageVersion": package_version}
+        (payload / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
+        payload.rename(output)
 
 
 def boot(qemu, accel, work, stage, network):
@@ -160,6 +209,7 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--engine", type=Path, help="Linux x64 Barista engine built from this checkout")
     source.add_argument("--package", type=Path, help="amd64 Barista .deb to install from this run")
+    source.add_argument("--seed", type=Path, help="use an existing provisioning seed ISO verbatim")
     parser.add_argument("--package-version", help="expected version of --package")
     parser.add_argument("--apt-snapshot", help="UTC Ubuntu archive snapshot used with --package")
     parser.add_argument("--standalone", type=Path, help="new standalone compressed qcow2 path")
@@ -173,8 +223,8 @@ def main():
             parser.error("--package requires --package-version with the full Debian package version")
         if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", args.apt_snapshot or ""):
             parser.error("--package requires --apt-snapshot YYYYMMDDTHHMMSSZ")
-    elif args.package_version or args.apt_snapshot:
-        parser.error("--package-version and --apt-snapshot require --package")
+    elif args.apt_snapshot or (args.package_version and not args.seed):
+        parser.error("--apt-snapshot requires --package; --package-version requires --package or --seed")
     standalone = args.standalone.resolve() if args.standalone else None
     if standalone and standalone.exists():
         parser.error("standalone output already exists")
@@ -187,7 +237,10 @@ def main():
     if standalone == work / "guest.qcow2":
         parser.error("standalone output must differ from the writable overlay")
     work.mkdir(parents=True, exist_ok=False)
-    make_seed(work / "seed.iso", args.engine, args.gamepad_qp, args.package, args.package_version, args.apt_snapshot)
+    if args.seed:
+        shutil.copyfile(args.seed, work / "seed.iso")
+    else:
+        make_seed(work / "seed.iso", args.engine, args.gamepad_qp, args.package, args.package_version, args.apt_snapshot)
     qemu_dir = args.qemu_dir or (Path("C:/Program Files/qemu") if os.name == "nt" else None)
     suffix = ".exe" if os.name == "nt" else ""
     def executable(name):
@@ -218,4 +271,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["seed"]:
+        build_provision_seed(sys.argv[2:])
+    else:
+        main()
