@@ -72,7 +72,7 @@ int main(int argc, char** argv)
         operations.run(SetupAction::ProvisionGuest, &app, temp.filePath("cancel request"),
             [&](QString progress) { step = progress; },
             [&](int code, const QString& message) {
-                app.exit(code == 7 && step == "Checking the downloaded disk" && message.contains("fixture diagnostic") ? 0 : 1);
+                app.exit(code == 7 && step == "Checking the downloaded disk" && message == "fixture diagnostic" ? 0 : 1);
             });
         return app.exec();
     }

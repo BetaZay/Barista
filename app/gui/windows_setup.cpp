@@ -10,6 +10,7 @@
 #include <QSettings>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <memory>
 
 namespace barista::windows
 {
@@ -18,6 +19,33 @@ namespace
 constexpr auto Complete = "windowsSetup/guestReady";
 constexpr auto Seed = "windowsSetup/guestSeed";
 constexpr auto Pending = "windowsSetup/restartPending";
+
+struct SetupOutput
+{
+    QByteArray pending;
+    QStringList diagnostic;
+
+    void read(QProcess* process, const SetupOperations::Progress& progress, bool finished)
+    {
+        pending += process->readAll();
+        if (finished) pending += '\n';
+        static const QByteArray prefix("BARISTA_PROGRESS ");
+        qsizetype end;
+        while ((end = pending.indexOf('\n')) >= 0)
+        {
+            const auto line = pending.left(end).trimmed();
+            pending.remove(0, end + 1);
+            if (line.startsWith(prefix))
+                progress(QString::fromUtf8(line.sliced(prefix.size())));
+            else if (!line.isEmpty())
+            {
+                diagnostic.append(QString::fromLocal8Bit(line.right(512)));
+                if (diagnostic.size() > 3) diagnostic.removeFirst();
+            }
+        }
+        pending = pending.right(8192);
+    }
+};
 }
 
 bool NeedsFirstRun(const QSettings& settings, const GuestImage& image)
@@ -45,30 +73,18 @@ SetupOperations InstalledSetupOperations()
             args = {action == SetupAction::EnableHypervisor ? "--prepare" : "--initialize-guest"};
         auto* process = new QProcess(owner);
         process->setProcessChannelMode(QProcess::MergedChannels);
-        auto readProgress = [process, progress, pending = QByteArray(), log = QByteArray()]() mutable {
-            const auto bytes = process->readAll();
-            log = (log + bytes).right(8192);
-            pending += bytes;
-            qsizetype end;
-            while ((end = pending.indexOf('\n')) >= 0)
-            {
-                const auto line = pending.left(end).trimmed();
-                pending.remove(0, end + 1);
-                if (line.startsWith("BARISTA_PROGRESS "))
-                    progress(QString::fromUtf8(line.sliced(17)));
-            }
-            pending = pending.right(8192);
-            process->setProperty("diagnostic", QString::fromLocal8Bit(log).trimmed());
-        };
-        QObject::connect(process, &QProcess::readyRead, owner, std::move(readProgress));
+        const auto output = std::make_shared<SetupOutput>();
+        QObject::connect(process, &QProcess::readyRead, owner, [process, progress, output] {
+            output->read(process, progress, false);
+        });
         QObject::connect(process, &QProcess::errorOccurred, owner, [process, complete](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart) return;
             complete(-1, process->errorString());
             process->deleteLater();
         });
-        QObject::connect(process, &QProcess::finished, owner, [process, complete](int code, QProcess::ExitStatus status) {
-            const auto message = (process->property("diagnostic").toString() + QString::fromLocal8Bit(process->readAll())).trimmed();
-            complete(status == QProcess::NormalExit ? code : -1, message);
+        QObject::connect(process, &QProcess::finished, owner, [process, progress, complete, output](int code, QProcess::ExitStatus status) {
+            output->read(process, progress, true);
+            complete(status == QProcess::NormalExit ? code : -1, output->diagnostic.join('\n').right(600));
             process->deleteLater();
         });
         process->start(program, args);
