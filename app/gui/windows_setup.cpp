@@ -1,6 +1,7 @@
 #include "windows_setup.h"
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QProcess>
@@ -15,37 +16,58 @@ namespace barista::windows
 namespace
 {
 constexpr auto Complete = "windowsSetup/guestReady";
+constexpr auto Seed = "windowsSetup/guestSeed";
 constexpr auto Pending = "windowsSetup/restartPending";
 }
 
-bool NeedsFirstRun(QSettings& settings)
+bool NeedsFirstRun(const QSettings& settings, const GuestImage& image)
 {
-    return !settings.value(Complete, false).toBool();
+    return !settings.value(Complete, false).toBool() || !image.present() ||
+           (!image.seed.isEmpty() && settings.value(Seed).toString() != image.seed);
 }
 
 SetupOperations InstalledSetupOperations()
 {
-    return {InspectSetupRequirements, [](SetupAction action, QObject* owner, SetupOperations::Completion complete) {
+    return {InspectSetupRequirements, [] { return FindGuestImage(InstalledRuntime()); },
+        [](SetupAction action, QObject* owner, const QString& cancelFile, SetupOperations::Progress progress, SetupOperations::Completion complete) {
         const QDir bin(QCoreApplication::applicationDirPath());
         QString program = bin.filePath("barista-cli.exe");
         QStringList args;
-        if (action == SetupAction::InstallUsb)
+        if (action == SetupAction::InstallUsb || action == SetupAction::ProvisionGuest)
         {
             program = qEnvironmentVariable("SystemRoot") + "/System32/WindowsPowerShell/v1.0/powershell.exe";
             args = {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                    bin.absoluteFilePath("../runtime/usb/setup-usb.ps1")};
+                    action == SetupAction::InstallUsb ? bin.absoluteFilePath("../runtime/usb/setup-usb.ps1")
+                                                       : bin.absoluteFilePath("../runtime/provision/provision-guest.ps1")};
+            if (action == SetupAction::ProvisionGuest) args << "-CancelFile" << cancelFile;
         }
         else
             args = {action == SetupAction::EnableHypervisor ? "--prepare" : "--initialize-guest"};
         auto* process = new QProcess(owner);
         process->setProcessChannelMode(QProcess::MergedChannels);
+        auto readProgress = [process, progress, pending = QByteArray(), log = QByteArray()]() mutable {
+            const auto bytes = process->readAll();
+            log = (log + bytes).right(8192);
+            pending += bytes;
+            qsizetype end;
+            while ((end = pending.indexOf('\n')) >= 0)
+            {
+                const auto line = pending.left(end).trimmed();
+                pending.remove(0, end + 1);
+                if (line.startsWith("BARISTA_PROGRESS "))
+                    progress(QString::fromUtf8(line.sliced(17)));
+            }
+            pending = pending.right(8192);
+            process->setProperty("diagnostic", QString::fromLocal8Bit(log).trimmed());
+        };
+        QObject::connect(process, &QProcess::readyRead, owner, std::move(readProgress));
         QObject::connect(process, &QProcess::errorOccurred, owner, [process, complete](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart) return;
             complete(-1, process->errorString());
             process->deleteLater();
         });
         QObject::connect(process, &QProcess::finished, owner, [process, complete](int code, QProcess::ExitStatus status) {
-            const auto message = QString::fromLocal8Bit(process->readAll()).trimmed();
+            const auto message = (process->property("diagnostic").toString() + QString::fromLocal8Bit(process->readAll())).trimmed();
             complete(status == QProcess::NormalExit ? code : -1, message);
             process->deleteLater();
         });
@@ -100,7 +122,14 @@ WindowsSetup::WindowsSetup(QSettings& settings, SetupOperations operations)
 
 void WindowsSetup::reject()
 {
-    if (!m_busy) QDialog::reject();
+    if (!m_busy) { QDialog::reject(); return; }
+    if (m_cancelFile.isEmpty()) return;
+    QFile cancel(m_cancelFile);
+    if (cancel.open(QIODevice::NewOnly | QIODevice::WriteOnly) || cancel.exists())
+    {
+        m_alternate->hide();
+        m_body->setText("Stopping setup. You can continue the next time you open Barista.");
+    }
 }
 
 void WindowsSetup::page(const QString& heading, const QString& body, const QString& primary,
@@ -140,6 +169,17 @@ void WindowsSetup::inspect()
         return;
     }
     m_settings.remove(Pending);
+    const auto image = m_operations.image();
+    if (!image.present())
+    {
+        if (!image.seed.isEmpty())
+            page("Create the Linux environment",
+                 "Barista will download Ubuntu and its packages, then build and test the virtual machine on this PC. Allow about 1 GB of downloads and 7 GiB of free disk space.",
+                 "Download and create", [this] { begin(SetupAction::ProvisionGuest); });
+        else
+            page("Linux environment unavailable", image.unavailableMessage(), "Check again", [this] { inspect(); });
+        return;
+    }
     if (host.usb == UsbSupport::Ready)
         begin(SetupAction::InitializeGuest);
     else if (host.usb == UsbSupport::Missing)
@@ -165,16 +205,33 @@ void WindowsSetup::usbRestart(bool reopened)
 void WindowsSetup::begin(SetupAction action)
 {
     if (m_busy) return;
+    if (action == SetupAction::ProvisionGuest)
+    {
+        m_cancelFile = m_temp.isValid() ? m_temp.filePath("cancel") : QString();
+        if (m_cancelFile.isEmpty() || (QFile::exists(m_cancelFile) && !QFile::remove(m_cancelFile)))
+        {
+            page("Setup needs a temporary folder", "Check the Windows temporary folder and try again.", "Try again", [this] { inspect(); });
+            return;
+        }
+    }
     m_busy = true;
     QString heading;
     if (action == SetupAction::EnableHypervisor) heading = "Enabling Windows Hypervisor Platform…";
+    else if (action == SetupAction::ProvisionGuest) heading = "Creating the Linux environment…";
     else if (action == SetupAction::InstallUsb) heading = "Installing USB support…";
     else heading = "Checking the Barista service…";
-    page(heading, action == SetupAction::InitializeGuest
+    if (action == SetupAction::ProvisionGuest)
+        page(heading, "Starting the local build…", {}, {}, "Cancel setup", [this] { reject(); });
+    else page(heading, action == SetupAction::InitializeGuest
         ? "Barista is checking your private Linux backend. The first start can take a minute."
         : "Complete the Windows approval prompt if one appears.", {}, {});
-    m_operations.run(action, this, [this, action](int code, const QString& message) {
+    m_operations.run(action, this, m_cancelFile, [this](const QString& step) {
+        if (!QFile::exists(m_cancelFile)) m_body->setText(step);
+    }, [this, action](int code, const QString& message) {
         m_busy = false;
+        const bool cancelled = !m_cancelFile.isEmpty() && QFile::exists(m_cancelFile);
+        m_cancelFile.clear();
+        if (cancelled) { QDialog::reject(); return; }
         if (action == SetupAction::InstallUsb && code == 3010)
         {
             m_settings.setValue(Pending, "usb");
@@ -189,6 +246,9 @@ void WindowsSetup::begin(SetupAction action)
                  [this] { begin(SetupAction::InitializeGuest); });
         else if (action == SetupAction::InitializeGuest)
         {
+            const auto image = m_operations.image();
+            if (!image.present()) { inspect(); return; }
+            m_settings.setValue(Seed, image.seed);
             m_settings.setValue(Complete, true);
             m_settings.remove(Pending);
             accept();

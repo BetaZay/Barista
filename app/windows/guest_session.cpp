@@ -1,4 +1,5 @@
 #include "guest_session.h"
+#include "guest_image.h"
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDir>
@@ -24,10 +25,11 @@ bool GuestSession::start(const QString& busId, const QString& stateFile, QString
 {
     const QDir runtime(QCoreApplication::applicationDirPath() + "/../runtime");
     const QString exe = runtime.absoluteFilePath("qemu/qemu-system-x86_64.exe");
-    const QString base = runtime.absoluteFilePath("guest.qcow2");
-    if (!QFileInfo(base).isFile() || !QFileInfo(exe).isFile())
+    const auto image = FindGuestImage(runtime);
+    const QString base = image.path;
+    if (!image.present() || !QFileInfo(exe).isFile())
     {
-        error = "Guest disk unavailable. Install the offline Barista package.";
+        error = "Guest disk unavailable. " + (image.present() ? QString("Repair the Barista QEMU runtime.") : image.unavailableMessage());
         return false;
     }
     constexpr qint64 stateBytes = 64 * 1024 * 1024;

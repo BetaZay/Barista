@@ -54,8 +54,8 @@ int main(int argc,char** argv)
     bool openSupport = false;
 #ifdef Q_OS_WIN
     QSettings setupSettings;
-    if (!smoke && barista::windows::NeedsFirstRun(setupSettings) &&
-        barista::windows::IsInstalledHost(QCoreApplication::applicationDirPath()))
+    if (!smoke && barista::windows::IsInstalledHost(QCoreApplication::applicationDirPath()) &&
+        barista::windows::NeedsFirstRun(setupSettings, barista::windows::FindGuestImage(barista::windows::InstalledRuntime())))
     {
         using namespace barista::windows;
         WindowsSetup setup(setupSettings, InstalledSetupOperations());

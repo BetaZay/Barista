@@ -13,6 +13,7 @@
 #include <string_view>
 #ifdef Q_OS_WIN
 #include "../windows/host_inventory.h"
+#include "../windows/guest_image.h"
 #include "../windows/guest_status.h"
 #include "../windows/host_service.h"
 #include <QJsonDocument>
@@ -294,8 +295,13 @@ int Run(int argc, char** argv)
                 return 0;
             }
         }
-        const QString disk = parser.isSet("guest-image") ? parser.value("guest-image") :
-            QCoreApplication::applicationDirPath() + "/../runtime/guest.qcow2";
+        QString disk = parser.value("guest-image");
+        if (!parser.isSet("guest-image"))
+        {
+            const auto image = windows::FindGuestImage(windows::InstalledRuntime());
+            if (!image.present()) return fail(image.unavailableMessage());
+            disk = image.path;
+        }
         if (!windows::ReadGuestStatus(disk, parser.value("qemu"), result))
             return fail(result);
         out << result << '\n';

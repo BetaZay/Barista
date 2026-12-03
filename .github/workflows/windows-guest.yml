@@ -20,10 +20,6 @@ jobs:
     timeout-minutes: 150
     env:
       BARISTA_VERSION: ${{ inputs.version }}
-      # This dated image matches the base tested with the TP-Link Nano.
-      BASE_URL: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
-      BASE_SHA256: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
-      APT_SNAPSHOT: 20261201T000000Z
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,16 +46,26 @@ jobs:
           grep -Fx "revision=$GITHUB_SHA" "$RUNNER_TEMP/deb-build-info"
           echo "BARISTA_DEB=${debs[0]}" >> "$GITHUB_ENV"
           echo "DEB_VERSION=$deb_version" >> "$GITHUB_ENV"
-      - name: Build and boot the offline guest
+      - name: Create the Windows first-launch seed
         run: |
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/noble.img" "$BASE_URL"
+          /usr/bin/python3 scripts/windows-guest-smoke.py seed --package "$BARISTA_DEB" \
+            --version "$BARISTA_VERSION" --source "$GITHUB_SHA" --output "$RUNNER_TEMP/windows-provision"
+      - name: Build and boot the offline guest using the first-launch seed
+        run: |
+          recipe="$RUNNER_TEMP/windows-provision/recipe.json"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/noble.img" "$(jq -er .baseUrl "$recipe")"
           /usr/bin/python3 scripts/windows-guest-smoke.py \
-            --base "$RUNNER_TEMP/noble.img" --sha256 "$BASE_SHA256" \
-            --package "$BARISTA_DEB" --package-version "$DEB_VERSION" \
-            --apt-snapshot "$APT_SNAPSHOT" --gamepad-qp 28 \
+            --base "$RUNNER_TEMP/noble.img" --sha256 "$(jq -er .baseSha256 "$recipe")" \
+            --seed "$RUNNER_TEMP/windows-provision/seed.iso" --package-version "$DEB_VERSION" \
             --output "$RUNNER_TEMP/guest-build" --standalone "$RUNNER_TEMP/windows-guest/guest.qcow2"
           cd "$RUNNER_TEMP/windows-guest"
           sha256sum guest.qcow2 | tee guest.qcow2.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-provision
+          path: ${{ runner.temp }}/windows-provision/
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: windows-guest

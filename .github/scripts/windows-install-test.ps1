@@ -43,9 +43,19 @@ try {
     $recipe = Get-Content -LiteralPath "$runtime/provision/recipe.json" -Raw | ConvertFrom-Json
     $seedDigest = (Get-FileHash -LiteralPath "$runtime/provision/seed.iso").Hash.ToLowerInvariant()
     if ($seedDigest -cne $recipe.seedSha256) { throw 'Installed seed checksum differs from the recipe' }
-    # Create named fixtures to exercise cleanup of a finished and an interrupted build.
     $generated = "$runtime/guest-$seedDigest.qcow2"
-    [IO.File]::WriteAllText($generated, 'test')
+    $report = & $cli --diagnostics
+    if ($LASTEXITCODE -ne 0 -or !($report -match '^Windows Hypervisor Platform: ')) { throw 'Installed CLI could not report hypervisor availability' }
+    $whpx = $report -contains 'Windows Hypervisor Platform: present'
+    if ($whpx) {
+        & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$runtime/provision/provision-guest.ps1"
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $generated -PathType Leaf)) { throw 'First-launch provisioning failed' }
+        & $cli --initialize-guest
+        if ($LASTEXITCODE) { throw 'Installed service could not start the locally built guest' }
+    } else {
+        Write-Host 'WHPX unavailable. Checking MSI cleanup with a fixture disk.'
+        [IO.File]::WriteAllText($generated, 'test')
+    }
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
     Invoke-Installer '/i' $Msi 'windows-install-upgrade.log'
     $installed = $Msi
@@ -53,9 +63,7 @@ try {
         !(Test-Path -LiteralPath "$runtime/guest.qcow2" -PathType Leaf)) {
         throw 'Upgrade from online to offline did not replace the provisioned guest cleanly'
     }
-    $report = & $cli --diagnostics
-    if (!($report -match '^Windows Hypervisor Platform: ')) { throw 'Installed CLI could not report hypervisor availability' }
-    if ($report -contains 'Windows Hypervisor Platform: present') {
+    if ($whpx) {
         & $cli --initialize-guest
         if ($LASTEXITCODE) { throw 'Installed Barista service could not initialize the GamePad profile' }
     } else { Write-Host 'Guest initialization skipped on this runner because WHPX is unavailable.' }

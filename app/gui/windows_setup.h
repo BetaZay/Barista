@@ -1,7 +1,9 @@
 #pragma once
 
 #include "../windows/host_inventory.h"
+#include "../windows/guest_image.h"
 #include <QDialog>
+#include <QTemporaryDir>
 #include <functional>
 
 class QLabel;
@@ -11,15 +13,17 @@ class QSettings;
 
 namespace barista::windows
 {
-enum class SetupAction { EnableHypervisor, InstallUsb, InitializeGuest };
+enum class SetupAction { EnableHypervisor, ProvisionGuest, InstallUsb, InitializeGuest };
 struct SetupOperations
 {
     using Completion = std::function<void(int, QString)>;
+    using Progress = std::function<void(QString)>;
     std::function<SetupRequirements()> inspect;
-    std::function<void(SetupAction, QObject*, Completion)> run;
+    std::function<GuestImage()> image;
+    std::function<void(SetupAction, QObject*, const QString&, Progress, Completion)> run;
 };
 SetupOperations InstalledSetupOperations();
-bool NeedsFirstRun(QSettings& settings);
+bool NeedsFirstRun(const QSettings& settings, const GuestImage& image);
 
 class WindowsSetup final : public QDialog
 {
@@ -41,6 +45,8 @@ private:
     QPushButton *m_primary, *m_alternate, *m_support;
     QProgressBar* m_progress;
     std::function<void()> m_primaryAction, m_alternateAction;
+    QTemporaryDir m_temp;
+    QString m_cancelFile;
     bool m_busy = false;
 };
 }

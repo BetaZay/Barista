@@ -35,13 +35,13 @@ without implementing that transition.
 
 Continuous builds Windows x64 on code-changing PRs, the merge queue, and pushes
 to `experiment/windows` and `main`. A manual Continuous run also builds it.
-The Linux guest job installs the tested Debian package from that run into a
-pinned Ubuntu image and cold-boots a network-isolated smoke test. The Windows
-job uses the same version, runs the native suite, verifies the embedded MSI
-payloads and builds `BaristaSetup.exe` against that exact MSI. The disposable
-Windows runner exercises download verification and installs through the launcher.
-It also boots the installed service with a fresh profile when WHPX is available,
-then removes the package. Both jobs
+The Linux guest job creates a first-launch seed from the tested Debian package,
+installs it into a pinned Ubuntu image and cold-boots a network-isolated smoke
+test. Windows CI packages the same seed with the native app and QEMU in
+`BaristaSetup.exe`. It packages the finished disk in the separate offline
+`Barista.msi`. The Windows runner verifies both installers, installs the online
+edition, upgrades to the offline edition, and checks service removal. Where WHPX
+is available it also boots the installed service with a fresh profile. Both jobs
 feed **CI required**. Download the `package-windows` Actions artifact to test
 the installer before publication. A physical GamePad, wireless driver behavior
 and sustained playback still require a hardware test.
@@ -78,9 +78,9 @@ gpg --verify .\build.json.asc .\build.json
 ```
 
 Compare the final hash with `windows.sha256` in the verified manifest. The
-launcher hash is recorded in `windows.setup.sha256`. Each launcher is tied to
-its exact package bytes. A promoted launcher looks up the versioned Stable MSI;
-before promotion it can retrieve the same MSI from the versioned Preview.
+online installer hash is recorded in `windows.setup.sha256`. The executable
+contains its own Windows package. Its Ubuntu image URL, SHA-256 and APT snapshot
+are fixed when the first-launch seed is built. Promotion preserves these inputs.
 
 ## Version assignment
 

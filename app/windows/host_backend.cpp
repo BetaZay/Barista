@@ -1,4 +1,5 @@
 #include "host_backend.h"
+#include "guest_image.h"
 #include "host_inventory.h"
 #include "guest_status.h"
 #include <QCoreApplication>
@@ -104,8 +105,6 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     static const QRegularExpression sidFormat("^S-1-[0-9]+(?:-[0-9]+)+$");
     if (!sidFormat.match(sid).hasMatch()) return Fail("Could not verify the Windows account.");
     const QDir runtime(QCoreApplication::applicationDirPath() + "/../runtime");
-    const bool installed = QFileInfo::exists(runtime.absoluteFilePath("guest.qcow2")) &&
-                           QFileInfo::exists(runtime.absoluteFilePath("qemu/qemu-system-x86_64.exe"));
     const bool pair = method == "PairWithCountry";
     const bool start = method == "StartSessionWithCountry";
     if (!pair && !start && !args.isEmpty() && !(method == "StopSession" && args.size() == 1 && args.first().isString()))
@@ -141,11 +140,13 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
             status["windowsSessionId"] = m_sessionId;
             return Ok(status);
         }
+        const auto image = FindGuestImage(runtime);
+        const bool installed = image.present() && QFileInfo(runtime.absoluteFilePath("qemu/qemu-system-x86_64.exe")).isFile();
         return Ok(QJsonObject{{"available",installed},{"apiVersion",3},{"platform","windows"},
             {"needsPairing", !m_guest.running() && NeedsPairing(profileFor(sid))},
             {"phase",m_guest.running() ? "busy" : "idle"},{"running",m_guest.running()},
             {"connected",false},{"ownedByCaller",false},{"busy",m_guest.running()},
-            {"interface",""},{"error",installed ? "" : "Install the offline Barista runtime."}});
+            {"interface",""},{"error",installed ? QString() : image.present() ? QString("Repair the Barista QEMU runtime.") : image.unavailableMessage()}});
     }
     if (method == "SavedGamePads")
     {
@@ -175,7 +176,9 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
             return Ok(QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact)));
         }
         QString result;
-        if (!ReadGuestStatus(runtime.absoluteFilePath("guest.qcow2"),
+        const auto image = FindGuestImage(runtime);
+        if (!image.present()) return Fail("Guest disk unavailable. " + image.unavailableMessage());
+        if (!ReadGuestStatus(image.path,
                 runtime.absoluteFilePath("qemu/qemu-system-x86_64.exe"), result, &m_stopping)) return Fail(result);
         return Ok(result);
     }
