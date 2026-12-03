@@ -32,6 +32,19 @@ try {
         function Property([string]$key) { Read-Value "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='$key'" }
         if ((Property 'ProductName') -cne 'Barista' -or (Property 'ProductVersion') -cne $Version -or
             (Property 'UpgradeCode') -ine '{B5D551E3-4526-44E6-893E-A71355CB6A7F}') { throw 'The MSI product, family or version does not match Barista' }
+        $fileView = $db.OpenView('SELECT `File`, `FileName` FROM `File`')
+        [void]$fileView.Execute()
+        $members = @{}
+        while ($file = $fileView.Fetch()) {
+            $members[$file.StringData(1)] = ($file.StringData(2) -split '\|')[-1]
+        }
+        $fileView.Close()
+        foreach ($required in 'CM_FP_runtime.provision.seed.iso','CM_FP_runtime.provision.recipe.json',
+            'CM_FP_runtime.provision.provision_guest.ps1','CM_FP_runtime.qemu.qemu_img.exe',
+            'CM_FP_runtime.qemu.qemu_system_x86_64.exe') {
+            if (!$members.ContainsKey($required)) { throw "Expected a first-run MSI containing $required" }
+        }
+        if ($members.Values -match '\.qcow2$') { throw 'The online setup must not embed a guest disk' }
         $product = [guid]::ParseExact((Property 'ProductCode'), 'B').ToString('B').ToUpperInvariant()
         $component = [guid]::ParseExact((Read-Value 'SELECT `ComponentId` FROM `Component` WHERE `KeyPath`=''CM_FP_bin.Barista.exe'''), 'B').ToString('B').ToUpperInvariant()
         $hash = (Get-FileHash -InputStream $package -Algorithm SHA256).Hash
@@ -59,7 +72,7 @@ namespace BaristaSetup {
     foreach ($library in 'mscorlib','System','System.Core','System.Drawing','System.Windows.Forms') {
         $options += "/reference:$(Join-Path $framework "$library.dll")"
     }
-    & $compiler @options "/out:$compiled" "/win32icon:$icon" "/win32manifest:$(Join-Path $source 'Barista.manifest')" (Join-Path $source 'Package.cs') (Join-Path $source 'Setup.cs') $buildInfo
+    & $compiler @options "/out:$compiled" "/win32icon:$icon" "/win32manifest:$(Join-Path $source 'Barista.manifest')" "/resource:$msiPath,BaristaSetup.BaristaOnline.msi" (Join-Path $source 'Package.cs') (Join-Path $source 'Setup.cs') $buildInfo
     if ($LASTEXITCODE -ne 0) { throw "C# compiler returned $LASTEXITCODE" }
     [IO.File]::Copy($compiled, $destination, $true)
 } finally {

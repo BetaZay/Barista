@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
@@ -30,7 +29,7 @@ namespace BaristaSetup
                 throw new IOException("Setup needs a local fixed drive for its working file.");
             stagingFolder = System.IO.Path.Combine(directory, "Barista-" + Guid.NewGuid().ToString("N"));
             // Windows Installer remembers the MSI's filename for maintenance.
-            Path = System.IO.Path.Combine(stagingFolder, "Barista.msi");
+            Path = System.IO.Path.Combine(stagingFolder, "BaristaOnline.msi");
             try
             {
                 string parent = root;
@@ -67,9 +66,10 @@ namespace BaristaSetup
             catch { handle.Dispose(); throw; }
         }
 
-        internal static Package Acquire(string localMsi, string stageDirectory, Uri stable, Uri preview,
-            Func<Uri, bool> allowed, long size, string digest, Action<string, long> progress, CancellationToken cancel)
+        internal static Package Acquire(Stream input, string stageDirectory, long size, string digest,
+            Action<string, long> progress, CancellationToken cancel)
         {
+            if (input == null) throw new InvalidDataException("The installer payload is missing. Download BaristaSetup.exe again.");
             Package package = new Package(stageDirectory);
             try
             {
@@ -77,23 +77,7 @@ namespace BaristaSetup
                 using (FileStream output = new FileStream(package.Path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     package.created = true;
-                    if (File.Exists(localMsi))
-                    {
-                        using (FileStream input = File.OpenRead(localMsi))
-                        {
-                            CheckLength(input.Length, size);
-                            Transfer(input, output, size, "Reading the local installer", progress, cancel);
-                        }
-                    }
-                    else if (stable != null)
-                    {
-                        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                        if (!CopyRemote(stable, allowed, size, output, progress, cancel) &&
-                            !CopyRemote(preview, allowed, size, output, progress, cancel))
-                            throw new IOException("The installer for this version hasn’t been published yet.");
-                    }
-                    else
-                        throw new FileNotFoundException("Place this development build’s Barista.msi beside BaristaSetup.exe, then try again.");
+                    Transfer(input, output, size, "Extracting Barista", progress, cancel);
                 }
                 // Reopen without write/delete sharing. Hash this handle, then
                 // retain it across Windows Installer's request for elevation.
@@ -117,67 +101,12 @@ namespace BaristaSetup
                     Transfer(package.verified, hash, size, "Verifying the installer", progress, cancel);
                     hash.FlushFinalBlock();
                     if (!String.Equals(BitConverter.ToString(sha.Hash).Replace("-", ""), digest, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("The installer failed its SHA-256 check. Get the matching Barista.msi or download it again.");
+                        throw new InvalidDataException("The installer failed its SHA-256 check. Download BaristaSetup.exe again.");
                 }
                 cancel.ThrowIfCancellationRequested();
                 return package;
             }
             catch { package.Dispose(); throw; }
-        }
-
-        internal static bool ReleaseUri(Uri uri)
-        {
-            return uri != null && uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort
-                && uri.UserInfo.Length == 0 && (uri.Host == "github.com" || uri.Host == "release-assets.githubusercontent.com"
-                    || uri.Host == "objects.githubusercontent.com");
-        }
-
-        // False means this exact release returned HTTP 404 before any bytes
-        // were written. Transport, trust and hash failures never change tags.
-        private static bool CopyRemote(Uri uri, Func<Uri, bool> allowed, long size, Stream output,
-            Action<string, long> progress, CancellationToken cancel)
-        {
-            for (int redirects = 0; redirects < 8; ++redirects)
-            {
-                cancel.ThrowIfCancellationRequested();
-                if (!allowed(uri)) throw new IOException("The release redirected to an unexpected address.");
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
-                request.AllowAutoRedirect = false;
-                request.UserAgent = "BaristaSetup";
-                request.Timeout = 30000;
-                request.ReadWriteTimeout = 30000;
-                using (cancel.Register(request.Abort))
-                {
-                    try
-                    {
-                        using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                        {
-                            int status = (int)response.StatusCode;
-                            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
-                            {
-                                if (!Uri.TryCreate(uri, response.Headers["Location"], out uri))
-                                    throw new IOException("The release supplied an invalid redirect.");
-                                continue;
-                            }
-                            if (status != 200) throw new IOException("Unexpected download response: HTTP " + status);
-                            if (response.ContentLength >= 0) CheckLength(response.ContentLength, size);
-                            using (Stream input = response.GetResponseStream())
-                                Transfer(input, output, size, "Downloading Barista", progress, cancel);
-                            return true;
-                        }
-                    }
-                    catch (WebException error)
-                    {
-                        using (HttpWebResponse response = error.Response as HttpWebResponse)
-                        {
-                            cancel.ThrowIfCancellationRequested();
-                            if (response != null && response.StatusCode == HttpStatusCode.NotFound) return false;
-                        }
-                        throw;
-                    }
-                }
-            }
-            throw new IOException("The release redirected too many times.");
         }
 
         private static void CheckLength(long actual, long expected)

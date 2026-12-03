@@ -41,13 +41,9 @@ namespace BaristaSetup
 
         internal static Package Acquire(Action<string, long> progress, CancellationToken cancel)
         {
-            string baseUrl = "https://github.com/BetaZay/Barista/releases/download/";
-            bool development = new Version(Build.Version).Build == 0;
-            return Package.Acquire(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Barista.msi"),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                development ? null : new Uri(baseUrl + "v" + Build.Version + "/Barista.msi"),
-                development ? null : new Uri(baseUrl + "build-" + Build.Version + "/Barista.msi"),
-                Package.ReleaseUri, Build.Size, Build.Sha256, progress, cancel);
+            using (Stream input = typeof(Program).Assembly.GetManifestResourceStream("BaristaSetup.BaristaOnline.msi"))
+                return Package.Acquire(input, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    Build.Size, Build.Sha256, progress, cancel);
         }
 
         internal static uint Install(string path, IntPtr owner, bool quiet)
@@ -105,10 +101,7 @@ namespace BaristaSetup
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.Controls.Add(new Label { AutoSize = true, Text = "Install Barista " + Build.Version, Font = new Font(Font.FontFamily, 16) });
-            bool local = File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Barista.msi"));
-            status.Text = local ? "Install from the Barista.msi beside this setup program."
-                : new Version(Build.Version).Build == 0 ? "Place Barista.msi beside this development setup program."
-                : String.Format("Setup will download the {0:N0} MB Windows installer.", Build.Size / 1000000.0);
+            status.Text = "On first launch, Barista downloads Ubuntu and prepares the Linux environment on this PC.";
             status.Margin = new Padding(3, 12, 3, 6);
             layout.Controls.Add(status);
             layout.Controls.Add(progress);
