@@ -37,6 +37,9 @@ void NetworkTests()
     QCoreApplication::setApplicationName("Updates");
     QCoreApplication::setApplicationVersion("0.1.10");
     UpdateChecker::Environment environment;
+#ifdef Q_OS_WIN
+    environment.windows = false; // Exercise the Linux distribution feed with the mock OS and channel files below.
+#endif
     environment.channelPath = directory.filePath("channel");
     environment.osReleasePath = directory.filePath("os-release");
     environment.architecture = "x86_64";
@@ -100,10 +103,21 @@ void NetworkTests()
     Check(available == 2,"Timeout cannot announce an update");
 }
 
+#ifdef Q_OS_WIN
+void WindowsSignedUpdateTests(const QString& verifier, const QString& fixturePath);
+#endif
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc,argv);
     try {
+#ifdef Q_OS_WIN
+        if (app.arguments().size() == 4 && app.arguments().at(1) == "--windows-signed")
+        {
+            WindowsSignedUpdateTests(app.arguments().at(2),app.arguments().at(3));
+            return 0;
+        }
+#endif
         Check(UpdateChecker::Newer("0.1.100","0.1.99"),"Numeric build comparison");
         Check(UpdateChecker::Newer("1.0.102","0.9.101"),"Major bump comparison");
         Check(!UpdateChecker::Newer("0.1.99","0.1.100"),"No downgrade notice");

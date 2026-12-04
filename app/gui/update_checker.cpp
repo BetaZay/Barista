@@ -1,4 +1,7 @@
 #include "update_checker.h"
+#ifdef Q_OS_WIN
+#include "../windows/windows_updater.h"
+#endif
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
@@ -28,14 +31,43 @@ QByteArray Read(const QString& path)
 }
 
 UpdateChecker::UpdateChecker(QObject* parent) : UpdateChecker(Environment{},parent) {}
+UpdateChecker::~UpdateChecker()
+{
+#ifdef Q_OS_WIN
+    delete m_windows;
+#endif
+}
 UpdateChecker::UpdateChecker(const Environment& environment, QObject* parent)
-    : QObject(parent), m_network(this), m_environment(environment) {}
+    : QObject(parent), m_network(this), m_environment(environment)
+{
+#ifdef Q_OS_WIN
+    if (environment.windows)
+        m_windows = new barista::windows::WindowsUpdater(*this,m_network,barista::windows::InstalledUpdateSource());
+#endif
+}
 
 QString UpdateChecker::Channel()
 {
+#ifdef Q_OS_WIN
+    return QSettings().value("updates/channel").toString() == "preview" ? "preview" : "stable";
+#else
     const QString channel = QString::fromUtf8(Read("/etc/barista/update-channel")).trimmed();
     return channel == "stable" || channel == "preview" ? channel : QString();
+#endif
 }
+
+#ifdef Q_OS_WIN
+void UpdateChecker::SetChannel(const QString& channel)
+{
+    if ((channel != "stable" && channel != "preview") || channel == Channel()) return;
+    if (m_windows) m_windows->Cancel(false);
+    QSettings().setValue("updates/channel",channel);
+    emit AvailabilityCleared();
+}
+void UpdateChecker::Install(const QString& version) { if (m_windows) m_windows->Install(version); }
+void UpdateChecker::Cancel() { if (m_windows) m_windows->Cancel(); }
+bool UpdateChecker::LaunchInstaller() { return m_windows && m_windows->LaunchInstaller(); }
+#endif
 
 QString UpdateChecker::Target(const QByteArray& osRelease, const QString& architecture)
 {
@@ -76,6 +108,9 @@ QString UpdateChecker::Available(const QByteArray& json, const QString& channel,
 
 void UpdateChecker::Check(bool manual)
 {
+#ifdef Q_OS_WIN
+    if (m_windows) { m_windows->Check(manual); return; }
+#endif
     if (m_checking) return;
     QSettings settings;
     if (!manual && !settings.value("updates/enabled",true).toBool()) return;
