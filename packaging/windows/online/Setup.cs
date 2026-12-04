@@ -25,9 +25,15 @@ namespace BaristaSetup
         {
             if (args.Length != 0)
             {
-                if (args.Length != 1 || (args[0] != "--verify-only" && args[0] != "--install-only")) return 2;
+                if (args.Length != 1) return 2;
                 try
                 {
+                    if (args[0] == "--uninstall-only")
+                    {
+                        string product = InstalledProduct();
+                        return product == null ? 1605 : (int)Uninstall(product, IntPtr.Zero, true);
+                    }
+                    if (args[0] != "--verify-only" && args[0] != "--install-only") return 2;
                     using (Package package = Acquire(delegate { }, CancellationToken.None))
                         return args[0] == "--verify-only" ? 0 : (int)Install(package.Path, IntPtr.Zero, true);
                 }
@@ -52,6 +58,37 @@ namespace BaristaSetup
             return MsiInstallProduct(path, "REBOOT=ReallySuppress");
         }
 
+        internal static string InstalledProduct()
+        {
+            string found = null;
+            for (uint index = 0; ; ++index)
+            {
+                StringBuilder product = new StringBuilder(39);
+                uint result = MsiEnumRelatedProducts(Build.Upgrade, 0, index, product);
+                if (result == 259) return found; // ERROR_NO_MORE_ITEMS
+                if (result != 0) throw new Win32Exception((int)result);
+
+                // Related products can include per-user and advertised packages.
+                // Both Barista editions register a per-machine InstalledProductName.
+                StringBuilder name = new StringBuilder(256);
+                uint length = (uint)name.Capacity;
+                result = MsiGetProductInfoEx(product.ToString(), null, 4, "InstalledProductName", name, ref length);
+                if (result == 1605 || result == 1608) continue;
+                if (result != 0) throw new Win32Exception((int)result);
+                if (!String.Equals(name.ToString(), "Barista", StringComparison.Ordinal)) continue;
+                if (found != null) throw new InvalidOperationException("Multiple Barista installations were found. Use Windows Settings → Apps → Installed apps to choose one.");
+                found = product.ToString();
+            }
+        }
+
+        internal static uint Uninstall(string product, IntPtr owner, bool quiet)
+        {
+            // An upgrade can replace the product while the confirmation dialog is open.
+            if (product == null || !String.Equals(product, InstalledProduct(), StringComparison.OrdinalIgnoreCase)) return 1605;
+            MsiSetInternalUI(quiet ? 0x202u : 3u, ref owner);
+            return MsiConfigureProductEx(product, 0, 2, "REBOOT=ReallySuppress"); // INSTALLSTATE_ABSENT
+        }
+
         internal static void OpenInstalledApp()
         {
             // Only the component registered by this exact per-machine product.
@@ -73,6 +110,15 @@ namespace BaristaSetup
         private static extern uint MsiInstallProduct(string path, string properties);
         [DllImport("msi.dll", CharSet = CharSet.Unicode)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint MsiEnumRelatedProducts(string upgrade, uint reserved, uint index, StringBuilder product);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint MsiGetProductInfoEx(string product, string sid, uint context, string property, StringBuilder value, ref uint length);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint MsiConfigureProductEx(string product, int level, int state, string properties);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern int MsiGetComponentPathEx(string product, string component, string sid, uint context, StringBuilder path, ref uint length);
     }
 
@@ -82,6 +128,8 @@ namespace BaristaSetup
         private readonly ProgressBar progress = new ProgressBar { Dock = DockStyle.Fill, Maximum = 1000 };
         private readonly Button action = new Button { Text = "Install", AutoSize = true };
         private readonly Button cancel = new Button { Text = "Cancel", AutoSize = true, Enabled = false };
+        private readonly Button remove = new Button { Text = "Uninstall…", AutoSize = true, Visible = false };
+        private string installedProduct;
         private CancellationTokenSource transfer;
         private bool installing, closeRequested, installed;
 
@@ -100,25 +148,63 @@ namespace BaristaSetup
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(new Label { AutoSize = true, Text = "Install Barista " + Build.Version, Font = new Font(Font.FontFamily, 16) });
+            layout.Controls.Add(new Label { AutoSize = true, Text = "Barista " + Build.Version + " Setup", Font = new Font(Font.FontFamily, 16) });
             status.Text = "On first launch, Barista downloads Ubuntu and prepares the Linux environment on this PC.";
+            try
+            {
+                installedProduct = Program.InstalledProduct();
+                remove.Visible = installedProduct != null;
+                if (installedProduct != null)
+                    status.Text = "Barista is already installed. You can run this installer again or uninstall Barista.";
+            }
+            catch (Exception error) { status.Text = error.Message; }
             status.Margin = new Padding(3, 12, 3, 6);
             layout.Controls.Add(status);
             layout.Controls.Add(progress);
             FlowLayoutPanel buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 10, 0, 0) };
             buttons.Controls.Add(action);
             buttons.Controls.Add(cancel);
+            buttons.Controls.Add(remove);
             layout.Controls.Add(buttons);
             Controls.Add(layout);
             AcceptButton = action;
             action.Click += Run;
+            remove.Click += Remove;
             cancel.Click += delegate { if (transfer != null) transfer.Cancel(); };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
-                if (transfer == null) return;
+                if (transfer == null && !installing) return;
                 e.Cancel = true;
                 if (!installing) { closeRequested = true; transfer.Cancel(); }
             };
+        }
+
+        private async void Remove(object sender, EventArgs args)
+        {
+            if (MessageBox.Show(this, "Remove Barista, its Windows service and its Linux environment? Your saved GamePad pairings and settings will be kept.",
+                    "Uninstall Barista", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            installing = true;
+            action.Enabled = remove.Enabled = false;
+            progress.Style = ProgressBarStyle.Marquee;
+            status.Text = "Windows Installer is removing Barista…";
+            IntPtr owner = Handle;
+            try
+            {
+                uint result = await Task.Run(() => Program.Uninstall(installedProduct, owner, false));
+                if (result != 0 && result != 3010) throw new Win32Exception((int)result);
+                remove.Visible = false;
+                action.Text = "Close";
+                action.Click -= Run;
+                action.Click += delegate { Close(); };
+                status.Text = result == 3010 ? "Restart Windows to finish removing Barista." : "Barista was uninstalled.";
+            }
+            catch (Exception error) { status.Text = error.Message; }
+            finally
+            {
+                installing = false;
+                progress.Style = ProgressBarStyle.Blocks;
+                action.Enabled = remove.Enabled = true;
+            }
         }
 
         private void OpenBarista()
@@ -131,6 +217,7 @@ namespace BaristaSetup
         {
             if (installed) { OpenBarista(); return; }
             action.Enabled = false;
+            remove.Enabled = false;
             cancel.Enabled = true;
             progress.Value = 0;
             status.Text = "Preparing the installer…";
@@ -169,6 +256,7 @@ namespace BaristaSetup
             installing = false;
             cancel.Enabled = false;
             action.Enabled = true;
+            remove.Enabled = true;
             if (closeRequested) { Close(); return; }
             if (failure != null || canceled || (result != 0 && result != 3010))
             {
@@ -178,6 +266,7 @@ namespace BaristaSetup
                 return;
             }
             installed = true;
+            remove.Visible = false;
             if (result == 3010)
             {
                 status.Text = "Barista is installed. Restart Windows to finish setup.";

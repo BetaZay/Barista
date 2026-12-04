@@ -47,6 +47,8 @@ $expected = [ordered]@{
     'CM_FP_share.barista.build_info' = "$Build/build-info"
     'CM_FP_runtime.qemu.qemu_system_x86_64.exe' = "$Qemu/qemu-system-x86_64.exe"
     'CM_FP_runtime.usb.usbipd_win.msi' = $Usbipd
+    'CM_FP_runtime.update_tools.barista.gpg' = "$PSScriptRoot/../../packaging/windows/barista.gpg"
+    'CM_FP_runtime.update_tools.apply_update.ps1' = "$PSScriptRoot/../../packaging/windows/apply-update.ps1"
 }
 $online = (Resolve-Path -LiteralPath $OnlineMsi).Path
 $setupPath = (Resolve-Path -LiteralPath $Setup).Path
@@ -82,10 +84,26 @@ $productCodes = foreach ($path in $Msi, $online) {
         'Barista' -notin @(Read-MsiColumn 'SELECT `Name` FROM `ServiceControl`')) {
         throw 'Barista service registration is missing'
     }
+    $shortcut = $db.OpenView('SELECT `Directory_`, `Name`, `Target`, `Arguments` FROM `Shortcut` WHERE `Shortcut`=''UNINSTALL''')
+    [void]$shortcut.Execute()
+    $row = $shortcut.Fetch()
+    if (!$row -or $row.StringData(1) -cne 'PROGRAM_MENU_FOLDER' -or
+        ($row.StringData(2) -split '\|')[-1] -cne 'Uninstall Barista' -or
+        $row.StringData(3) -cne '[SystemFolder]msiexec.exe' -or $row.StringData(4) -cne '/x [ProductCode]') {
+        throw 'Missing Start menu uninstaller for this MSI product'
+    }
+    [void]$shortcut.Close()
+    if (Read-MsiColumn 'SELECT `Value` FROM `Property` WHERE `Property`=''ARPNOREMOVE'' OR `Property`=''ARPSYSTEMCOMPONENT''') {
+        throw 'Barista must be removable through Windows Installed apps'
+    }
     $files = @(Read-MsiColumn 'SELECT `FileName` FROM `File`') | ForEach-Object { ($_ -split '\|')[-1] }
     foreach ($name in 'Qt6Core.dll','Qt6Widgets.dll','Qt6Multimedia.dll','Qt6Svg.dll','qwindows.dll',
         'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll','bios-256k.bin','setup-usb.ps1') {
         if ($name -notin $files) { throw "Missing runtime dependency: $name" }
+    }
+    $updateFiles = @(Read-MsiColumn 'SELECT `File` FROM `File`')
+    foreach ($member in 'gpgv.exe','libassuan_9.dll','libgcrypt_20.dll','libgpg_error_0.dll','libnpth_0.dll','zlib1.dll') {
+        if ("CM_FP_runtime.update_tools.$member" -notin $updateFiles) { throw "Missing updater dependency: $member" }
     }
 
     if ($path -eq $online) {

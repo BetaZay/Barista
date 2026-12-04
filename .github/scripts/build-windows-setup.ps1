@@ -30,8 +30,9 @@ try {
             } finally { $view.Close() }
         }
         function Property([string]$key) { Read-Value "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='$key'" }
+        $upgrade = '{B5D551E3-4526-44E6-893E-A71355CB6A7F}'
         if ((Property 'ProductName') -cne 'Barista' -or (Property 'ProductVersion') -cne $Version -or
-            (Property 'UpgradeCode') -ine '{B5D551E3-4526-44E6-893E-A71355CB6A7F}') { throw 'The MSI product, family or version does not match Barista' }
+            (Property 'UpgradeCode') -ine $upgrade) { throw 'The MSI product, family or version does not match Barista' }
         $fileView = $db.OpenView('SELECT `File`, `FileName` FROM `File`')
         [void]$fileView.Execute()
         $members = @{}
@@ -55,7 +56,7 @@ try {
 namespace BaristaSetup {
     internal static class Build {
         internal const string Version = "$Version", Sha256 = "$hash";
-        internal const string Product = "$product", Component = "$component";
+        internal const string Product = "$product", Component = "$component", Upgrade = "$upgrade";
         internal const long Size = ${length}L;
     }
 }
