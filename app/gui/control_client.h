@@ -23,12 +23,16 @@ public:
     void RefreshDiagnostics();
     void RenameGamePad(const barista::api::RenameGamePadRequest& request);
     void RemoveGamePad(const barista::api::RemoveGamePadRequest& request);
+#ifdef Q_OS_WIN
+    void CheckUpdateIdle(quint64 request);
+#endif
 signals:
     void Status(const barista::api::SessionStatus& status);
     void GamePads(const std::vector<barista::api::GamePad>& gamePads);
     void Error(const QString& message);
     void Pending(bool pending);
 #ifdef Q_OS_WIN
+    void UpdateIdleChecked(quint64 request, const QString& error);
     void RadioSetupProgress(const QString& stage);
 #endif
     void Stopped(bool success);

@@ -4,6 +4,10 @@
 #include "cafe_icons.h"
 #include "pairing_pattern.h"
 #include "support_export.h"
+#ifdef Q_OS_WIN
+#include "update_checker.h"
+#include "windows_update_panel.h"
+#endif
 #include <QApplication>
 #include <QMessageBox>
 #include <QPushButton>
@@ -209,6 +213,56 @@ int main(int argc, char** argv)
         };
         apply(); Check(start->isEnabled() && pair->isEnabled() && !stop->isEnabled(),"idle actions");
 #ifdef Q_OS_WIN
+        {
+            auto* checker = window.findChild<UpdateChecker*>();
+            auto* channel = window.findChild<QComboBox*>("updateChannel");
+            auto* download = window.findChild<QPushButton*>("downloadUpdate");
+            auto* install = window.findChild<QPushButton*>("installUpdate");
+            auto* cancel = window.findChild<QPushButton*>("cancelUpdate");
+            auto* view = window.findChild<QPushButton*>("viewUpdate");
+            auto* hint = window.findChild<QLabel*>("updateSessionHint");
+            Check(checker && channel && channel->count() == 2 && download && install && cancel && view && hint,
+                "Windows update controls exist");
+            Check(download->isHidden() && install->isHidden(), "no update action before discovery");
+            tabs->setCurrentIndex(0);
+            emit checker->UpdateAvailable("9.8.765");
+            Check(!download->isHidden() && install->isHidden() && view->isVisible(), "new update is offered on Home");
+            view->click();
+            Check(tabs->currentWidget() == settingsTabs && settingsTabs->tabText(settingsTabs->currentIndex()) == "About",
+                "update notice opens Windows updater");
+            emit checker->BusyChanged(true);
+            Check(!channel->isEnabled() && cancel->isVisible() && !download->isVisible(),
+                "download exposes cancellation and locks channel selection");
+            emit checker->BusyChanged(false);
+            emit checker->InstallReady("9.8.765");
+            Check(install->isVisible() && install->isEnabled(), "verified update waits for an install click");
+            status.busy = true; apply();
+            Check(!install->isEnabled() && hint->isVisible(), "another session blocks update installation");
+            status.busy = false; status.running = true; apply();
+            Check(!install->isEnabled(), "running GamePad session blocks update installation");
+            status.running = false; apply();
+            Check(install->isEnabled() && hint->isHidden(), "verified update remains ready after session ends");
+            auto* panel = window.findChild<WindowsUpdatePanel*>();
+            quint64 request = 0;
+            QObject observer;
+            QObject::connect(panel, &WindowsUpdatePanel::CheckServiceIdle, &observer, [&](quint64 id) { request = id; });
+            install->click();
+            Check(request && !install->isEnabled() && !channel->isEnabled(), "install waits for a fresh service reply");
+            emit client->UpdateIdleChecked(request, "Another account is pairing a GamePad.");
+            Check(install->isEnabled() && panel->Status()->text().contains("Another account"),
+                "a late active session leaves the verified update ready for retry");
+            install->click();
+            const auto cancelledRequest = request;
+            cancel->click();
+            emit client->UpdateIdleChecked(cancelledRequest, "stale failure");
+            Check(!panel->Status()->text().contains("stale failure") && install->isHidden(),
+                "cancelling the idle check ignores its late result");
+            emit checker->AvailabilityCleared();
+            Check(download->isHidden() && install->isHidden() && !view->isVisible(),
+                "a cleared update cannot be installed from a stale notice");
+            settingsTabs->setCurrentIndex(0);
+            tabs->setCurrentIndex(0);
+        }
         status.needsPairing = true; apply();
         Check(start->text() == "Connect GamePad", "unknown saved-pad list retains Connect");
         emit client->GamePads({});

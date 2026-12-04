@@ -1,6 +1,7 @@
 #include "window.h"
 #ifdef Q_OS_WIN
 #include "../windows/host_inventory.h"
+#include "windows_update_panel.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -1137,6 +1138,18 @@ Window::Window(bool smokeTest)
     aboutVersion->setAlignment(Qt::AlignCenter);
     aboutLayout->addWidget(aboutVersion);
     auto* updates = new UpdateChecker(this);
+#ifdef Q_OS_WIN
+    m_windowsUpdates = new WindowsUpdatePanel(updates, smokeTest, about);
+    m_updateStatus = m_windowsUpdates->Status();
+    aboutLayout->addWidget(m_windowsUpdates);
+    if (!smokeTest)
+        connect(m_windowsUpdates, &WindowsUpdatePanel::CheckServiceIdle, &m_client, &ControlClient::CheckUpdateIdle);
+    connect(&m_client, &ControlClient::UpdateIdleChecked, m_windowsUpdates, &WindowsUpdatePanel::ServiceIdleChecked);
+    connect(m_windowsUpdates, &WindowsUpdatePanel::InstallerLaunched, this, [this] {
+        m_quitting = true;
+        QApplication::quit();
+    });
+#else
     const QString channel = UpdateChecker::Channel();
     m_updateStatus = FormHint(channel.isEmpty() ? "Updates: repository setup required" : "Updates: " + channel,about);
     m_updateStatus->setObjectName("updateStatus");
@@ -1160,6 +1173,7 @@ Window::Window(bool smokeTest)
     connect(updateHelp,&QPushButton::clicked,this,[] {
         QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/blob/main/docs/updates.md"));
     });
+#endif
     connect(updates,&UpdateChecker::Status,this,[this](const QString& text) {
         if (!m_restartRequired) m_updateStatus->setText(text);
     });
@@ -1167,7 +1181,20 @@ Window::Window(bool smokeTest)
     auto* noticeLayout = new QHBoxLayout(updateNotice);
     auto* noticeText = new QLabel(updateNotice);
     noticeText->setWordWrap(true);
+#ifdef Q_OS_WIN
+    auto* notesButton = new QPushButton("View update",updateNotice);
+    notesButton->setObjectName("viewUpdate");
+    connect(notesButton,&QPushButton::clicked,this,[this,about] {
+        m_tabs->setCurrentWidget(m_settingsTabs);
+        m_settingsTabs->setCurrentWidget(about);
+    });
+    connect(updates,&UpdateChecker::AvailabilityCleared,updateNotice,&QWidget::hide);
+#else
     auto* notesButton = new QPushButton("View changes",updateNotice);
+    connect(notesButton,&QPushButton::clicked,this,[notesButton] {
+        QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/releases/tag/build-" + notesButton->property("version").toString()));
+    });
+#endif
     auto* dismissButton = new QPushButton("Dismiss",updateNotice);
     noticeLayout->addWidget(noticeText,1);
     noticeLayout->addWidget(notesButton);
@@ -1176,13 +1203,14 @@ Window::Window(bool smokeTest)
     updateNotice->hide();
     connect(updates,&UpdateChecker::UpdateAvailable,this,[noticeText,updateNotice,notesButton,dismissButton](const QString& version) {
         if (QSettings().value("updates/dismissed").toString() == version) return;
+#ifdef Q_OS_WIN
+        noticeText->setText("Barista " + version + " is available.");
+#else
         noticeText->setText("Barista " + version + " is available. Use your system updater to install it.");
+#endif
         notesButton->setProperty("version",version);
         dismissButton->setProperty("version",version);
         updateNotice->show();
-    });
-    connect(notesButton,&QPushButton::clicked,this,[notesButton] {
-        QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/releases/tag/build-" + notesButton->property("version").toString()));
     });
     connect(dismissButton,&QPushButton::clicked,this,[dismissButton,updateNotice] {
         QSettings().setValue("updates/dismissed",dismissButton->property("version"));
@@ -1200,7 +1228,7 @@ Window::Window(bool smokeTest)
         });
         updateTimer->start(60000);
     }
-    auto* aboutCopy = FormHint("A new home for your Wii U GamePad.\n\nConnect a real GamePad to your Linux desktop for screen, audio, and controller input. Barista handles pairing and the dedicated Wi-Fi connection.\n\nNot affiliated with Nintendo.",about);
+    auto* aboutCopy = FormHint("A new home for your Wii U GamePad.\n\nConnect a real GamePad to your desktop for screen, audio, and controller input. Barista handles pairing and the dedicated Wi-Fi connection.\n\nNot affiliated with Nintendo.",about);
     aboutCopy->setAlignment(Qt::AlignCenter);
     aboutLayout->addWidget(aboutCopy);
     aboutLayout->addStretch();
@@ -1698,6 +1726,9 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         phase == barista::api::SessionPhase::Stopping ||
         (phase == barista::api::SessionPhase::Idle && previousPhase != barista::api::SessionPhase::Idle)))
         m_pairingRequested = false;
+#ifdef Q_OS_WIN
+    m_windowsUpdates->SetSessionBusy(running || busy || status.activating || m_connectionRequested || m_pairingRequested);
+#endif
     UpdateHomeDevice();
     const QString phaseText = QString::fromLatin1(barista::api::SessionPhaseName(phase));
     if (previousRunning && !running) RefreshDiagnostics();

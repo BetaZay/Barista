@@ -16,6 +16,9 @@ class QCloseEvent;
 class QTabWidget;
 class QDialog;
 class QStackedWidget;
+#ifdef Q_OS_WIN
+class WindowsUpdatePanel;
+#endif
 class Window : public QMainWindow {
     Q_OBJECT
 public:
@@ -87,6 +90,7 @@ private:
     barista::api::SessionStatus m_lastStatus;
     QString m_operationError;
 #ifdef Q_OS_WIN
+    WindowsUpdatePanel* m_windowsUpdates = nullptr;
     QString m_radioSetupProgress;
     bool m_confirmedEmptyPads = false;
     bool NeedsInitialPairing() const;

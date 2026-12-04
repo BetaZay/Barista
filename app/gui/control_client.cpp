@@ -262,6 +262,23 @@ void ControlClient::Stop()
     if (m_operationPending) { m_stopAfterOperation = true; return; }
     Call("StopSession");
 }
+#ifdef Q_OS_WIN
+void ControlClient::CheckUpdateIdle(quint64 request)
+{
+    HostCall(this, "GetStatus", {}, [this, request](const HostReply& reply) {
+        const auto status = reply.result.toMap();
+        QString reason;
+        if (!reply.ok || status.value("running").typeId() != QMetaType::Bool ||
+            status.value("busy").typeId() != QMetaType::Bool)
+            reason = "Barista could not confirm the service is idle. Check Settings → Support and try again.";
+        else if (m_radioLease || m_operationPending || status.value("running").toBool() ||
+                 status.value("busy").toBool() || !status.value("windowsSessionId").toString().isEmpty() ||
+                 status.value("phase").toString() != "idle")
+            reason = "End the active Barista session before installing the update.";
+        emit UpdateIdleChecked(request, reason);
+    });
+}
+#endif
 void ControlClient::Call(const QString& method, const QVariantList& arguments)
 {
 #if defined(BARISTA_LINUX_CONTROL) || defined(Q_OS_WIN)
