@@ -63,6 +63,27 @@ remaining blocked at that stage. There is
 no module option to disable this behavior; `iwlwifi.lar_disable` was removed
 from the kernel years ago and is silently ignored.
 
+## GamePad subnet overlaps another network
+
+Barista uses `192.168.1.0/24` for the GamePad connection. The access point
+uses `192.168.1.10`, and its DHCP server offers the GamePad `192.168.1.11`.
+On native Linux, Barista warns before pairing or connecting if another active
+network overlaps that range. You can continue with the session.
+
+If the GamePad cannot connect or devices on your LAN become unreachable, check
+the other interfaces and main routing table with `ip -4 addr` and `ip -4 route`.
+If your VPN uses policy routing, also inspect `ip -4 rule` and
+`ip -4 route show table all`. The automatic check only reads the main table
+and active interface addresses.
+Temporarily disconnecting the overlapping network lets you test the GamePad
+connection on its own. If you need both networks, use a LAN or VPN range
+outside `192.168.1.0/24`. The support log identifies the warning as
+`NETWORK_SUBNET_CONFLICT`.
+
+On Windows, Barista runs the GamePad radio inside its Linux guest. The guest
+has its own routing table, so a Windows LAN using `192.168.1.0/24` can normally
+coexist with the GamePad connection.
+
 ## Radio blocks and firewalls
 
 Two host settings produce failures that look like Barista faults:
@@ -97,7 +118,6 @@ network interfaces. Barista uses UDP for all traffic listed below.
 | Outbound to GamePad | 50123 | Commands, from PC source port 50023 |
 | Outbound to GamePad | 50125 | Auxiliary protocol traffic, from PC source port 50025 |
 
-The default runtime addresses are PC `192.168.1.10` and GamePad `192.168.1.11`.
 DHCP also needs to work before the GamePad has an address. If outbound traffic
 is already allowed, additional outbound rules are unnecessary. Configure the
 firewall manager actually active on the machine; disabling UFW alone does not

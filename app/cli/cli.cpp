@@ -24,6 +24,7 @@
 #include <QUuid>
 #endif
 #ifdef BARISTA_LINUX_CONTROL
+#include "../gamepad_subnet_warning.h"
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -500,6 +501,9 @@ int Run(int argc, char** argv)
     interrupted = 0;
     std::signal(SIGINT, Interrupt);
     std::signal(SIGTERM, Interrupt);
+    const QString subnetWarning = GamePadSubnetWarning(interface.toStdString());
+    if (!subnetWarning.isEmpty())
+        error << "Warning [NETWORK_SUBNET_CONFLICT] " << subnetWarning << '\n' << Qt::flush;
     out << "Taking over " << interface << " for the GamePad. Polkit may request authorization.\n"
         << "Keep this terminal open. Ctrl+C or barista --stop ends the session.\n" << Qt::flush;
     QVariantList arguments{interface};

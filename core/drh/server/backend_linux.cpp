@@ -1,9 +1,11 @@
 #include "drh/server/interrupt.h"
 #include "drh/server/hostapd_output.h"
 #include "drh/server/hostapd_startup.h"
+#include "api/diagnostics.h"
 #include "api/types.h"
 #include "drh/encoder/media_streamer.h"
 #include "drh/server/session_backend.h"
+#include "drh/server/subnet_conflict.h"
 #include "drh/server/wifi_capabilities.h"
 
 #include "drh/pairing.h"
@@ -62,7 +64,6 @@ namespace
 constexpr std::string_view kHostapdControlPath = "/run/barista/hostapd";
 constexpr int kDefaultWpsPinTimeoutSeconds = 600;
 constexpr int kMaxWpsPinTimeoutSeconds = 3600;
-constexpr std::string_view kConsoleIp = "192.168.1.10";
 constexpr std::string_view kGamePadIp = "192.168.1.11";
 constexpr std::string_view kBroadcastIp = "192.168.1.255";
 constexpr uint16_t kSessionMtu = 1800;
@@ -1601,6 +1602,8 @@ private:
 	bool StartRuntimeNetwork(std::string& error)
 	{
 		StopDhcpServer();
+		if (FindGamePadSubnetConflict(m_ap_interface))
+			QueueStatus(std::string(barista::api::AdviceForDiagnostic("NETWORK_SUBNET_CONFLICT").summary));
 		if (!ConfigureRuntimeInterface(error))
 			return false;
 

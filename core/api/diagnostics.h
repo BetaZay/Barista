@@ -19,7 +19,7 @@ inline constexpr bool IsKnownDiagnosticCode(std::string_view code)
         "SERVICE_UNAVAILABLE", "AUTHORIZATION_DENIED", "SYSTEM_PREPARATION_STARTED",
         "SYSTEM_PREPARATION_SUCCEEDED", "SYSTEM_PREPARATION_FAILED",
         "SESSION_BUSY", "INVALID_REQUEST", "ENGINE_START_FAILED", "ENGINE_EXITED",
-        "ADAPTER_UNSUPPORTED", "ADAPTER_INSPECTION_FAILED", "ADAPTER_READY",
+        "ADAPTER_UNSUPPORTED", "ADAPTER_INSPECTION_FAILED", "ADAPTER_READY", "NETWORK_SUBNET_CONFLICT",
         "AP_START_FAILED", "AP_REGULATORY_BLOCKED", "PAIRING_CYCLE_STARTED", "PAIRING_READY",
         "PAIRING_RADIO_READY", "PAIRING_TIMEOUT", "PAIRING_SUCCEEDED",
         "GAMEPAD_SEARCH_STARTED", "GAMEPAD_ASSOCIATED", "GAMEPAD_CONNECTED",
@@ -58,6 +58,9 @@ inline constexpr DiagnosticAdvice AdviceForDiagnostic(std::string_view code)
         return {"Barista could not inspect the selected Wi-Fi adapter.", "Check that iw is installed and that the adapter is present, then select Check again."};
     if (code == "ADAPTER_READY")
         return {"The selected Wi-Fi adapter passed the capability check.", "No adapter change is needed."};
+    if (code == "NETWORK_SUBNET_CONFLICT")
+        return {"Another network overlaps the GamePad subnet (192.168.1.0/24).",
+            "You can continue. If the GamePad or other devices become unreachable, disconnect the overlapping network or VPN and try again."};
     if (code == "AP_START_FAILED")
         return {"The GamePad Wi-Fi network could not be started.", "Stop programs using this adapter, reconnect it if necessary, and try again."};
     if (code == "AP_REGULATORY_BLOCKED")
@@ -117,7 +120,7 @@ inline constexpr std::string_view DiagnosticSeverity(std::string_view code)
         code == "MEDIA_SEND_FAILED" || code == "CONTROLLER_UNAVAILABLE" ||
         code == "CONTROLLER_WRITE_FAILED" || code == "SYSTEM_PREPARATION_FAILED")
         return "error";
-    if (code == "SESSION_BUSY" || code == "INVALID_REQUEST" ||
+    if (code == "SESSION_BUSY" || code == "INVALID_REQUEST" || code == "NETWORK_SUBNET_CONFLICT" ||
         code == "PAIRING_TIMEOUT" || code == "GAMEPAD_DISCONNECTED" ||
         code == "MEDIA_CLIENT_DISCONNECTED" || code == "MEDIA_BACKPRESSURE")
         return "warning";

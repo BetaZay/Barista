@@ -24,6 +24,9 @@
 #include "update_checker.h"
 #include "support_export.h"
 #include "api/diagnostics.h"
+#ifdef BARISTA_LINUX_CONTROL
+#include "../gamepad_subnet_warning.h"
+#endif
 #include <QApplication>
 #include <QButtonGroup>
 #include <QTabBar>
@@ -1530,6 +1533,10 @@ bool Window::ConfirmWifi(bool pairing, const QString& interface)
     const QString country = m_country->text().trimmed().toUpper();
     if (!country.isEmpty())
         information += QString(" If the system is using the world regulatory domain, Barista will temporarily apply %1 system-wide and restore the prior setting when this session stops. Confirm %1 matches your physical location.").arg(country);
+#ifdef BARISTA_LINUX_CONTROL
+    const QString subnetWarning = barista::GamePadSubnetWarning(interface.toStdString());
+    if (!subnetWarning.isEmpty()) information += "\n\n" + subnetWarning;
+#endif
     warning.setInformativeText(information);
     auto* proceed = warning.addButton(pairing ? "Pair GamePad" : "Start",QMessageBox::AcceptRole);
     auto* cancel = warning.addButton(QMessageBox::Cancel);
