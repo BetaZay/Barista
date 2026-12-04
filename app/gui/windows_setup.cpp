@@ -249,7 +249,9 @@ void WindowsSetup::inspect()
     {
         if (!image.seed.isEmpty())
             page("Create the Linux environment",
-                 "Barista will download Ubuntu, create the environment on this PC, and set up its Linux service. Allow about 1 GB of downloads and 7 GiB of free disk space.",
+                 "Barista downloads Ubuntu to run its GamePad pairing software and Linux Wi-Fi drivers in the background. "
+                 "This lets your USB Wi-Fi adapter create the private network your GamePad joins.\n\n"
+                 "Allow about 1 GB of downloads and 7 GiB of free disk space.",
                  "Download and create", [this] { begin(SetupAction::ProvisionGuest); });
         else
             page("Linux environment unavailable", image.unavailableMessage(), "Check again", [this] { inspect(); });

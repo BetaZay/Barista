@@ -163,7 +163,7 @@ namespace BaristaSetup
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.Controls.Add(new Label { AutoSize = true, Text = "Barista " + Build.Version + " Setup", Font = new Font(Font.FontFamily, 16) });
-            status.Text = "On first launch, Barista downloads Ubuntu and prepares the Linux environment on this PC.";
+            status.Text = "On first launch, Barista downloads Ubuntu to run the Linux Wi-Fi drivers that let your USB adapter create a private network for the GamePad.";
             try
             {
                 installedProduct = Program.InstalledProduct();
