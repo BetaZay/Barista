@@ -191,9 +191,11 @@ int main(int argc, char** argv)
         CHECK(stage && heading && stage->isVisible() && stage->text() == "Step 1 of 3");
         CHECK(heading->text() == "Downloading Linux environment");
         CHECK(bar && percent && bar->isVisible() && !percent->isVisible() && bar->maximum() == 0);
+        fixture.progress({"Downloading Ubuntu", 1600000000LL, 3200000000LL, 1});
+        CHECK(bar->maximum() == 100 && bar->value() == 50 && percent->text() == "50%");
         fixture.progress({"Verifying the Ubuntu download", 0, 0, 2});
         CHECK(stage->text() == "Step 2 of 3" && heading->text() == "Creating Linux environment");
-        fixture.progress({"Installing Linux packages (78 of 125)", 78, 125, 3});
+        fixture.progress({"Unpacking Linux package 78 of 125", 78, 125, 3});
         CHECK(stage->text() == "Step 3 of 3" && heading->text() == "Setting up Barista in Linux");
         CHECK(bar->maximum() == 125 && bar->value() == 78 && percent->isVisible() && percent->text() == "62%");
         CHECK(bar->accessibleDescription().contains("78 of 125"));

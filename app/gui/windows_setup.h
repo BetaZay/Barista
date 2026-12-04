@@ -17,8 +17,8 @@ enum class SetupAction { EnableHypervisor, ProvisionGuest, InstallUsb, Initializ
 struct SetupProgress
 {
     QString message;
-    int value = 0;
-    int maximum = 0;
+    qint64 value = 0;
+    qint64 maximum = 0;
     int stage = 0;
 };
 struct SetupOperations

@@ -12,6 +12,7 @@
 #include <QSettings>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <limits>
 #include <memory>
 
 namespace barista::windows
@@ -53,7 +54,7 @@ struct SetupOutput
                 const auto object = QJsonDocument::fromJson(payload).object();
                 const auto message = object.value("message").toString().trimmed();
                 if (message.isEmpty()) continue;
-                progress({message, object.value("value").toInt(-1), object.value("maximum").toInt(0),
+                progress({message, object.value("value").toInteger(-1), object.value("maximum").toInteger(0),
                           object.value("stage").toInt(0)});
             }
             else if (!line.isEmpty())
@@ -209,12 +210,16 @@ void WindowsSetup::showProgress(const SetupProgress& step)
     m_body->setText(step.message);
     m_progress->setAccessibleDescription(step.message);
     const bool measured = step.maximum > 0 && step.value >= 0 && step.value <= step.maximum;
-    m_progress->setRange(0, measured ? step.maximum : 0);
     if (measured)
     {
-        m_progress->setValue(step.value);
-        m_percent->setText(QString::number(100LL * step.value / step.maximum) + '%');
+        const int percent = step.value == step.maximum ? 100 :
+            qMin(99, int(100.0 * step.value / step.maximum));
+        const bool scale = step.maximum > std::numeric_limits<int>::max();
+        m_progress->setRange(0, scale ? 100 : int(step.maximum));
+        m_progress->setValue(scale ? percent : int(step.value));
+        m_percent->setText(QString::number(percent) + '%');
     }
+    else m_progress->setRange(0, 0);
     m_percent->setVisible(measured);
 }
 
