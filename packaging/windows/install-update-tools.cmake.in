@@ -1,0 +1,4 @@
+set(BUILD_DIR "@PROJECT_BINARY_DIR@")
+include("@PROJECT_SOURCE_DIR@/.github/scripts/prepare-windows-verifier.cmake")
+list(TRANSFORM verifier_files PREPEND "${verifier_dir}/")
+file(COPY ${verifier_files} DESTINATION "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/runtime/update-tools")

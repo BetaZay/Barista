@@ -55,7 +55,15 @@ namespace BaristaSetup
         internal static uint Install(string path, IntPtr owner, bool quiet)
         {
             MsiSetInternalUI(quiet ? 0x202u : 3u, ref owner); // NONE|UACONLY or BASIC.
-            return MsiInstallProduct(path, "REBOOT=ReallySuppress");
+            string properties = "REBOOT=ReallySuppress";
+            string previous = InstalledProduct();
+            if (previous != null)
+            {
+                string app = RegisteredApp(previous);
+                if (app != null)
+                    properties += " INSTALL_ROOT=\"" + Directory.GetParent(Path.GetDirectoryName(app)).FullName + "\"";
+            }
+            return MsiInstallProduct(path, properties);
         }
 
         internal static string InstalledProduct()
@@ -89,16 +97,22 @@ namespace BaristaSetup
             return MsiConfigureProductEx(product, 0, 2, "REBOOT=ReallySuppress"); // INSTALLSTATE_ABSENT
         }
 
-        internal static void OpenInstalledApp()
+        private static string RegisteredApp(string product)
         {
             // Only the component registered by this exact per-machine product.
             StringBuilder path = new StringBuilder(32768);
             uint length = (uint)path.Capacity;
-            if (MsiGetComponentPathEx(Build.Product, Build.Component, null, 4, path, ref length) != 3)
-                throw new InvalidOperationException("Barista’s installed application could not be located.");
+            if (MsiGetComponentPathEx(product, Build.Component, null, 4, path, ref length) != 3) return null;
             string app = path.ToString();
             if (!System.IO.Path.IsPathRooted(app) || !String.Equals(System.IO.Path.GetFileName(app), "Barista.exe", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The registered Barista application path is invalid.");
+            return app;
+        }
+
+        internal static void OpenInstalledApp()
+        {
+            string app = RegisteredApp(Build.Product);
+            if (app == null) throw new InvalidOperationException("Barista’s installed application could not be located.");
             Process.Start(new ProcessStartInfo(app) { UseShellExecute = true, WorkingDirectory = System.IO.Path.GetDirectoryName(app) });
         }
 

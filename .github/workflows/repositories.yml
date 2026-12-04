@@ -90,6 +90,23 @@ jobs:
         run: python3 .github/scripts/repositories.py finalize
       - name: Complete approved Windows promotions
         run: python3 .github/scripts/repositories.py windows-stable
+      - name: Refresh Windows update notices after promotion
+        id: windows-notice
+        run: |
+          cp site/updates/windows-v1.json "$RUNNER_TEMP/previous-windows.json"
+          python3 .github/scripts/repositories.py windows-notice
+          if ! cmp -s "$RUNNER_TEMP/previous-windows.json" site/updates/windows-v1.json; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.windows-notice.outputs.changed == 'true'
+        with:
+          name: github-pages-windows
+          path: site
+      - uses: actions/deploy-pages@v4
+        if: steps.windows-notice.outputs.changed == 'true'
+        with:
+          artifact_name: github-pages-windows
       - name: Remove signing material
         if: always()
         run: |

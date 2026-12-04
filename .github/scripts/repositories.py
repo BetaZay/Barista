@@ -93,6 +93,31 @@ def windows_installers(windows):
     return (windows, windows["setup"]) if "setup" in windows else (windows,)
 
 
+def windows_notice(records):
+    """Advertise only releases that users of either Windows edition can install."""
+    required = {"build.json", "build.json.asc", WINDOWS_MSI, WINDOWS_MSI + ".asc",
+                WINDOWS_SETUP, WINDOWS_SETUP + ".asc"}
+    channels = {}
+    for release in records:
+        tag = re.fullmatch(r"(build-|v)(" + PATTERN + ")", release["tag_name"])
+        if not tag or release["draft"] or release["prerelease"] != (tag[1] == "build-"):
+            continue
+        if not required <= {a["name"] for a in release["assets"] if a["state"] == "uploaded"}:
+            continue
+        channel = "preview" if release["prerelease"] else "stable"
+        if channel not in channels or version(tag[2]) > version(channels[channel]["version"]):
+            channels[channel] = {"version": tag[2]}
+    return {"schema": 1, "channels": channels}
+
+
+def write_windows_notice(records):
+    path = Path("site/updates/windows-v1.json")
+    notice = windows_notice(records)
+    write_json(path, notice)
+    sign(path)
+    return notice
+
+
 def verify_windows(directory, manifest):
     for installer in windows_installers(manifest["windows"]):
         package = directory / installer["file"]
@@ -396,6 +421,7 @@ def prepare():
             sign(alias, armor=False).rename(str(alias) + ".sig")
     (site / "updates").mkdir()
     write_json(site / "updates/v1.json", notice)
+    windows = write_windows_notice(records)
     if any(p.is_symlink() for p in site.rglob("*")):
         raise ValueError("Pages artifact contains a symlink")
     if sum(p.stat().st_size for p in site.rglob("*") if p.is_file()) > 900 * 1024 * 1024:
@@ -413,6 +439,11 @@ def prepare():
         run("gh", "release", "create", "windows-intent-" + windows_request, "--target", builds[windows_request]["source"],
             "--prerelease", "--latest=false", "--title", "Windows promotion intent " + windows_request,
             "--notes", "Approved promotion of the archived Windows installer to its matching Stable release.")
+    # A Linux-only build may be newer than the last Windows Preview.
+    # Keep that Windows release downloadable without growing the Linux repositories.
+    windows_preview = windows["channels"].get("preview")
+    if windows_preview:
+        keep.add(windows_preview["version"])
     write_json(Path("cleanup.json"), sorted(set(builds) - keep, key=version))
 
 
@@ -529,4 +560,5 @@ def finish_windows_promotions():
 
 
 if __name__ == "__main__":
-    {"prepare": prepare, "finalize": finalize, "windows-stable": finish_windows_promotions}[sys.argv[1]]()
+    {"prepare": prepare, "finalize": finalize, "windows-stable": finish_windows_promotions,
+     "windows-notice": lambda: write_windows_notice(releases())}[sys.argv[1]]()

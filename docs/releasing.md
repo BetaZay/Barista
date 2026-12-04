@@ -33,6 +33,13 @@ without implementing that transition.
 
 ## Windows CI and releases
 
+The publisher signs `updates/windows-v1.json` with the existing Barista GPG
+key. Stable and Preview independently advertise their latest public release
+with both Windows installers, both signatures, and the signed build manifest.
+A completed Windows Stable promotion refreshes the feed in the same run.
+Linux-only releases can advance while Windows stays on its last complete build.
+The Windows packages include the public key and a checksum-pinned GnuPG verifier.
+
 Continuous builds Windows x64 on code-changing PRs, the merge queue, and pushes
 to `experiment/windows` and `main`. A manual Continuous run also builds it.
 The Linux guest job creates a first-launch seed from the tested Debian package,

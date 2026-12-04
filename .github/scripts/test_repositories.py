@@ -112,6 +112,20 @@ class RepositoryTests(unittest.TestCase):
 
 
 class WindowsReleaseTests(unittest.TestCase):
+    def test_update_notice_requires_a_complete_published_release_per_channel(self):
+        files = ["Barista.msi", "Barista.msi.asc", "BaristaSetup.exe", "BaristaSetup.exe.asc",
+                 "build.json", "build.json.asc"]
+        def release(tag, files=files, draft=False):
+            return {"tag_name": tag, "draft": draft, "prerelease": tag.startswith("build-"),
+                    "assets": [{"name": name, "state": "uploaded"} for name in files]}
+
+        self.assertEqual(repositories.windows_notice([release("v0.1.9", [])])["channels"], {})
+        records = [release("v0.1.9"), release("v0.1.10", files[:-1]), release("build-0.1.11"),
+                   release("build-0.1.12", draft=True), release("build-0.1.13", files[:2]),
+                   release("build-0.1.2"), release("windows-intent-0.1.99")]
+        self.assertEqual(repositories.windows_notice(records)["channels"],
+                         {"stable": {"version": "0.1.9"}, "preview": {"version": "0.1.11"}})
+
     @patch.dict(os.environ, {"GH_REPO": "test/Barista"})
     @patch("repositories.run")
     def test_partial_stable_upload(self, run):

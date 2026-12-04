@@ -4,6 +4,10 @@ The native Qt frontend controls the Linux radio backend through the installed Wi
 
 ## Local packages
 
+Windows supports in-app updates under **Settings → About**. To uninstall,
+reopen **BaristaSetup.exe** and choose **Uninstall**, or use Windows Installed
+apps. [Windows update channels and removal](updates.md#windows-x64)
+
 For **online setup**, run `BaristaSetup.exe` to install the native app, its QEMU runtime and the setup seed for that release. Open Barista and choose **Download and create**. The setup window shows progress while Barista fetches the pinned Ubuntu image, checks its SHA-256, and installs the Linux backend and its dependencies from the Ubuntu snapshot. Allow about 1 GB of downloads on first setup. The app boots the finished disk to verify it and keeps it on the PC for later launches. You can cancel setup and reopen Barista to try again. The installer uses the .NET Framework supplied with Windows 11. [Windows runtime](https://learn.microsoft.com/en-us/dotnet/framework/install/on-windows-and-server#windows-11)
 
 For **offline setup**, open `Barista.msi` directly, then open Barista from Start. The MSI contains the Windows frontend, CLI, service worker, QEMU and a ready-to-boot Ubuntu system disk. Windows Installer registers the worker as an on-demand LocalService service. The separate host-only development package supports radio discovery and diagnostics.

@@ -9,6 +9,29 @@ as the selected tested Preview.
 
 ## Availability
 
+### Windows x64
+
+Open **Settings → About** and choose **Stable** or **Preview**. Barista checks
+daily unless you turn off automatic checks. Use **Check for updates** to check
+immediately. Choose the offered update to download it. Barista verifies the
+channel notice, release manifest, and installer using the Barista signing key
+and checks the installer checksum. When ready, end any GamePad session and
+choose **Close Barista and install**. Windows Installer upgrades the app and
+service. Barista reopens after a successful upgrade.
+
+Online installations receive the online installer. Barista builds the Linux
+guest for the new release at first launch. Offline installations receive the
+MSI with its guest disk included. Settings and saved GamePad pairings survive
+an upgrade. Windows updates become available when a signed Windows release
+is published on the selected channel.
+
+To remove either edition, reopen **BaristaSetup.exe** and choose **Uninstall**,
+or select **Barista → Uninstall** in Windows **Settings → Apps → Installed apps**.
+Windows removes the application, service, and packaged or generated Linux
+environment. GamePad profiles remain available for a future installation.
+
+### Linux
+
 The signed Preview repositories are live. Stable becomes available when a
 tested Preview build is promoted. Do not import an unverified key or disable
 signature checks to work around an unavailable repository.

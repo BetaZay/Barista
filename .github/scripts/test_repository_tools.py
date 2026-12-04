@@ -160,6 +160,9 @@ echo test > %{buildroot}/usr/share/barista/test
                              "sha256": repositories.digest(dist / "BaristaSetup.exe")})
             self.assertFalse(list(Path("site").rglob("*.msi")))
             self.assertFalse(list(Path("site").rglob("*.exe")))
+            windows_feed = Path("site/updates/windows-v1.json")
+            real_run("gpg", "--verify", str(windows_feed) + ".asc", str(windows_feed))
+            self.assertEqual(json.loads(windows_feed.read_text())["channels"], {"preview": {"version": "0.1.123"}})
             bad_dir = root / "bad-setup"
             shutil.copytree(store / "build-0.1.123", bad_dir)
             (bad_dir / "BaristaSetup.exe").write_bytes(b"damaged")
@@ -246,6 +249,9 @@ echo test > %{buildroot}/usr/share/barista/test
             self.assertTrue((store / "v0.1.123/BaristaSetup.exe.asc").is_file())
             self.assertFalse((store / "v0.1.123/BaristaSetup.exe").exists())
             repositories.finish_windows_promotions()
+            refreshed = repositories.write_windows_notice(repositories.releases())
+            self.assertEqual(refreshed["channels"]["stable"], {"version": "0.1.123"})
+            real_run("gpg", "--verify", str(windows_feed) + ".asc", str(windows_feed))
             self.assertFalse(lost_upload_responses)
             repositories.promote_windows("0.1.123")  # All uploaded assets are reused.
             self.assertNotIn("windows-intent-0.1.123", records)
