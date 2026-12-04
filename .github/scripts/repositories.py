@@ -61,6 +61,10 @@ def digest(path):
     return value.hexdigest()
 
 
+def valid_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 
@@ -80,23 +84,32 @@ def read_manifest(directory):
         raise ValueError("Archive is missing a supported target")
     if "windows" in manifest:
         win = manifest["windows"]
-        if win["file"] != WINDOWS_MSI or not all(re.fullmatch("[0-9a-f]{64}", win[key])
-                                                 for key in ("sha256", "guest_sha256")):
+        if not isinstance(win, dict):
             raise ValueError("Invalid Windows archive record")
-        if "setup" in win and (win["setup"]["file"] != WINDOWS_SETUP or
-                               not re.fullmatch("[0-9a-f]{64}", win["setup"]["sha256"])):
-            raise ValueError("Invalid Windows setup archive record")
+        if "file" in win:  # Historical MSI-only or dual-installer archive.
+            if (win["file"] != WINDOWS_MSI or not valid_sha256(win.get("sha256"))
+                    or not valid_sha256(win.get("guest_sha256"))):
+                raise ValueError("Invalid Windows MSI archive record")
+        elif "setup" not in win or not valid_sha256(win.get("seed_sha256")):
+            raise ValueError("Invalid Windows online archive record")
+        if "setup" in win:
+            setup = win["setup"]
+            if (not isinstance(setup, dict) or setup.get("file") != WINDOWS_SETUP
+                    or not valid_sha256(setup.get("sha256"))):
+                raise ValueError("Invalid Windows setup archive record")
     return manifest
 
 
 def windows_installers(windows):
-    return (windows, windows["setup"]) if "setup" in windows else (windows,)
+    if "file" in windows:
+        yield windows
+    if "setup" in windows:
+        yield windows["setup"]
 
 
 def windows_notice(records):
-    """Advertise only releases that users of either Windows edition can install."""
-    required = {"build.json", "build.json.asc", WINDOWS_MSI, WINDOWS_MSI + ".asc",
-                WINDOWS_SETUP, WINDOWS_SETUP + ".asc"}
+    """Advertise releases with a published online installer and its verification files."""
+    required = {"build.json", "build.json.asc", WINDOWS_SETUP, WINDOWS_SETUP + ".asc"}
     channels = {}
     for release in records:
         tag = re.fullmatch(r"(build-|v)(" + PATTERN + ")", release["tag_name"])
@@ -184,34 +197,33 @@ def validate_setup_executable(path):
         raise ValueError("Windows setup must be a PE32+ x64 executable")
 
 
-def windows_input(number, source, *, legacy_msi_only=False):
+def windows_input(number, source, *, archived_windows=None):
     if os.environ.get("WINDOWS_PREVIEW") != "true":
         return None
     directory = Path("dist")
-    package = directory / WINDOWS_MSI
-    if not 0 < package.stat().st_size < 2 * 1024**3:
-        raise ValueError("The MSI must fit in one GitHub Release asset (under 2 GiB)")
     meta = json.loads((directory / "windows-build.json").read_text(encoding="utf-8-sig"))
-    checksum = digest(package)
-    if (meta["version"] != number or meta["source"] != source or meta["msi_sha256"] != checksum
-            or not re.fullmatch("[0-9a-f]{64}", meta["guest_sha256"])):
-        raise ValueError("Windows CI metadata does not match this build")
-    properties = dict(line.split("\t", 1) for line in run("msiinfo", "export", str(package), "Property").splitlines()[3:])
-    if (properties.get("ProductName") != "Barista" or properties.get("ProductVersion") != number
-            or properties.get("UpgradeCode", "").upper() != "{B5D551E3-4526-44E6-893E-A71355CB6A7F}"):
-        raise ValueError("Unexpected Windows product identity or MSI version")
-    windows = {"file": WINDOWS_MSI, "sha256": checksum, "guest_sha256": meta["guest_sha256"]}
     setup = directory / WINDOWS_SETUP
-    if legacy_msi_only and not setup.exists() and "setup_sha256" not in meta:
-        return windows
-    if not setup.is_file() or "setup_sha256" not in meta:
-        raise ValueError("Missing Windows setup executable or its CI hash")
+    if meta.get("version") != number or meta.get("source") != source:
+        raise ValueError("Windows CI metadata does not match this build")
+    if archived_windows and archived_windows.get("file") == WINDOWS_MSI:
+        # Only a retry of an already signed MSI archive uses the old CI format.
+        has_setup = "setup" in archived_windows
+        if (meta.get("guest_sha256") != archived_windows["guest_sha256"]
+                or setup.exists() != has_setup or ("setup_sha256" in meta) != has_setup):
+            raise ValueError("Published version is immutable; Windows rerun metadata differs")
+        for item in windows_installers(archived_windows):
+            path = directory / item["file"]
+            key = "msi_sha256" if path.name == WINDOWS_MSI else "setup_sha256"
+            if meta.get(key) != item["sha256"] or not path.is_file() or digest(path) != item["sha256"]:
+                raise ValueError("Published version is immutable; Windows rerun artifacts differ")
+        return archived_windows
+    if not setup.is_file():
+        raise ValueError("Missing Windows setup executable")
     validate_setup_executable(setup)
-    setup_hash = digest(setup)
-    if setup_hash != meta["setup_sha256"]:
-        raise ValueError("Windows CI metadata does not match the setup executable")
-    windows["setup"] = {"file": WINDOWS_SETUP, "sha256": setup_hash}
-    return windows
+    checksum = digest(setup)
+    if meta.get("setup_sha256") != checksum or not valid_sha256(meta.get("seed_sha256")):
+        raise ValueError("Windows CI metadata does not match this build")
+    return {"setup": {"file": WINDOWS_SETUP, "sha256": checksum}, "seed_sha256": meta["seed_sha256"]}
 
 
 def archive(existing):
@@ -233,8 +245,7 @@ def archive(existing):
     if previous and not previous["draft"]:
         download_linux(number, destination)
         old = verify_archive(destination, linux_only=True)
-    legacy = old is not None and "windows" in old and "setup" not in old["windows"]
-    windows = windows_input(number, source, legacy_msi_only=legacy)
+    windows = windows_input(number, source, archived_windows=old.get("windows") if old else None)
     if windows:
         unsigned.update({item["file"]: item["sha256"] for item in windows_installers(windows)})
     if old is not None:
@@ -287,7 +298,7 @@ def archive(existing):
         run("gh", "release", "delete", tag, "--yes")
     notes = f"Tested build {number} from {source}. Install Linux packages through the Preview repository."
     if windows:
-        notes += " The Windows online setup, offline MSI, and their GPG signatures are attached."
+        notes += " The Windows online setup and its GPG signature are attached."
     run("gh", "release", "create", tag, "--target", source, "--draft", "--prerelease",
         "--title", "Preview " + number, "--notes", notes)
     run("gh", "release", "upload", tag, *map(str, sorted(release_files)))
@@ -500,8 +511,7 @@ def promote_windows(number):
 
 
 def upload_windows(stable, directory, windows):
-    # Make every verification file available before its binary. The online
-    # entry point is the last asset exposed, after its offline MSI is available.
+    # Make every verification file available before exposing the installer.
     payloads = {item["file"]: item["sha256"] for item in windows_installers(windows)}
     missing = []
     for name in ["build.json", "build.json.asc", *(name + ".asc" for name in payloads), *payloads]:

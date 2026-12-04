@@ -2,7 +2,7 @@
 
 The native Qt frontend controls the Linux radio backend through the installed Windows service. Select the dedicated USB Wi-Fi adapter in Settings, set the country where you operate it, and use the normal pairing screen. Built-in PCIe Wi-Fi appears in the inventory. This backend can forward USB adapters.
 
-## Local packages
+## Installing on Windows
 
 Windows supports in-app updates under **Settings → About**. To uninstall,
 reopen **BaristaSetup.exe** and choose **Uninstall**, or use Windows Installed
@@ -15,8 +15,6 @@ For **online setup**, run `BaristaSetup.exe`, open Barista, and choose **Downloa
 3. **Setting up Barista in Linux** installs the service and wireless drivers, then starts the service to check that it responds.
 
 The detail beneath the current step shows what is happening. A percentage appears when setup can measure that operation. You can cancel setup and reopen Barista to try again. The installer uses the .NET Framework supplied with Windows 11. [Windows runtime](https://learn.microsoft.com/en-us/dotnet/framework/install/on-windows-and-server#windows-11)
-
-For **offline setup**, open `Barista.msi` directly, then open Barista from Start. The MSI contains the Windows frontend, CLI, service worker, QEMU and a ready-to-boot Ubuntu system disk. Windows Installer registers the worker as an on-demand LocalService service. The separate host-only development package supports radio discovery and diagnostics.
 
 On **first launch**, Barista checks Windows Hypervisor Platform and offers USB support for a dedicated adapter. If Windows needs a restart, restart when convenient, then reopen Barista. The Windows service creates the private GamePad state on first use, boots the Linux backend, checks that its radio engine is ready, and shuts the guest down. Existing pairing data is reused. The radio is selected and shared when you start a GamePad session.
 
@@ -49,7 +47,7 @@ pair, start, status and stop requests over virtio serial. It writes pairing data
 64 MiB state disk per Windows account. The packaged Ubuntu system disk is ephemeral.
 `--status` reports host readiness when the guest is idle. `--check-guest` exercises the Linux status path. `--initialize-guest` runs the installed service's per-account first-launch check with the radio disconnected.
 
-The offline package can include the signed x64 usbipd-win 5.3.0 installer. **Settings → Support → Set up USB support** reuses a compatible installation or installs the upstream USB server and driver with Windows elevation. Barista applies no custom firewall rules. The upstream installer creates an inbound rule for local subnets. Setup leaves all devices unshared on a fresh installation. [Upstream release and sources](https://github.com/dorssel/usbipd-win/releases/tag/v5.3.0)
+The online installer includes the signed x64 usbipd-win 5.3.0 installer. **Settings → Support → Set up USB support** reuses a compatible installation or installs the upstream USB server and driver with Windows elevation. Barista applies no custom firewall rules. The upstream installer creates an inbound rule for local subnets. Setup leaves all devices unshared on a fresh installation. [Upstream release and sources](https://github.com/dorssel/usbipd-win/releases/tag/v5.3.0)
 
 ## Cemu on Windows
 
@@ -139,13 +137,13 @@ cpack --config build-win-offline/CPackConfig.cmake -C Release -G ZIP -B build-wi
 
 Pass `-DBARISTA_USBIPD_MSI=<path to usbipd-win_5.3.0_x64.msi>` to include the optional dependency. CMake checks the upstream SHA-256. For an MSI, use CMake 3.30+ and WiX 4 with its matching UI extension, then select `-G WIX` in the CPack command. Continuous builds the guest from the same run's Linux package, cold-boots it, runs the Windows native tests, checks the MSI contents, and exercises installation and removal. Pairing, WHPX playback and driver qualification use physical Windows hardware. [Windows CI and releases](releasing.md#windows-ci-and-releases)
 
-## Rebuild the offline fixture
+## Build an offline fixture for local testing
 
-For a release candidate, use the Debian package built and tested from the same
-commit as the Windows binaries. Take the base image digest and Ubuntu APT
-snapshot from the [guest workflow](../.github/workflows/windows-guest.yml).
-For example, with `$deb` set to the package path and `$debVersion` to its full
-Debian version (including `-1`), the release path can also run locally.
+To test a guest disk locally, use the Debian package built and tested from the
+same commit as the Windows binaries. Set `$deb` to the package path and
+`$debVersion` to its full Debian version (including `-1`). Take the base image
+digest and Ubuntu APT snapshot from the pinned provisioning configuration.
+[Guest image and APT snapshot](../packaging/windows/guest/base.json)
 
 ```powershell
 python scripts/windows-guest-smoke.py --base C:/images/noble.img --sha256 $digest --package $deb --package-version $debVersion --apt-snapshot $snapshot --gamepad-qp 28 --output build-win-offline/guest/provision --standalone build-win-offline/guest/guest.qcow2

@@ -132,7 +132,7 @@ QString WindowsUpdater::name(File file) const
 {
     if (file == File::Feed) return "windows-v1.json";
     if (file == File::Manifest) return "build.json";
-    return m_source.online ? "BaristaSetup.exe" : "Barista.msi";
+    return m_useSetup ? "BaristaSetup.exe" : "Barista.msi";
 }
 
 bool WindowsUpdater::createStage()
@@ -400,7 +400,10 @@ void WindowsUpdater::verified(File file)
         return;
     }
     const auto windows = manifest.value("windows").toObject();
-    const auto installer = m_source.online ? windows.value("setup").toObject() : windows;
+    // Historical dual releases can update an offline installation in place.
+    // New releases use setup for every installation.
+    m_useSetup = m_source.online || !windows.contains("file");
+    const auto installer = m_useSetup ? windows.value("setup").toObject() : windows;
     const auto digest = installer.value("sha256").toString();
     static const QRegularExpression checksum(R"(\A[0-9a-f]{64}\z)");
     if (manifest.value("version").toString() != m_version || installer.value("file").toString() != name(File::Installer) ||
@@ -426,7 +429,7 @@ bool WindowsUpdater::LaunchInstaller()
     QProcess process;
     process.setProgram(system + "/WindowsPowerShell/v1.0/powershell.exe");
     process.setArguments({"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-WindowStyle","Hidden",
-                          "-File",helper,"-Directory",m_stage,"-Kind",m_source.online ? "online" : "offline",
+                          "-File",helper,"-Directory",m_stage,"-Kind",m_useSetup ? "online" : "offline",
                           "-AppPid",QString::number(QCoreApplication::applicationPid())});
     process.setWorkingDirectory(system);
     if (!process.startDetached()) { fail("Windows could not start the update installer."); return false; }

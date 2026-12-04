@@ -1,10 +1,8 @@
 param(
-    [Parameter(Mandatory)][string]$Msi,
     [Parameter(Mandatory)][string]$OnlineMsi,
     [Parameter(Mandatory)][string]$Provision,
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Build,
-    [Parameter(Mandatory)][string]$Guest,
     [Parameter(Mandatory)][string]$Qemu,
     [Parameter(Mandatory)][string]$Usbipd,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
@@ -12,7 +10,6 @@ param(
     [Parameter(Mandatory)][string]$Manifest
 )
 $ErrorActionPreference = 'Stop'
-$Msi = (Resolve-Path -LiteralPath $Msi).Path
 $info = Get-Content -LiteralPath "$Build/build-info"
 if ($info.Count -ne 2 -or $info[0] -cne "version=$Version" -or $info[1] -cne "revision=$Source") {
     throw 'CMake build-info does not match the version and commit requested by Continuous'
@@ -24,8 +21,7 @@ function Read-MsiColumn([string]$sql) {
     while ($record = $view.Fetch()) { $record.StringData(1) }
     [void]$view.Close()
 }
-# Stream the embedded cabinet members. Checking the staging directory alone
-# would accept a stale or incomplete MSI. The guest is over a gigabyte.
+# Read the embedded cabinet members to verify what users actually receive.
 function Get-CabinetSha256([string]$path, [string]$member) {
     $process = [Diagnostics.Process]::new()
     $process.StartInfo.FileName = "$env:ProgramFiles/7-Zip/7z.exe"
@@ -49,6 +45,10 @@ $expected = [ordered]@{
     'CM_FP_runtime.usb.usbipd_win.msi' = $Usbipd
     'CM_FP_runtime.update_tools.barista.gpg' = "$PSScriptRoot/../../packaging/windows/barista.gpg"
     'CM_FP_runtime.update_tools.apply_update.ps1' = "$PSScriptRoot/../../packaging/windows/apply-update.ps1"
+    'CM_FP_runtime.qemu.qemu_img.exe' = "$Qemu/qemu-img.exe"
+    'CM_FP_runtime.provision.recipe.json' = "$Provision/recipe.json"
+    'CM_FP_runtime.provision.seed.iso' = "$Provision/seed.iso"
+    'CM_FP_runtime.provision.provision_guest.ps1' = "$PSScriptRoot/../../packaging/windows/provision-guest.ps1"
 }
 $online = (Resolve-Path -LiteralPath $OnlineMsi).Path
 $setupPath = (Resolve-Path -LiteralPath $Setup).Path
@@ -57,7 +57,7 @@ $recipe = Get-Content -LiteralPath "$Provision/recipe.json" -Raw | ConvertFrom-J
 if ($recipe.seedSha256 -cne $seedDigest -or $recipe.version -cne $Version -or $recipe.source -cne $Source) {
     throw 'Provisioning recipe does not match the packaged version, source and seed'
 }
-$productCodes = foreach ($path in $Msi, $online) {
+function Assert-OnlineMsi([string]$path) {
     $db = $installer.OpenDatabase($path, 0)
     $upgradeFamily = '{B5D551E3-4526-44E6-893E-A71355CB6A7F}'
     if ((Read-MsiColumn "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductName'") -cne 'Barista' -or
@@ -106,30 +106,17 @@ $productCodes = foreach ($path in $Msi, $online) {
         if ("CM_FP_runtime.update_tools.$member" -notin $updateFiles) { throw "Missing updater dependency: $member" }
     }
 
-    if ($path -eq $online) {
-        if ($files -match '\.qcow2$') { throw 'Online package must not contain a guest disk' }
-        $remove = Read-MsiColumn 'SELECT `FileName` FROM `RemoveFile`' | ForEach-Object { ($_ -split '\|')[-1] }
-        if ("guest-$seedDigest.qcow2" -notin $remove) { throw 'Online package must remove its generated guest' }
-        $specific = @{
-            'CM_FP_runtime.qemu.qemu_img.exe' = "$Qemu/qemu-img.exe"
-            'CM_FP_runtime.provision.recipe.json' = "$Provision/recipe.json"
-            'CM_FP_runtime.provision.seed.iso' = "$Provision/seed.iso"
-            'CM_FP_runtime.provision.provision_guest.ps1' = "$PSScriptRoot/../../packaging/windows/provision-guest.ps1"
-        }
-    } else {
-        if ('seed.iso' -in $files) { throw 'Offline package unexpectedly contains an online provisioning seed' }
-        $specific = @{ 'CM_FP_runtime.guest.qcow2' = $Guest }
-    }
-    foreach ($entry in ($expected + $specific).GetEnumerator()) {
+    if ($files -match '\.qcow2$') { throw 'Online package must not contain a guest disk' }
+    $remove = Read-MsiColumn 'SELECT `FileName` FROM `RemoveFile`' | ForEach-Object { ($_ -split '\|')[-1] }
+    if ("guest-$seedDigest.qcow2" -notin $remove) { throw 'Online package must remove its generated guest' }
+    foreach ($entry in $expected.GetEnumerator()) {
         $payload = Get-CabinetSha256 $path $entry.Key
         if ($payload -ne (Get-FileHash -LiteralPath $entry.Value).Hash) { throw "Packaged bytes differ for $($entry.Key)" }
-        if ($entry.Key -eq 'CM_FP_runtime.guest.qcow2') { $guestDigest = $payload }
         Write-Host "$($entry.Key) $payload"
     }
-    Read-MsiColumn "SELECT ``Value`` FROM ``Property`` WHERE ``Property``='ProductCode'"
 }
-if ($productCodes.Count -ne 2 -or $productCodes[0] -eq $productCodes[1]) { throw 'MSI variants must have different ProductCodes' }
 
+Assert-OnlineMsi $online
 $assembly = [Reflection.Assembly]::LoadFile($setupPath)
 $embedded = $assembly.GetManifestResourceStream('BaristaSetup.BaristaOnline.msi')
 if (!$embedded) { throw 'BaristaSetup.exe is missing its embedded online MSI' }
@@ -139,7 +126,6 @@ if ($embeddedHash -cne (Get-FileHash -LiteralPath $online).Hash) { throw 'Setup 
 [ordered]@{
     version = $Version
     source = $Source.ToLowerInvariant()
-    guest_sha256 = $guestDigest
-    msi_sha256 = (Get-FileHash -LiteralPath $Msi).Hash.ToLowerInvariant()
+    seed_sha256 = $seedDigest
     setup_sha256 = (Get-FileHash -LiteralPath $Setup).Hash.ToLowerInvariant()
 } | ConvertTo-Json | Set-Content -LiteralPath $Manifest -Encoding utf8NoBOM

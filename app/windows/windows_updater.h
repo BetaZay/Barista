@@ -53,6 +53,7 @@ private:
     QPointer<QProcess> m_process;
     QFile m_output;
     QCryptographicHash m_hash{QCryptographicHash::Sha256};
+    bool m_useSetup = false;
     bool m_busy = false, m_report = false, m_ready = false;
 };
 }

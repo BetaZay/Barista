@@ -302,7 +302,7 @@ jobs:
             'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 apt-utils rpm createrepo-c gnupg pacman-package-manager makepkg libarchive-tools zstd file binutils msitools && python3 -m unittest discover -s .github/scripts -p test_repository_tools.py'
 
   windows-guest:
-    name: Windows offline guest
+    name: Windows guest provisioning
     needs: [changes, deb]
     if: needs.changes.outputs.build == 'true'
     uses: ./.github/workflows/windows-guest.yml

@@ -1,4 +1,4 @@
-name: Windows offline guest
+name: Windows guest provisioning
 
 on:
   workflow_call:
@@ -50,27 +50,18 @@ jobs:
         run: |
           /usr/bin/python3 scripts/windows-guest-smoke.py seed --package "$BARISTA_DEB" \
             --version "$BARISTA_VERSION" --source "$GITHUB_SHA" --output "$RUNNER_TEMP/windows-provision"
-      - name: Build and boot the offline guest using the first-launch seed
+      - name: Build and boot a guest using the first-launch seed
         run: |
           recipe="$RUNNER_TEMP/windows-provision/recipe.json"
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/noble.img" "$(jq -er .baseUrl "$recipe")"
           /usr/bin/python3 scripts/windows-guest-smoke.py \
             --base "$RUNNER_TEMP/noble.img" --sha256 "$(jq -er .baseSha256 "$recipe")" \
             --seed "$RUNNER_TEMP/windows-provision/seed.iso" --package-version "$DEB_VERSION" \
-            --output "$RUNNER_TEMP/guest-build" --standalone "$RUNNER_TEMP/windows-guest/guest.qcow2"
-          cd "$RUNNER_TEMP/windows-guest"
-          sha256sum guest.qcow2 | tee guest.qcow2.sha256
+            --output "$RUNNER_TEMP/guest-build" --standalone "$RUNNER_TEMP/test-guest.qcow2"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-provision
           path: ${{ runner.temp }}/windows-provision/
-          if-no-files-found: error
-          retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-guest
-          path: ${{ runner.temp }}/windows-guest/
-          compression-level: 0
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@v4

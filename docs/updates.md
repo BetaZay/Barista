@@ -19,13 +19,13 @@ and checks the installer checksum. When ready, end any GamePad session and
 choose **Close Barista and install**. Windows Installer upgrades the app and
 service. Barista reopens after a successful upgrade.
 
-Online installations receive the online installer. Barista builds the Linux
-guest for the new release at first launch. Offline installations receive the
-MSI with its guest disk included. Settings and saved GamePad pairings survive
-an upgrade. Windows updates become available when a signed Windows release
-is published on the selected channel.
+Windows releases provide `BaristaSetup.exe`. On first launch after the upgrade,
+Barista uses the new release's provisioning files to prepare the Linux guest.
+Settings and saved GamePad pairings survive the upgrade. If you used an older
+offline MSI and its updater expects another MSI, run `BaristaSetup.exe` from
+the new release once. Subsequent updates use the online installer.
 
-To remove either edition, reopen **BaristaSetup.exe** and choose **Uninstall**,
+To remove Barista, reopen **BaristaSetup.exe** and choose **Uninstall**,
 or select **Barista → Uninstall** in Windows **Settings → Apps → Installed apps**.
 Windows removes the application, service, and packaged or generated Linux
 environment. GamePad profiles remain available for a future installation.

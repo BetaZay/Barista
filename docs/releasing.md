@@ -34,8 +34,8 @@ without implementing that transition.
 ## Windows CI and releases
 
 The publisher signs `updates/windows-v1.json` with the existing Barista GPG
-key. Stable and Preview independently advertise their latest public release
-with both Windows installers, both signatures, and the signed build manifest.
+key. Each channel advertises its latest public release containing
+`BaristaSetup.exe`, `build.json` and their detached signatures.
 A completed Windows Stable promotion refreshes the feed in the same run.
 Linux-only releases can advance while Windows stays on its last complete build.
 The Windows packages include the public key and a checksum-pinned GnuPG verifier.
@@ -45,22 +45,22 @@ to `experiment/windows` and `main`. A manual Continuous run also builds it.
 The Linux guest job creates a first-launch seed from the tested Debian package,
 installs it into a pinned Ubuntu image and cold-boots a network-isolated smoke
 test. Windows CI packages the same seed with the native app and QEMU in
-`BaristaSetup.exe`. It packages the finished disk in the separate offline
-`Barista.msi`. The Windows runner verifies both installers, installs the online
-edition, upgrades to the offline edition, and checks service removal. Where WHPX
-is available it also boots the installed service with a fresh profile. Both jobs
-feed **CI required**. Download the `package-windows` Actions artifact to test
-the installer before publication. A physical GamePad, wireless driver behavior
+`BaristaSetup.exe`. The Windows runner checks the embedded MSI and verifies
+that setup installs the service and preserves the GamePad profile on removal.
+Where WHPX is available, the runner also provisions and starts a fresh guest.
+Both jobs feed **CI required**. The `package-windows` Actions artifact contains
+`BaristaSetup.exe` and the publisher's input metadata, `windows-build.json`.
+Run the executable to test the installer before publication. A physical GamePad, wireless driver behavior
 and sustained playback still require a hardware test.
 
 1. For the first Windows Preview, set the repository variable
    `BARISTA_WINDOWS_PREVIEW_ENABLED=true` when the installer is ready. The
    existing protected Linux publisher and its OpenPGP signing subkey must also
    be enabled. Run a new full Continuous build on `main` to allocate a fresh
-   version. Its `build-X.Y.N` release contains `BaristaSetup.exe` for online
-   setup, `Barista.msi` for offline installation, `build.json`, and detached
-   `.asc` signatures for all three. The signed manifest binds both installers
-   and the guest disk to the source commit and workflow run.
+   version. The Windows files in its `build-X.Y.N` release are
+   `BaristaSetup.exe`, `BaristaSetup.exe.asc`, `build.json` and `build.json.asc`.
+   The signed manifest records the installer and provisioning seed hashes,
+   source commit and workflow run.
 2. Test the downloaded Preview installer on Windows. To promote it, run
    **Package repositories** on `main` and enter the version in
    `promote_windows` (for example, `0.1.123`). The matching Linux Stable
@@ -68,24 +68,23 @@ and sustained playback still require a hardware test.
    Leaving `promote_windows` empty keeps an ordinary Linux promotion Linux-only.
 3. The matching `vX.Y.N` release receives the tested Preview files. Promotion
    verifies the signed Preview, checks the Stable tag's source commit, and copies
-   the verification files and MSI before uploading the online launcher. Interrupted promotions retain
+   the manifest and signatures before uploading the installer. Interrupted promotions retain
    a `windows-intent-X.Y.N` tag for the next publisher run. Existing matching
    assets are reused. A conflicting asset stops promotion. The publisher needs
    permission to attach assets to that Stable release and clean up its intent.
 
-Both installers are distributed through GitHub Releases. Windows users can verify the GPG
-signatures with the published Barista key. These initial installers use detached
-OpenPGP signatures, so Windows may display an unknown publisher. [Key and fingerprint](updates.md#manual-setup)
+Download the four Windows files from the same GitHub release. Import the published
+Barista key and check its fingerprint, then run the following commands in the
+download directory. Windows may display an unknown publisher because Barista
+uses detached OpenPGP signatures. [Key and fingerprint](updates.md#manual-setup)
 
 ```powershell
-gpg --verify .\Barista.msi.asc .\Barista.msi
 gpg --verify .\BaristaSetup.exe.asc .\BaristaSetup.exe
 gpg --verify .\build.json.asc .\build.json
-(Get-FileHash -Algorithm SHA256 .\Barista.msi).Hash
+(Get-FileHash -Algorithm SHA256 .\BaristaSetup.exe).Hash
 ```
 
-Compare the final hash with `windows.sha256` in the verified manifest. The
-online installer hash is recorded in `windows.setup.sha256`. The executable
+Compare the final hash with `windows.setup.sha256` in the verified manifest. The executable
 contains its own Windows package. Its Ubuntu image URL, SHA-256 and APT snapshot
 are fixed when the first-launch seed is built. Promotion preserves these inputs.
 

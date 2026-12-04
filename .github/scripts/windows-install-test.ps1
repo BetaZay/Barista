@@ -1,13 +1,11 @@
 param(
-    [Parameter(Mandatory)][string]$Msi,
     [Parameter(Mandatory)][string]$OnlineMsi,
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Version
 )
 $ErrorActionPreference = 'Stop'
-$Msi = (Resolve-Path -LiteralPath $Msi).Path
 $OnlineMsi = (Resolve-Path -LiteralPath $OnlineMsi).Path
-$out = Split-Path -Parent $Msi
+$out = Split-Path -Parent $OnlineMsi
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This machine-wide install test requires a disposable GitHub-hosted Windows runner'
 }
@@ -86,29 +84,16 @@ try {
         [IO.File]::WriteAllText($generated, 'test')
     }
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
-    Invoke-Installer '/i' $Msi 'windows-install-upgrade.log'
-    $installed = $Msi
-    $offlineArp = Assert-RemovalRegistration $Msi
-    if (Test-Path -LiteralPath $onlineArp) { throw 'Upgrade left a stale Installed apps entry' }
-    if ((Test-Path -LiteralPath $generated) -or (Test-Path -LiteralPath "$runtime/provision") -or
-        !(Test-Path -LiteralPath "$runtime/guest.qcow2" -PathType Leaf)) {
-        throw 'Upgrade from online to offline did not replace the provisioned guest cleanly'
-    }
-    if ($whpx) {
-        & $cli --initialize-guest
-        if ($LASTEXITCODE) { throw 'Installed Barista service could not initialize the GamePad profile' }
-    } else { Write-Host 'Guest initialization skipped on this runner because WHPX is unavailable.' }
-    # Reopening the online setup EXE can remove either registered edition.
     Invoke-Setup '--uninstall-only'
     $installed = $null
-    if ((Test-Path -LiteralPath $offlineArp) -or (Test-Path -LiteralPath $shortcutPath) -or
-        (Test-Path -LiteralPath $runtime)) { throw 'Offline uninstall left an entry, shortcut or runtime' }
+    if ((Test-Path -LiteralPath $onlineArp) -or (Test-Path -LiteralPath $shortcutPath) -or
+        (Test-Path -LiteralPath $runtime)) { throw 'Online uninstall left an entry, shortcut or runtime' }
     Invoke-Setup '--install-only'
     $installed = $OnlineMsi
     $onlineArp = Assert-RemovalRegistration $OnlineMsi
     [IO.File]::WriteAllText($generated, 'test')
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
-    Invoke-Setup '--uninstall-only'
+    Invoke-Installer '/x' $OnlineMsi 'windows-install-remove.log'
     $installed = $null
     if ((Test-Path -LiteralPath $onlineArp) -or (Test-Path -LiteralPath $shortcutPath) -or
         (Test-Path -LiteralPath $runtime)) { throw 'Online uninstall left an entry, shortcut or runtime' }

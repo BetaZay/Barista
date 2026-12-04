@@ -149,6 +149,18 @@ void WindowsSignedUpdateTests(const QString& verifier, const QString& fixturePat
         updater.Cancel();
         Require(!QFileInfo::exists(source.stageRoot), "Clean cancelled stage and empty parent");
 
+        serve(tag+"build.json","standard");
+        files.remove(tag+"Barista.msi");
+        files.remove(tag+"Barista.msi.asc");
+        check();
+        download();
+        Require(ready == "0.1.11" && requests.contains(tag+"BaristaSetup.exe.asc") &&
+                !requests.contains(tag+"Barista.msi"), "Verify standard setup on either installed edition. " + status);
+        updater.Cancel();
+        Require(!QFileInfo::exists(source.stageRoot), "Clean the standard setup stage");
+        serve(tag+"build.json","manifest");
+        serve(tag+"Barista.msi","offline");
+
         files[asset].append("changed");
         check();
         download();

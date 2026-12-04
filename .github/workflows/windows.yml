@@ -1,4 +1,4 @@
-name: Windows installers
+name: Windows online installer
 
 on:
   workflow_call:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   package:
-    name: Build and test the x64 installers
+    name: Build and test Barista Setup for x64
     runs-on: windows-2022
     timeout-minutes: 180
     defaults:
@@ -27,10 +27,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-guest
-          path: build/guest
       - name: Prepare Windows dependencies
         run: ./.github/scripts/windows-tools.ps1 -Tools "$env:RUNNER_TEMP/barista-tools"
       - uses: actions/download-artifact@v4
@@ -45,24 +41,15 @@ jobs:
           $devShell = "$vs/Common7/Tools/Launch-VsDevShell.ps1"
           & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           "BARISTA_VS_DEVSHELL=$devShell" >> $env:GITHUB_ENV
-          $guest = (Resolve-Path build/guest/guest.qcow2).Path
-          python .github/scripts/windows-guest-input.py build/guest "$env:BARISTA_QEMU/qemu-img.exe" $env:BARISTA_VERSION
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DBARISTA_BUILD_ENGINE=OFF "-DBARISTA_VERSION=$env:BARISTA_VERSION" "-DBARISTA_WINDOWS_GUEST=$guest" "-DBARISTA_WINDOWS_QEMU=$env:BARISTA_QEMU" "-DBARISTA_USBIPD_MSI=$env:BARISTA_USBIPD_MSI"
+          $provision = (Resolve-Path build/provision).Path
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DBARISTA_BUILD_ENGINE=OFF "-DBARISTA_VERSION=$env:BARISTA_VERSION" "-DBARISTA_WINDOWS_PROVISION=$provision" "-DBARISTA_WINDOWS_QEMU=$env:BARISTA_QEMU" "-DBARISTA_USBIPD_MSI=$env:BARISTA_USBIPD_MSI"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel 4
       - name: Run native Release tests
         run: ctest --test-dir build -C Release --output-on-failure --parallel 4 --timeout 180 --no-tests=error
-      - name: Build the offline installer
-        run: |
-          & $env:BARISTA_VS_DEVSHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          cpack --config build/CPackConfig.cmake -C Release -G WIX -B dist -D "CPACK_WIX_EXECUTABLE=$env:BARISTA_WIX" -D CPACK_WIX_SKIP_WIX_UI_EXTENSION=ON -D "CPACK_WIX_CUSTOM_XMLNS=ui=http://wixtoolset.org/schemas/v4/wxs/ui" -D "CPACK_WIX_EXTENSIONS=$env:BARISTA_WIX_UI"
       - name: Build and test the online installer
         run: |
           & $env:BARISTA_VS_DEVSHELL -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          $provision = (Resolve-Path build/provision).Path
-          cmake -S . -B build "-DBARISTA_WINDOWS_GUEST=" "-DBARISTA_WINDOWS_PROVISION=$provision"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cpack --config build/CPackConfig.cmake -C Release -G WIX -B dist -D "CPACK_WIX_EXECUTABLE=$env:BARISTA_WIX" -D CPACK_WIX_SKIP_WIX_UI_EXTENSION=ON -D "CPACK_WIX_CUSTOM_XMLNS=ui=http://wixtoolset.org/schemas/v4/wxs/ui" -D "CPACK_WIX_EXTENSIONS=$env:BARISTA_WIX_UI"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.github/scripts/build-windows-setup.ps1 -Msi dist/BaristaOnline.msi -Version $env:BARISTA_VERSION -Output dist/BaristaSetup.exe
@@ -71,15 +58,14 @@ jobs:
           if ($verified.ExitCode -ne 0) { throw "Barista Setup rejected the CI installer ($($verified.ExitCode))" }
       - name: Verify installer contents and build identity
         run: |
-          ./.github/scripts/windows-verify-msi.ps1 -Msi dist/Barista.msi -OnlineMsi dist/BaristaOnline.msi -Provision build/provision -Setup dist/BaristaSetup.exe -Build build -Guest build/guest/guest.qcow2 -Qemu $env:BARISTA_QEMU -Usbipd $env:BARISTA_USBIPD_MSI -Version $env:BARISTA_VERSION -Source $env:GITHUB_SHA -Manifest dist/windows-build.json
+          ./.github/scripts/windows-verify-msi.ps1 -OnlineMsi dist/BaristaOnline.msi -Provision build/provision -Setup dist/BaristaSetup.exe -Build build -Qemu $env:BARISTA_QEMU -Usbipd $env:BARISTA_USBIPD_MSI -Version $env:BARISTA_VERSION -Source $env:GITHUB_SHA -Manifest dist/windows-build.json
       - name: Install through Barista Setup and uninstall on the disposable runner
-        run: ./.github/scripts/windows-install-test.ps1 -Msi dist/Barista.msi -OnlineMsi dist/BaristaOnline.msi -Setup dist/BaristaSetup.exe -Version $env:BARISTA_VERSION
+        run: ./.github/scripts/windows-install-test.ps1 -OnlineMsi dist/BaristaOnline.msi -Setup dist/BaristaSetup.exe -Version $env:BARISTA_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: package-windows
           path: |
             dist/BaristaSetup.exe
-            dist/Barista.msi
             dist/windows-build.json
           if-no-files-found: error
           compression-level: 0

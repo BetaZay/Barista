@@ -24,10 +24,9 @@ On Linux, real GamePad connections require **a compatible 5 GHz Wi-Fi adapter**.
 Barista temporarily takes over the selected adapter, so use Ethernet or a
 second adapter if you also need Internet access.
 
-Windows x64 builds offer online and offline installers. With online setup,
-Barista downloads Ubuntu and builds the Linux environment on your PC before
-the dashboard opens. The offline MSI includes a ready-built guest. Both support
-a dedicated USB Wi-Fi adapter. The TP-Link Nano has been
+On Windows x64, run `BaristaSetup.exe`. On first launch Barista downloads
+Ubuntu and builds the Linux environment on your PC before the dashboard
+opens. GamePad connections use a dedicated USB Wi-Fi adapter. The TP-Link Nano has been
 tested with a real GamePad and Windows Cemu. macOS supports the portable UI
 and core. [Windows setup](docs/windows-experiment.md) · [Wi-Fi compatibility](docs/hardware.md)
 
