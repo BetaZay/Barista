@@ -53,6 +53,24 @@ Both jobs feed **CI required**. The `package-windows` Actions artifact contains
 Run the executable to test the installer before publication. A physical GamePad, wireless driver behavior
 and sustained playback still require a hardware test.
 
+The provisioning recipe carries two hashes. `seedSha256` verifies the exact
+installer payload. `backendId` identifies the Linux environment that payload
+creates. The Debian build fingerprints the tested Linux backend independently
+of its release number and source revision. The guest build combines that result
+with the Ubuntu image, APT snapshot and guest provisioning inputs. Windows
+reuses the installed disk when `backendId` matches across releases.
+For reproducible local builds, set `QT_RCC_SOURCE_DATE_OVERRIDE=1` before
+building in a fresh checkout, as CI does for Qt resources. In WSL, point
+`cpack -B` at a Linux filesystem to keep Unix file permissions, then copy the
+finished DEB to Windows.
+
+For upgrades from a local installer that predates `backendId`, keep its tested
+DEB, `seed.iso` and `recipe.json`. On the Linux packaging machine, pass the old
+DEB to `windows-guest-build-inputs.py --legacy-package` and the directory
+containing that ISO and recipe to `windows-guest-smoke.py seed --legacy-provision`.
+The new installer can then migrate that exact disk if its Linux backend and
+provisioning inputs match. Subsequent upgrades use `backendId` directly.
+
 1. For the first Windows Preview, set the repository variable
    `BARISTA_WINDOWS_PREVIEW_ENABLED=true` when the installer is ready. The
    existing protected Linux publisher and its OpenPGP signing subkey must also

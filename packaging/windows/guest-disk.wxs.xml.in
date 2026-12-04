@@ -1,0 +1,13 @@
+<CPackWiXPatch>
+    <CPackWiXFragment Id="CM_DP_runtime">
+        <Component Id="BaristaGuestDisk" Guid="@disk_guid@">
+            <RegistryValue Id="BaristaGuestRegistration" Root="HKLM" Key="Software\Barista\Environments"
+                Name="@backend_id@" Value="1" Type="integer" KeyPath="yes"/>
+            <RemoveFile Id="BaristaProvisionedGuest" Name="guest-@backend_id@.qcow2" On="uninstall"/>
+            @migrate_legacy_disks@
+        </Component>
+    </CPackWiXFragment>
+    <CPackWiXFragment Id="#PRODUCTFEATURE">
+        <ComponentRef Id="BaristaGuestDisk"/>
+    </CPackWiXFragment>
+</CPackWiXPatch>

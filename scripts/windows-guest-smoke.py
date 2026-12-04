@@ -11,11 +11,12 @@ import shutil
 import socket
 import subprocess
 import sys
-import tarfile
 import tempfile
 import uuid
 
 import pycdlib
+
+from windows_guest_identity import UnprovenPackage, backend_id, file_digest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,10 +71,39 @@ def make_seed(output, engine=None, gamepad_qp=None, package=None, version=None, 
     image.close()
 
 
+def seed_backend_id(seed, recipe, witness, work):
+    """Verify and fingerprint the files actually present on a provisioning ISO."""
+    if file_digest(seed) != recipe["seedSha256"]:
+        raise ValueError(f"seed digest differs from {seed.parent / 'recipe.json'}")
+    iso = pycdlib.PyCdlib()
+    iso.open(str(seed))
+    try:
+        walked = list(iso.walk(rr_path="/"))
+        if len(walked) != 1 or walked[0][1] or set(walked[0][2]) != {"user-data", "meta-data", "barista.deb"}:
+            raise ValueError("unrecognized files in provisioning seed")
+        config_file = io.BytesIO()
+        iso.get_file_from_iso_fp(config_file, rr_path="/user-data")
+        header, data = config_file.getvalue().split(b"\n", 1)
+        if header != b"#cloud-config":
+            raise ValueError("expected cloud-config in the tested seed")
+        meta = io.BytesIO()
+        iso.get_file_from_iso_fp(meta, rr_path="/meta-data")
+        package = work / "seed-package.deb"
+        with package.open("wb") as stream:
+            iso.get_file_from_iso_fp(stream, rr_path="/barista.deb")
+        return backend_id(recipe, json.loads(data), json.loads(meta.getvalue()), package, witness)
+    finally:
+        iso.close()
+
+
 def build_provision_seed(argv):
     parser = argparse.ArgumentParser(prog=f"{Path(__file__).name} seed",
                                      description="Create the Windows provisioning seed from the tested Linux DEB.")
     parser.add_argument("--package", required=True, type=Path)
+    parser.add_argument("--build-inputs", required=True, type=Path,
+                        help="native build witness from windows-guest-build-inputs.py")
+    parser.add_argument("--legacy-provision", type=Path, action="append", default=[],
+                        help="old provisioning directory whose exact seed may qualify for migration")
     parser.add_argument("--version", required=True, help="Barista application version")
     parser.add_argument("--source", required=True, help="full source commit of the tested package")
     parser.add_argument("--output", required=True, type=Path, help="new directory for seed.iso and recipe.json")
@@ -98,21 +128,26 @@ def build_provision_seed(argv):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         work = Path(temporary)
-        with tempfile.TemporaryFile(dir=work) as contents:
-            subprocess.run(["dpkg-deb", "--fsys-tarfile", package], stdout=contents, check=True)
-            contents.seek(0)
-            with tarfile.open(fileobj=contents, mode="r:") as archive:
-                build_info = archive.extractfile("./usr/share/barista/build-info").read().decode().splitlines()
-        if f"version={args.version}" not in build_info or f"revision={args.source}" not in build_info:
-            parser.error("packaged build-info differs from the release version or source commit")
         payload = work / "provision"
         payload.mkdir()
         seed = payload / "seed.iso"
         make_seed(seed, gamepad_qp=pins["gamepadQp"], package=package, version=package_version, snapshot=pins["aptSnapshot"])
-        with seed.open("rb") as stream:
-            seed_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        recipe = {**pins, "seedSha256": seed_digest, "version": args.version, "source": args.source,
+        recipe = {**pins, "seedSha256": file_digest(seed), "version": args.version, "source": args.source,
                   "packageVersion": package_version}
+        witness = json.loads(args.build_inputs.read_text(encoding="utf-8"))
+        recipe["backendId"] = seed_backend_id(seed, recipe, witness, work)
+        compatible = set()
+        for legacy in args.legacy_provision:
+            old = json.loads((legacy / "recipe.json").read_text(encoding="utf-8"))
+            try:
+                old_backend = seed_backend_id(legacy / "seed.iso", old, witness, work)
+            except UnprovenPackage:
+                print(f"Skipping {legacy}: no matching native package witness.", flush=True)
+                continue
+            if old_backend == recipe["backendId"]:
+                compatible.add(old["seedSha256"])
+        if compatible:
+            recipe["compatibleSeedSha256"] = sorted(compatible)
         (payload / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
         payload.rename(output)
 

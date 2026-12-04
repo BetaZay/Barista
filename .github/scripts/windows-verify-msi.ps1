@@ -47,14 +47,15 @@ $expected = [ordered]@{
     'CM_FP_runtime.update_tools.apply_update.ps1' = "$PSScriptRoot/../../packaging/windows/apply-update.ps1"
     'CM_FP_runtime.qemu.qemu_img.exe' = "$Qemu/qemu-img.exe"
     'CM_FP_runtime.provision.recipe.json' = "$Provision/recipe.json"
-    'CM_FP_runtime.provision.seed.iso' = "$Provision/seed.iso"
+    'CM_FP_runtime.provision.backend_seed.iso' = "$Provision/seed.iso"
     'CM_FP_runtime.provision.provision_guest.ps1' = "$PSScriptRoot/../../packaging/windows/provision-guest.ps1"
 }
 $online = (Resolve-Path -LiteralPath $OnlineMsi).Path
 $setupPath = (Resolve-Path -LiteralPath $Setup).Path
 $seedDigest = (Get-FileHash -LiteralPath "$Provision/seed.iso").Hash.ToLowerInvariant()
 $recipe = Get-Content -LiteralPath "$Provision/recipe.json" -Raw | ConvertFrom-Json
-if ($recipe.seedSha256 -cne $seedDigest -or $recipe.version -cne $Version -or $recipe.source -cne $Source) {
+if ($recipe.backendId -cnotmatch '^[0-9a-f]{64}$' -or $recipe.seedSha256 -cne $seedDigest -or
+    $recipe.version -cne $Version -or $recipe.source -cne $Source) {
     throw 'Provisioning recipe does not match the packaged version, source and seed'
 }
 function Assert-OnlineMsi([string]$path) {
@@ -77,8 +78,18 @@ function Assert-OnlineMsi([string]$path) {
         }
     }
     [void]$upgrades.Close()
-    if (!$removesPrevious -or 'RemoveExistingProducts' -notin @(Read-MsiColumn 'SELECT `Action` FROM `InstallExecuteSequence`')) {
-        throw 'MSI must remove an earlier or same-version Barista product during upgrade'
+    $sequence = @{}
+    $actions = $db.OpenView('SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`')
+    [void]$actions.Execute()
+    while ($row = $actions.Fetch()) { $sequence[$row.StringData(1)] = $row.IntegerData(2) }
+    [void]$actions.Close()
+    $previousRoot = Read-MsiColumn 'SELECT `Name` FROM `RegLocator` WHERE `Signature_`=''FindInstallLocation'''
+    if ($previousRoot -cne 'InstallLocation' -or $sequence.FindRelatedProducts -ge $sequence.AppSearch) {
+        throw 'MSI must find the previous Barista product before looking up its installation directory'
+    }
+    if (!$removesPrevious -or !$sequence.InstallExecute -or $sequence.RemoveExistingProducts -le $sequence.InstallExecute -or
+        $sequence.RemoveExistingProducts -ge $sequence.InstallFinalize) {
+        throw 'The incoming guest must be registered before previous-product removal, inside the upgrade transaction'
     }
     if ('Barista' -notin @(Read-MsiColumn 'SELECT `Name` FROM `ServiceInstall`') -or
         'Barista' -notin @(Read-MsiColumn 'SELECT `Name` FROM `ServiceControl`')) {
@@ -107,8 +118,37 @@ function Assert-OnlineMsi([string]$path) {
     }
 
     if ($files -match '\.qcow2$') { throw 'Online package must not contain a guest disk' }
-    $remove = Read-MsiColumn 'SELECT `FileName` FROM `RemoveFile`' | ForEach-Object { ($_ -split '\|')[-1] }
-    if ("guest-$seedDigest.qcow2" -notin $remove) { throw 'Online package must remove its generated guest' }
+    $diskName = "guest-$($recipe.backendId).qcow2"
+    $cleanup = $db.OpenView('SELECT `Component_`, `FileName`, `DirProperty`, `InstallMode` FROM `RemoveFile`')
+    [void]$cleanup.Execute()
+    $diskRemovals = @(while ($row = $cleanup.Fetch()) {
+        $name = ($row.StringData(2) -split '\|')[-1]
+        if ($row.StringData(3) -ceq 'CM_DP_runtime' -and $name -like '*.qcow2') {
+            if ($row.StringData(1) -cne 'BaristaGuestDisk' -or $row.IntegerData(4) -ne 2) {
+                throw "Invalid uninstall ownership for $name"
+            }
+            $name
+        }
+    })
+    [void]$cleanup.Close()
+    if ($diskRemovals.Count -ne 1 -or $diskRemovals[0] -cne $diskName) {
+        throw 'Guest uninstall must target exactly the installed backend'
+    }
+    $legacy = @($recipe.compatibleSeedSha256 | Where-Object { $_ -and $_ -cne $recipe.backendId })
+    if ('MoveFile' -in @(Read-MsiColumn 'SELECT `Name` FROM `_Tables`')) {
+        $moves = $db.OpenView('SELECT `Component_`, `SourceName`, `DestName`, `SourceFolder`, `DestFolder`, `Options` FROM `MoveFile`')
+        [void]$moves.Execute()
+        $migrated = @(while ($row = $moves.Fetch()) {
+            if ($row.StringData(1) -cne 'BaristaGuestDisk' -or ($row.StringData(3) -split '\|')[-1] -cne $diskName -or
+                $row.StringData(4) -cne 'CM_DP_runtime' -or $row.StringData(5) -cne 'CM_DP_runtime' -or
+                $row.IntegerData(6) -ne 1) { throw 'Invalid legacy guest migration' }
+            # SourceName in MoveFile stores the long filename directly.
+            $row.StringData(2)
+        })
+        [void]$moves.Close()
+    } else { $migrated = @() }
+    $expectedMoves = @($legacy | ForEach-Object { "guest-$_.qcow2" })
+    if (Compare-Object $migrated $expectedMoves -CaseSensitive) { throw 'Legacy migrations differ from the verified seeds in the recipe' }
     foreach ($entry in $expected.GetEnumerator()) {
         $payload = Get-CabinetSha256 $path $entry.Key
         if ($payload -ne (Get-FileHash -LiteralPath $entry.Value).Hash) { throw "Packaged bytes differ for $($entry.Key)" }

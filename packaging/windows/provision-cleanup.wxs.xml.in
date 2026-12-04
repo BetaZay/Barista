@@ -1,6 +1,6 @@
 <CPackWiXPatch>
-    <CPackWiXFragment Id="CM_CP_runtime.provision.seed.iso">
-        <RemoveFile Id="BaristaProvisionedGuest" Directory="CM_DP_runtime" Name="guest-@seed_hash@.qcow2" On="uninstall"/>
+    <CPackWiXFragment Id="@seed_component@">
+        @legacy_disk_cleanup@
         <RemoveFile Id="BaristaProvisionLock" Name="build.lock" On="uninstall"/>
         <RemoveFile Id="BaristaUbuntuImage" Name="ubuntu.img" On="uninstall"/>
         <RemoveFile Id="BaristaUbuntuPartial" Name="download.partial" On="uninstall"/>

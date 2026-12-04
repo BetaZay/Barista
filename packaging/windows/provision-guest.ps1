@@ -249,7 +249,7 @@ function Get-VerifiedBase([string]$Url, [string]$Hash, [long]$BaseBytes) {
     } finally { [IO.File]::Delete($partial) }
 }
 
-function Start-ProvisionBoot([string]$Stage) {
+function Start-ProvisionBoot([string]$Stage, [string]$SeedName) {
     $serial = "$Stage-result.txt"
     $report = Join-Path $WorkDir $serial
     [IO.File]::Delete($report)
@@ -260,7 +260,7 @@ function Start-ProvisionBoot([string]$Stage) {
         '-monitor', 'none', '-no-reboot', '-drive', 'file=overlay.qcow2,if=virtio,format=qcow2,discard=unmap',
         '-serial', "file:$Stage-console.log", '-serial', "file:$serial")
     if ($Stage -eq 'prepare') {
-        $arguments += @('-drive', 'file=seed.iso,media=cdrom,readonly=on', '-nic', 'user,model=virtio-net-pci')
+        $arguments += @('-drive', "file=$SeedName,media=cdrom,readonly=on", '-nic', 'user,model=virtio-net-pci')
         $timeout = 5400
         $status = 'Starting Ubuntu to install Barista and the Wi-Fi drivers'
         $guestProgress = New-GuestProgress
@@ -284,11 +284,21 @@ function Install-BaristaGuest([string]$WorkDir) {
     $Qemu = Join-Path $QemuDir 'qemu-system-x86_64.exe'
     $imageTool = Join-Path $QemuDir 'qemu-img.exe'
     $recipe = [IO.File]::ReadAllText((Join-Path $WorkDir 'recipe.json')) | ConvertFrom-Json
-    if ($recipe.seedSha256 -notmatch '\A[0-9a-f]{64}\z' -or $recipe.baseSha256 -notmatch '\A[0-9a-f]{64}\z' -or
+    if ($recipe.seedSha256 -isnot [string] -or $recipe.seedSha256 -notmatch '\A[0-9a-f]{64}\z' -or
+        $recipe.baseSha256 -isnot [string] -or $recipe.baseSha256 -notmatch '\A[0-9a-f]{64}\z' -or
         $recipe.baseUrl -cnotmatch '\Ahttps://cloud-images\.ubuntu\.com/releases/[a-z0-9./_-]+\.img\z') {
         throw 'Invalid Ubuntu provisioning recipe. Repair the Barista installation.'
     }
-    $final = Join-Path $runtime ("guest-" + $recipe.seedSha256.ToLowerInvariant() + '.qcow2')
+    $backendId = $recipe.seedSha256.ToLowerInvariant()
+    $seedName = 'seed.iso'
+    if ($null -ne $recipe.PSObject.Properties['backendId']) {
+        $backendId = $recipe.backendId
+        $seedName = 'backend-seed.iso'
+        if ($backendId -isnot [string] -or $backendId -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw 'Invalid Linux backend identity. Repair the Barista installation.'
+        }
+    }
+    $final = Join-Path $runtime "guest-$backendId.qcow2"
     $base = Join-Path $WorkDir 'ubuntu.img'
     $overlay = Join-Path $WorkDir 'overlay.qcow2'
     $candidate = Join-Path $WorkDir 'candidate.qcow2'
@@ -296,7 +306,7 @@ function Install-BaristaGuest([string]$WorkDir) {
     try {
         if ([IO.File]::Exists($final)) { Write-SetupProgress 3 'The Linux environment is ready.'; return }
         Write-SetupProgress 1 'Looking for a saved Ubuntu download.'
-        if (!(Test-MatchingHash (Join-Path $WorkDir 'seed.iso') $recipe.seedSha256)) {
+        if (!(Test-MatchingHash (Join-Path $WorkDir $seedName) $recipe.seedSha256)) {
             throw 'The Barista seed failed SHA-256 verification. Repair the Barista installation.'
         }
         if (![IO.File]::Exists($imageTool) -or ![IO.File]::Exists($Qemu)) { throw 'Repair Barista to restore the bundled QEMU tools.' }
@@ -309,7 +319,7 @@ function Install-BaristaGuest([string]$WorkDir) {
             Get-VerifiedBase $recipe.baseUrl $recipe.baseSha256 $recipe.baseBytes
             Write-SetupProgress 2 'Creating the virtual disk.'
             $null = Invoke-SetupTool $imageTool @('create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', 'ubuntu.img', 'overlay.qcow2', '16G') 120 'Creating the Linux disk'
-            Start-ProvisionBoot 'prepare'
+            Start-ProvisionBoot 'prepare' $seedName
             Start-ProvisionBoot 'check'
             Write-SetupProgress 3 'Saving the Linux disk.'
             $null = Invoke-SetupTool $imageTool @('convert', '-p', '-c', '-f', 'qcow2', '-O', 'qcow2', 'overlay.qcow2', 'candidate.qcow2') 1800 'Saving the Linux environment' -ImageProgress

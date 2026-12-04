@@ -38,15 +38,15 @@ try {
     foreach ($name in 'qemu-img.exe', 'qemu-system-x86_64.exe') {
         [IO.File]::WriteAllText((Join-Path $QemuDir $name), '')
     }
-    $seed = Join-Path $WorkDir 'seed.iso'
+    $seed = Join-Path $WorkDir 'backend-seed.iso'
     $base = Join-Path $WorkDir 'ubuntu.img'
     [IO.File]::WriteAllText($seed, 'release seed')
     [IO.File]::WriteAllText($base, 'ubuntu base')
-    $recipe = @{ baseSha256 = (Get-FileHash $base).Hash; seedSha256 = (Get-FileHash $seed).Hash
+    $recipe = @{ baseSha256 = (Get-FileHash $base).Hash; seedSha256 = (Get-FileHash $seed).Hash; backendId = 'b' * 64
         baseUrl = 'https://cloud-images.ubuntu.com/releases/noble/release-20261017/test.img'; version = '1.2.3' }
     $recipePath = Join-Path $WorkDir 'recipe.json'
     [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
-    $final = Join-Path $root ('guest-' + $recipe.seedSha256.ToLowerInvariant() + '.qcow2')
+    $final = Join-Path $root ('guest-' + $recipe.backendId + '.qcow2')
 
     # Replay cloud-init's actual APT/dpkg line formats, including partial serial writes and early configuration.
     $trace = Join-Path $WorkDir 'test-console.log'
@@ -99,6 +99,8 @@ try {
         } elseif ($Executable.EndsWith('qemu-system-x86_64.exe')) {
             $fixture.boots++
             $stage = if ($Arguments -contains 'user,model=virtio-net-pci') { 'prepare' } else { 'check' }
+            $expectedSeed = if ($null -ne $recipe.PSObject.Properties['backendId']) { 'backend-seed.iso' } else { 'seed.iso' }
+            if ($stage -eq 'prepare' -and ($Arguments -notcontains "file=$expectedSeed,media=cdrom,readonly=on")) { throw 'Unexpected provisioning seed.' }
             if ($stage -eq 'check' -and (($Arguments -notcontains 'none') -or ($Arguments -like '*seed.iso*'))) { throw 'Unexpected offline boot arguments.' }
             if ($fixture.stage -ne $stage) {
                 [IO.File]::WriteAllText((Join-Path $WorkDir "$stage-result.txt"), "BARISTA $stage OK")
@@ -139,12 +141,46 @@ try {
         throw 'Provisioning did not report three ordered stages and measured download bytes.'
     }
     $boots = $fixture.boots
+    [IO.File]::WriteAllText($seed, 'repackaged seed for the same backend')
+    $recipe.seedSha256 = (Get-FileHash $seed).Hash
+    $recipe.version = '1.2.4'
+    [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
     Install-BaristaGuest $WorkDir
     if ($fixture.boots -ne $boots -or $fixture.downloads -ne 3 -or [IO.File]::ReadAllText($final) -ne 'standalone guest' -or
         [IO.File]::Exists($base) -or [IO.File]::Exists((Join-Path $WorkDir 'overlay.qcow2'))) { throw 'Cache, retry or publication regression.' }
-    [IO.File]::Delete($final)
+    # Preserve the previous disk on failure. A different backend needs a new disk.
+    $recipe.backendId = 'd' * 64
+    [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
     [IO.File]::WriteAllText($seed, 'changed')
     Assert-Failure { Install-BaristaGuest $WorkDir } 'seed failed SHA-256'
+    if (![IO.File]::Exists($final)) { throw 'Failed provisioning removed the previous guest.' }
+    $recipe.seedSha256 = (Get-FileHash $seed).Hash
+    [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
+    Install-BaristaGuest $WorkDir
+    if ($fixture.downloads -ne 4 -or $fixture.boots -ne $boots + 2 -or
+        ![IO.File]::Exists((Join-Path $root ('guest-' + $recipe.backendId + '.qcow2')))) {
+        throw 'A backend update did not provision its own disk.'
+    }
+    foreach ($invalidId in '../guest', $null, '', ('A' * 64)) {
+        $recipe.backendId = $invalidId
+        [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
+        Assert-Failure { Install-BaristaGuest $WorkDir } 'Invalid Linux backend identity'
+    }
+    $recipe.Remove('backendId')
+    $legacy = Join-Path $root ('guest-' + $recipe.seedSha256.ToLowerInvariant() + '.qcow2')
+    [IO.File]::WriteAllText($legacy, 'legacy guest')
+    [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
+    Install-BaristaGuest $WorkDir
+    if ($fixture.downloads -ne 4 -or $fixture.boots -ne $boots + 2 -or [IO.File]::ReadAllText($legacy) -ne 'legacy guest') {
+        throw 'Legacy recipes must reuse the matching seed-named disk.'
+    }
+    [IO.File]::Delete($legacy)
+    Assert-Failure { Install-BaristaGuest $WorkDir } 'seed failed SHA-256'
+    [IO.File]::Move($seed, (Join-Path $WorkDir 'seed.iso'))
+    Install-BaristaGuest $WorkDir
+    if ($fixture.downloads -ne 5 -or $fixture.boots -ne $boots + 4 -or [IO.File]::ReadAllText($legacy) -ne 'standalone guest') {
+        throw 'A legacy recipe without a guest must provision from its original seed.'
+    }
     $recipe.baseUrl = 'https://example.org/unexpected.img'
     [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
     Assert-Failure { Install-BaristaGuest $WorkDir } 'Invalid Ubuntu provisioning recipe'

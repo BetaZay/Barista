@@ -40,7 +40,9 @@ try {
             $members[$file.StringData(1)] = ($file.StringData(2) -split '\|')[-1]
         }
         $fileView.Close()
-        foreach ($required in 'CM_FP_runtime.provision.seed.iso','CM_FP_runtime.provision.recipe.json',
+        if (@('CM_FP_runtime.provision.seed.iso','CM_FP_runtime.provision.backend_seed.iso' |
+                Where-Object { $members.ContainsKey($_) }).Count -ne 1) { throw 'Expected one online provisioning seed' }
+        foreach ($required in 'CM_FP_runtime.provision.recipe.json',
             'CM_FP_runtime.provision.provision_guest.ps1','CM_FP_runtime.qemu.qemu_img.exe',
             'CM_FP_runtime.qemu.qemu_system_x86_64.exe') {
             if (!$members.ContainsKey($required)) { throw "Expected a first-run MSI containing $required" }

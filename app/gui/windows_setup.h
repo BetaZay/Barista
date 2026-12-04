@@ -30,7 +30,7 @@ struct SetupOperations
     std::function<void(SetupAction, QObject*, const QString&, Progress, Completion)> run;
 };
 SetupOperations InstalledSetupOperations();
-bool NeedsFirstRun(const QSettings& settings, const GuestImage& image);
+bool NeedsFirstRun(QSettings& settings, const GuestImage& image);
 
 class WindowsSetup final : public QDialog
 {

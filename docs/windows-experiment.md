@@ -18,6 +18,10 @@ The detail beneath the current step shows what is happening. A percentage appear
 
 On **first launch**, Barista checks Windows Hypervisor Platform and offers USB support for a dedicated adapter. If Windows needs a restart, restart when convenient, then reopen Barista. The Windows service creates the private GamePad state on first use, boots the Linux backend, checks that its radio engine is ready, and shuts the guest down. Existing pairing data is reused. The radio is selected and shared when you start a GamePad session.
 
+After an update, Barista reuses the disk for a matching Linux backend. Changes
+to Windows setup text, the frontend or the Windows release number can ship
+without another Ubuntu download.
+
 Setup uses the Windows account running the elevated Barista frontend. If you enter another account's administrator credentials at the Windows prompt, the service uses that administrator's GamePad profile.
 
 Guest startup requires x64 Windows, firmware virtualization and Windows Hypervisor Platform. **Settings → Support → Set up Windows hypervisor** or `barista-cli.exe --prepare` checks the feature and requests elevation to enable it if needed. The command leaves restart timing to the user. WSL and separate VM setup are unnecessary.

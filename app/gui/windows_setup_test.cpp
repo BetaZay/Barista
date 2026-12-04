@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QFontDatabase>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -169,17 +170,26 @@ int main(int argc, char** argv)
         CHECK(!needsSetup());
     }
     CHECK(QDir(temp.path()).mkdir("provision"));
-    auto setRecipe = [&](const QString& digest) {
+    auto setRecipe = [&](const QString& digest, QJsonValue backendId = QJsonValue::Undefined, QJsonArray compatibleSeeds = {}) {
         QFile f(temp.filePath("provision/recipe.json"));
         if (!f.open(QIODevice::WriteOnly)) return false;
-        f.write(QJsonDocument(QJsonObject{{"seedSha256",digest}}).toJson());
+        f.write(QJsonDocument(QJsonObject{{"seedSha256",digest}, {"backendId",backendId},
+                                          {"compatibleSeedSha256",compatibleSeeds}}).toJson());
         f.close();
         fixture.disk = FindGuestImage(QDir(temp.path()));
         return true;
     };
     CHECK(setRecipe("../guest.qcow2") && !fixture.disk.error.isEmpty() && needsSetup());
     const QString seed(64, 'a');
-    CHECK(setRecipe(seed) && fixture.disk.path == temp.filePath("guest-" + seed + ".qcow2") && needsSetup());
+    const QString backendId(64, 'b');
+    CHECK(setRecipe(seed) && fixture.disk.path == temp.filePath("guest-" + seed + ".qcow2"));
+    CHECK(touch(fixture.disk.path));
+    settings.setValue("windowsSetup/guestSeed", seed);
+    CHECK(!needsSetup()); // Existing settings and disks from seed-only recipes.
+    CHECK(setRecipe(seed, "../other") && !fixture.disk.error.isEmpty());
+    CHECK(setRecipe(seed, QJsonValue::Null) && !fixture.disk.error.isEmpty());
+    CHECK(setRecipe(seed, backendId) && fixture.disk.path == temp.filePath("guest-" + backendId + ".qcow2"));
+    CHECK(!fixture.disk.present() && needsSetup()); // An unrelated disk cannot satisfy the recipe.
     {
         WindowsSetup setup(settings, fixture.operations());
         open(setup);
@@ -225,8 +235,24 @@ int main(int argc, char** argv)
         fixture.finish(0);
         CHECK(!needsSetup());
     }
-    CHECK(QFile::remove(fixture.disk.path) && needsSetup());
-    CHECK(setRecipe(QString(64, 'b')) && touch(fixture.disk.path) && needsSetup());
+    const auto readyDisk = fixture.disk.path;
+    CHECK(setRecipe(QString(64, 'c'), backendId) && fixture.disk.path == readyDisk && !needsSetup());
+    CHECK(setRecipe(seed, QString(64, 'd')) && !fixture.disk.present() && needsSetup());
+    CHECK(QFile::exists(readyDisk));
+    CHECK(setRecipe(seed, backendId) && QFile::remove(readyDisk) && needsSetup());
+    // The MSI migrated a verified legacy guest. Only a previously initialized user skips setup.
+    CHECK(setRecipe(QString(64, 'c'), backendId, {seed}));
+    settings.setValue("windowsSetup/guestSeed", seed);
+    CHECK(needsSetup() && settings.value("windowsSetup/guestSeed").toString() == seed);
+    CHECK(touch(readyDisk));
+    settings.setValue("windowsSetup/guestReady", false);
+    CHECK(needsSetup() && settings.value("windowsSetup/guestSeed").toString() == seed);
+    settings.setValue("windowsSetup/guestReady", true);
+    settings.setValue("windowsSetup/guestSeed", QString(64, 'f'));
+    CHECK(needsSetup());
+    settings.setValue("windowsSetup/guestSeed", seed);
+    CHECK(!needsSetup() && settings.value("windowsSetup/guestSeed").toString() == backendId);
+    CHECK(setRecipe(QString(64, 'c'), backendId) && !needsSetup());
     {
         QDir stage(temp.filePath("Barista helper fixture"));
         CHECK(stage.mkpath("bin") && stage.mkpath("runtime/provision"));

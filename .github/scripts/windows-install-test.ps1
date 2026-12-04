@@ -11,9 +11,49 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 if (Get-Service -Name Barista -ErrorAction SilentlyContinue) { throw 'Expected a clean runner without a Barista service' }
 
-function Invoke-Installer([string]$action, [string]$package, [string]$log) {
-    $process = Start-Process msiexec.exe -ArgumentList "$action `"$package`" /qn /norestart /L*v `"$out/$log`"" -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode -notin 0,3010) { throw "Windows Installer returned $($process.ExitCode); see $log" }
+function Invoke-Installer([string]$action, [string]$package, [string]$log, [int[]]$expected = @(0,3010), [string]$InstallRoot) {
+    $arguments = "$action `"$package`" /qn /norestart /L*v `"$out/$log`""
+    if ($InstallRoot) { $arguments += " INSTALL_ROOT=`"$InstallRoot`"" }
+    $process = Start-Process msiexec.exe -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -notin $expected) { throw "Windows Installer returned $($process.ExitCode); see $log" }
+}
+# Give an actual copy of the production MSI a distinct identity in the same upgrade family.
+# Both products deliberately have the same version and identical backend component.
+function New-UpgradeFixture([string]$path, [switch]$FailAfterRemoval) {
+    [IO.File]::Copy($OnlineMsi, $path)
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $db = $installer.OpenDatabase($path, 1)
+    $product = [guid]::NewGuid().ToString('B').ToUpperInvariant()
+    $package = [guid]::NewGuid().ToString('B').ToUpperInvariant()
+    try {
+        $queries = @("UPDATE ``Property`` SET ``Value``='$product' WHERE ``Property``='ProductCode'")
+        if ($FailAfterRemoval) {
+            $view = $db.OpenView('SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action`=''RemoveExistingProducts''')
+            [void]$view.Execute()
+            $removal = $view.Fetch()
+            $afterRemoval = $removal.IntegerData(1) + 1
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($removal)
+            [void]$view.Close()
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            $queries += "INSERT INTO ``CustomAction`` (``Action``, ``Type``, ``Target``) VALUES ('BaristaRollbackTest', 19, 'Intentional rollback test')"
+            $queries += "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('BaristaRollbackTest', 'NOT Installed', $afterRemoval)"
+        }
+        foreach ($sql in $queries) {
+            $view = $db.OpenView($sql)
+            try { [void]$view.Execute() } finally {
+                [void]$view.Close()
+                [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            }
+        }
+        $summary = $db.SummaryInformation(1)
+        $summary.Property(9) = $package
+        [void]$summary.Persist()
+        [void]$db.Commit()
+    } finally {
+        if ($summary) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($summary) }
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+    }
 }
 $setupExe = (Resolve-Path -LiteralPath $Setup).Path
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Barista/Uninstall Barista.lnk'
@@ -25,8 +65,12 @@ function Assert-RemovalRegistration([string]$package) {
     $db = (New-Object -ComObject WindowsInstaller.Installer).OpenDatabase($package, 0)
     $view = $db.OpenView('SELECT `Value` FROM `Property` WHERE `Property`=''ProductCode''')
     [void]$view.Execute()
-    $code = $view.Fetch().StringData(1)
+    $product = $view.Fetch()
+    $code = $product.StringData(1)
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($product)
     [void]$view.Close()
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
     $arp = "HKLM:/Software/Microsoft/Windows/CurrentVersion/Uninstall/$code"
     $entry = Get-ItemProperty -LiteralPath $arp
     if ($entry.DisplayName -cne 'Barista' -or $entry.WindowsInstaller -ne 1 -or $entry.NoRemove -or
@@ -37,14 +81,43 @@ function Assert-RemovalRegistration([string]$package) {
         $link.Arguments -ine "/x $code") { throw 'Uninstall shortcut points to an unexpected product' }
     return $arp
 }
-Invoke-Setup '--install-only'
-$installed = $OnlineMsi
-$runtime = "$env:ProgramFiles/Barista/runtime"
-$cli = "$env:ProgramFiles/Barista/bin/barista-cli.exe"
+$installed = $null
+$customRoot = Join-Path $env:ProgramFiles 'Barista CI custom location'
+$runtime = Join-Path $customRoot 'runtime'
+$cli = Join-Path $customRoot 'bin/barista-cli.exe'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $profileDir = "$env:windir/ServiceProfiles/LocalService/AppData/Local/barista-host/users/$sid"
 $profileMarker = Join-Path $profileDir ('uninstall-check-' + [guid]::NewGuid().ToString('N'))
+$previous = Join-Path $out 'windows-install-previous.msi'
+$failing = Join-Path $out 'windows-install-failing.msi'
 try {
+    New-UpgradeFixture $previous
+    New-UpgradeFixture $failing -FailAfterRemoval
+    Invoke-Installer '/i' $previous 'windows-install-previous.log' -InstallRoot $customRoot
+    $installed = $previous
+    $previousArp = Assert-RemovalRegistration $previous
+    $previousRecipe = Get-Content -Raw -LiteralPath "$runtime/provision/recipe.json" | ConvertFrom-Json
+    $generated = "$runtime/guest-$($previousRecipe.backendId).qcow2"
+    if (Get-ChildItem -LiteralPath $runtime -Filter '*.qcow2') { throw 'Fresh online setup already contains a guest' }
+    [IO.File]::WriteAllText($generated, 'existing Linux environment')
+    Invoke-Installer '/i' $failing 'windows-install-rollback.log' @(1603)
+    if ((Assert-RemovalRegistration $previous) -cne $previousArp -or
+        !(Get-Service Barista -ErrorAction SilentlyContinue) -or
+        [IO.File]::ReadAllText($generated) -cne 'existing Linux environment') {
+        throw 'A rolled-back upgrade failed to restore the previous product, service and guest'
+    }
+    # Change bytes without changing the PE version resource. A same-version host update
+    # must refresh Barista's binaries even when its guest stays the same.
+    $cliHash = (Get-FileHash -LiteralPath $cli).Hash
+    $previousCli = [IO.File]::Open($cli, 'Append', 'Write', 'None')
+    try { $previousCli.WriteByte(0) } finally { $previousCli.Dispose() }
+    Invoke-Installer '/i' $OnlineMsi 'windows-install-upgrade.log'
+    $installed = $OnlineMsi
+    if ((Test-Path -LiteralPath $previousArp) -or (Get-FileHash -LiteralPath $cli).Hash -cne $cliHash -or
+        [IO.File]::ReadAllText($generated) -cne 'existing Linux environment') {
+        throw 'The MSI upgrade must replace the previous host and reuse its guest at its original location'
+    }
+    [IO.File]::Delete($generated)
     [void][IO.Directory]::CreateDirectory($profileDir)
     [IO.File]::WriteAllText($profileMarker, 'saved user profile')
     $onlineArp = Assert-RemovalRegistration $OnlineMsi
@@ -63,14 +136,15 @@ try {
     if ($LASTEXITCODE -ne 0 -or $imageTool[0] -notmatch '^qemu-img version 10\.1\.0\b') { throw 'Installed qemu-img did not load' }
     $gpg = & "$runtime/update-tools/gpgv.exe" --version
     if ($LASTEXITCODE -ne 0 -or $gpg[0] -notmatch '^gpgv \(GnuPG\) ') { throw 'Installed update signature verifier did not load' }
-    if (Get-ChildItem -LiteralPath $runtime -Filter '*.qcow2') { throw 'Fresh online setup already contains a guest' }
-    foreach ($name in 'recipe.json', 'provision-guest.ps1', 'seed.iso') {
+    foreach ($name in 'recipe.json', 'provision-guest.ps1', 'backend-seed.iso') {
         if (!(Test-Path -LiteralPath "$runtime/provision/$name" -PathType Leaf)) { throw "Online setup omitted $name" }
     }
     $recipe = Get-Content -LiteralPath "$runtime/provision/recipe.json" -Raw | ConvertFrom-Json
-    $seedDigest = (Get-FileHash -LiteralPath "$runtime/provision/seed.iso").Hash.ToLowerInvariant()
+    $seedDigest = (Get-FileHash -LiteralPath "$runtime/provision/backend-seed.iso").Hash.ToLowerInvariant()
     if ($seedDigest -cne $recipe.seedSha256) { throw 'Installed seed checksum differs from the recipe' }
-    $generated = "$runtime/guest-$seedDigest.qcow2"
+    if ($recipe.backendId -cnotmatch '^[0-9a-f]{64}$' -or $recipe.backendId -cne $previousRecipe.backendId) {
+        throw 'Installed guest identity differs from its previous backend'
+    }
     $report = & $cli --diagnostics
     if ($LASTEXITCODE -ne 0 -or !($report -match '^Windows Hypervisor Platform: ')) { throw 'Installed CLI could not report hypervisor availability' }
     $whpx = $report -contains 'Windows Hypervisor Platform: present'
@@ -91,6 +165,8 @@ try {
     Invoke-Setup '--install-only'
     $installed = $OnlineMsi
     $onlineArp = Assert-RemovalRegistration $OnlineMsi
+    $runtime = "$env:ProgramFiles/Barista/runtime"
+    $generated = "$runtime/guest-$($recipe.backendId).qcow2"
     [IO.File]::WriteAllText($generated, 'test')
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
     Invoke-Installer '/x' $OnlineMsi 'windows-install-remove.log'
@@ -101,5 +177,7 @@ try {
 } finally {
     if ($installed) { Invoke-Installer '/x' $installed 'windows-install-remove.log' }
     [IO.File]::Delete($profileMarker)
+    [IO.File]::Delete($previous)
+    [IO.File]::Delete($failing)
 }
 if (Get-Service -Name Barista -ErrorAction SilentlyContinue) { throw 'Windows Installer left the service registered' }

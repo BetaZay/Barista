@@ -1,14 +1,16 @@
 #pragma once
 
 #include <QDir>
+#include <QStringList>
 
 namespace barista::windows
 {
 struct GuestImage
 {
     QString path;
-    QString seed;
+    QString backendId;
     QString error;
+    QStringList compatibleSeedHashes;
     bool present() const;
     QString unavailableMessage() const;
 };

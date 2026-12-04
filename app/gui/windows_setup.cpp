@@ -20,7 +20,8 @@ namespace barista::windows
 namespace
 {
 constexpr auto Complete = "windowsSetup/guestReady";
-constexpr auto Seed = "windowsSetup/guestSeed";
+// Keep the existing settings key for guests built with a legacy recipe.
+constexpr auto ReadyBackend = "windowsSetup/guestSeed";
 constexpr auto Pending = "windowsSetup/restartPending";
 const QStringList EnvironmentStages = {
     "Downloading Linux environment",
@@ -68,10 +69,14 @@ struct SetupOutput
 };
 }
 
-bool NeedsFirstRun(const QSettings& settings, const GuestImage& image)
+bool NeedsFirstRun(QSettings& settings, const GuestImage& image)
 {
-    return !settings.value(Complete, false).toBool() || !image.present() ||
-           (!image.seed.isEmpty() && settings.value(Seed).toString() != image.seed);
+    if (!settings.value(Complete, false).toBool() || !image.present()) return true;
+    const auto readyId = settings.value(ReadyBackend).toString();
+    if (image.backendId.isEmpty() || readyId == image.backendId) return false;
+    if (!image.compatibleSeedHashes.contains(readyId)) return true;
+    settings.setValue(ReadyBackend, image.backendId);
+    return false;
 }
 
 SetupOperations InstalledSetupOperations()
@@ -247,7 +252,7 @@ void WindowsSetup::inspect()
     const auto image = m_operations.image();
     if (!image.present())
     {
-        if (!image.seed.isEmpty())
+        if (!image.backendId.isEmpty())
             page("Create the Linux environment",
                  "Barista downloads Ubuntu to run its GamePad pairing software and Linux Wi-Fi drivers in the background. "
                  "This lets your USB Wi-Fi adapter create the private network your GamePad joins.\n\n"
@@ -305,7 +310,7 @@ void WindowsSetup::begin(SetupAction action)
     {
         page(heading, {}, {}, {});
         showProgress({"Starting the service and checking its connection…", 0, 0,
-                      m_operations.image().seed.isEmpty() ? 0 : 3});
+                      m_operations.image().backendId.isEmpty() ? 0 : 3});
     }
     else page(heading, "Complete the Windows approval prompt if one appears.", {}, {});
     m_operations.run(action, this, m_cancelFile, [this](const SetupProgress& step) {
@@ -331,7 +336,7 @@ void WindowsSetup::begin(SetupAction action)
         {
             const auto image = m_operations.image();
             if (!image.present()) { inspect(); return; }
-            m_settings.setValue(Seed, image.seed);
+            m_settings.setValue(ReadyBackend, image.backendId);
             m_settings.setValue(Complete, true);
             m_settings.remove(Pending);
             accept();

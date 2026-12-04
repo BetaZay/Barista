@@ -28,11 +28,17 @@ jobs:
         with:
           name: package-deb
           path: ${{ runner.temp }}/barista-deb
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-backend-inputs
+          path: ${{ runner.temp }}/barista-deb
       - name: Install guest build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends acl python3-pycdlib qemu-system-x86 qemu-utils seabios
           if [[ -c /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+      - name: Test guest identity and migration from older installers
+        run: /usr/bin/python3 .github/scripts/test_windows_backend_identity.py
       - name: Check the tested Debian package
         run: |
           debs=("$RUNNER_TEMP"/barista-deb/*.deb)
@@ -49,6 +55,7 @@ jobs:
       - name: Create the Windows first-launch seed
         run: |
           /usr/bin/python3 scripts/windows-guest-smoke.py seed --package "$BARISTA_DEB" \
+            --build-inputs "$RUNNER_TEMP/barista-deb/backend-inputs.json" \
             --version "$BARISTA_VERSION" --source "$GITHUB_SHA" --output "$RUNNER_TEMP/windows-provision"
       - name: Build and boot a guest using the first-launch seed
         run: |

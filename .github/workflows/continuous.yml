@@ -117,6 +117,8 @@ jobs:
     needs: changes
     env:
       BARISTA_VERSION: ${{ needs.changes.outputs.version }}
+      # A fresh checkout gives identical GamePad resources new filesystem timestamps.
+      QT_RCC_SOURCE_DATE_OVERRIDE: '1'
     if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -137,6 +139,18 @@ jobs:
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure --parallel 4 --timeout 180
           cpack --config build/CPackConfig.cmake -G DEB -B dist
+      - name: Fingerprint the tested Linux backend for Windows upgrades
+        run: |
+          debs=(dist/*.deb)
+          [[ ${#debs[@]} = 1 && -f ${debs[0]} ]]
+          python3 scripts/windows-guest-build-inputs.py --build build --package "${debs[0]}" \
+            --output "$RUNNER_TEMP/backend-inputs.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-backend-inputs
+          path: ${{ runner.temp }}/backend-inputs.json
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: package-deb
