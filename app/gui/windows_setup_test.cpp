@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -67,16 +68,21 @@ int main(int argc, char** argv)
     {
         QTemporaryDir temp;
         if (!temp.isValid()) return 1;
-        QString step;
+        QList<SetupProgress> steps;
         const auto operations = InstalledSetupOperations();
         operations.run(SetupAction::ProvisionGuest, &app, temp.filePath("cancel request"),
-            [&](QString progress) { step = progress; },
+            [&](const SetupProgress& step) { steps.append(step); },
             [&](int code, const QString& message) {
-                app.exit(code == 7 && step == "Checking the downloaded disk" && message == "fixture diagnostic" ? 0 : 1);
+                const bool parsed = steps.size() == 2 && steps.first().message == "Checking the downloaded disk" &&
+                    steps.first().maximum == 0 && steps.first().stage == 0 && steps.last().stage == 3 &&
+                    steps.last().value == 27 && steps.last().maximum == 54 &&
+                    steps.last().message == "Installing packages";
+                app.exit(code == 7 && parsed && message == "fixture diagnostic" ? 0 : 1);
             });
         return app.exec();
     }
-    if (app.arguments().size() == 2 && app.platformName() == "offscreen")
+    const bool captureProgress = app.arguments().size() == 3 && app.arguments().at(1) == "--progress-screenshot";
+    if ((app.arguments().size() == 2 || captureProgress) && app.platformName() == "offscreen")
     {
         // The offscreen platform has no Windows system font enumeration.
         const auto id = QFontDatabase::addApplicationFont(qEnvironmentVariable("SystemRoot") + "/Fonts/segoeui.ttf");
@@ -178,10 +184,27 @@ int main(int argc, char** argv)
         WindowsSetup setup(settings, fixture.operations());
         open(setup);
         CHECK(click(setup, "setupPrimary") && fixture.requests.last() == SetupAction::ProvisionGuest);
-        fixture.progress("Installing Linux packages");
-        bool shown = false;
-        for (const auto* label : setup.findChildren<QLabel*>()) shown |= label->text() == "Installing Linux packages";
-        CHECK(shown && click(setup, "setupAlternate") && QFile::exists(fixture.cancelFile));
+        auto* bar = setup.findChild<QProgressBar*>("setupProgress");
+        auto* percent = setup.findChild<QLabel*>("setupPercent");
+        auto* stage = setup.findChild<QLabel*>("setupStage");
+        auto* heading = setup.findChild<QLabel*>("setupHeading");
+        CHECK(stage && heading && stage->isVisible() && stage->text() == "Step 1 of 3");
+        CHECK(heading->text() == "Downloading Linux environment");
+        CHECK(bar && percent && bar->isVisible() && !percent->isVisible() && bar->maximum() == 0);
+        fixture.progress({"Verifying the Ubuntu download", 0, 0, 2});
+        CHECK(stage->text() == "Step 2 of 3" && heading->text() == "Creating Linux environment");
+        fixture.progress({"Installing Linux packages (78 of 125)", 78, 125, 3});
+        CHECK(stage->text() == "Step 3 of 3" && heading->text() == "Setting up Barista in Linux");
+        CHECK(bar->maximum() == 125 && bar->value() == 78 && percent->isVisible() && percent->text() == "62%");
+        CHECK(bar->accessibleDescription().contains("78 of 125"));
+        if (captureProgress) CHECK(setup.grab().save(app.arguments().at(2)));
+        fixture.progress({"Checking wireless drivers"});
+        CHECK(bar->maximum() == 0 && !percent->isVisible());
+        fixture.progress({"Invalid counter", 8, 3});
+        CHECK(bar->maximum() == 0 && !percent->isVisible());
+        CHECK(click(setup, "setupAlternate") && QFile::exists(fixture.cancelFile));
+        fixture.progress({"Should stay cancelled", 30, 100});
+        CHECK(bar->maximum() == 0 && !percent->isVisible() && bar->accessibleDescription().startsWith("Stopping setup"));
         fixture.finish(1);
         CHECK(setup.result() == QDialog::Rejected && needsSetup());
     }
@@ -190,11 +213,13 @@ int main(int argc, char** argv)
         open(setup);
         CHECK(click(setup, "setupPrimary"));
         fixture.finish(1, "Download interrupted.");
+        CHECK(!setup.findChild<QLabel*>("setupStage")->isVisible());
         CHECK(needsSetup() && click(setup, "setupPrimary"));
         CHECK(click(setup, "setupPrimary") && fixture.requests.last() == SetupAction::ProvisionGuest);
         CHECK(touch(fixture.disk.path));
         fixture.finish(0);
         CHECK(fixture.requests.last() == SetupAction::InitializeGuest && needsSetup());
+        CHECK(setup.findChild<QLabel*>("setupStage")->text() == "Step 3 of 3");
         fixture.finish(0);
         CHECK(!needsSetup());
     }
@@ -210,6 +235,9 @@ int main(int argc, char** argv)
         script.write("param([string]$CancelFile)\r\n"
                      "if ([IO.Path]::GetFileName($CancelFile) -ne 'cancel request') { exit 2 }\r\n"
                      "[Console]::WriteLine('BARISTA_PROGRESS Checking the downloaded disk')\r\n"
+                     "[Console]::Write('BARISTA_PROGRESS {\"message\":\"Installing packages\",')\r\n"
+                     "[Console]::WriteLine('\"value\":27,\"maximum\":54,\"stage\":3}')\r\n"
+                     "[Console]::WriteLine('BARISTA_PROGRESS {bad json}')\r\n"
                      "[Console]::Error.WriteLine('fixture diagnostic')\r\nexit 7\r\n");
         script.close();
         QProcess child;

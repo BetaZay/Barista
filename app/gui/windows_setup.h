@@ -14,10 +14,17 @@ class QSettings;
 namespace barista::windows
 {
 enum class SetupAction { EnableHypervisor, ProvisionGuest, InstallUsb, InitializeGuest };
+struct SetupProgress
+{
+    QString message;
+    int value = 0;
+    int maximum = 0;
+    int stage = 0;
+};
 struct SetupOperations
 {
     using Completion = std::function<void(int, QString)>;
-    using Progress = std::function<void(QString)>;
+    using Progress = std::function<void(const SetupProgress&)>;
     std::function<SetupRequirements()> inspect;
     std::function<GuestImage()> image;
     std::function<void(SetupAction, QObject*, const QString&, Progress, Completion)> run;
@@ -35,13 +42,14 @@ public:
 private:
     void inspect();
     void begin(SetupAction action);
+    void showProgress(const SetupProgress& step);
     void page(const QString& heading, const QString& body, const QString& primary,
               std::function<void()> onPrimary, const QString& alternate = {},
               std::function<void()> onAlternate = {});
     void usbRestart(bool reopened);
     QSettings& m_settings;
     SetupOperations m_operations;
-    QLabel *m_heading, *m_body;
+    QLabel *m_stage, *m_heading, *m_body, *m_percent;
     QPushButton *m_primary, *m_alternate, *m_support;
     QProgressBar* m_progress;
     std::function<void()> m_primaryAction, m_alternateAction;

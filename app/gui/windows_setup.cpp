@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QProcess>
 #include <QProgressBar>
@@ -19,6 +21,11 @@ namespace
 constexpr auto Complete = "windowsSetup/guestReady";
 constexpr auto Seed = "windowsSetup/guestSeed";
 constexpr auto Pending = "windowsSetup/restartPending";
+const QStringList EnvironmentStages = {
+    "Downloading Linux environment",
+    "Creating Linux environment",
+    "Setting up Barista in Linux",
+};
 
 struct SetupOutput
 {
@@ -36,7 +43,19 @@ struct SetupOutput
             const auto line = pending.left(end).trimmed();
             pending.remove(0, end + 1);
             if (line.startsWith(prefix))
-                progress(QString::fromUtf8(line.sliced(prefix.size())));
+            {
+                const auto payload = line.sliced(prefix.size()).trimmed();
+                if (!payload.startsWith('{'))
+                {
+                    if (!payload.isEmpty()) progress({QString::fromUtf8(payload)});
+                    continue;
+                }
+                const auto object = QJsonDocument::fromJson(payload).object();
+                const auto message = object.value("message").toString().trimmed();
+                if (message.isEmpty()) continue;
+                progress({message, object.value("value").toInt(-1), object.value("maximum").toInt(0),
+                          object.value("stage").toInt(0)});
+            }
             else if (!line.isEmpty())
             {
                 diagnostic.append(QString::fromLocal8Bit(line.right(512)));
@@ -100,7 +119,12 @@ WindowsSetup::WindowsSetup(QSettings& settings, SetupOperations operations)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(24, 22, 24, 18);
     layout->setSpacing(12);
+    m_stage = new QLabel(this);
+    m_stage->setObjectName("setupStage");
+    m_stage->hide();
+    layout->addWidget(m_stage);
     m_heading = new QLabel("Checking this PC…", this);
+    m_heading->setObjectName("setupHeading");
     auto font = m_heading->font();
     font.setBold(true);
     font.setPointSizeF(font.pointSizeF() + 3);
@@ -112,9 +136,18 @@ WindowsSetup::WindowsSetup(QSettings& settings, SetupOperations operations)
     m_body->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(m_body);
     m_progress = new QProgressBar(this);
+    m_progress->setObjectName("setupProgress");
+    m_progress->setAccessibleName("Current step progress");
     m_progress->setRange(0, 0);
     m_progress->setTextVisible(false);
-    layout->addWidget(m_progress);
+    auto* progressRow = new QHBoxLayout;
+    progressRow->addWidget(m_progress, 1);
+    m_percent = new QLabel(this);
+    m_percent->setObjectName("setupPercent");
+    m_percent->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_percent->setMinimumWidth(m_percent->fontMetrics().horizontalAdvance("100%"));
+    progressRow->addWidget(m_percent);
+    layout->addLayout(progressRow);
     layout->addStretch();
     auto* buttons = new QHBoxLayout;
     m_support = new QPushButton("Open Support", this);
@@ -144,7 +177,7 @@ void WindowsSetup::reject()
     if (cancel.open(QIODevice::NewOnly | QIODevice::WriteOnly) || cancel.exists())
     {
         m_alternate->hide();
-        m_body->setText("Stopping setup. You can continue the next time you open Barista.");
+        showProgress({"Stopping setup. You can continue the next time you open Barista."});
     }
 }
 
@@ -152,8 +185,9 @@ void WindowsSetup::page(const QString& heading, const QString& body, const QStri
                         std::function<void()> onPrimary, const QString& alternate,
                         std::function<void()> onAlternate)
 {
+    m_stage->hide();
     m_heading->setText(heading);
-    m_body->setText(body);
+    showProgress({body});
     m_progress->setVisible(m_busy);
     m_primary->setText(primary);
     m_primary->setVisible(!primary.isEmpty());
@@ -162,6 +196,26 @@ void WindowsSetup::page(const QString& heading, const QString& body, const QStri
     m_support->setEnabled(!m_busy);
     m_primaryAction = std::move(onPrimary);
     m_alternateAction = std::move(onAlternate);
+}
+
+void WindowsSetup::showProgress(const SetupProgress& step)
+{
+    if (step.stage >= 1 && step.stage <= EnvironmentStages.size())
+    {
+        m_stage->setText(QString("Step %1 of %2").arg(step.stage).arg(EnvironmentStages.size()));
+        m_stage->show();
+        m_heading->setText(EnvironmentStages.at(step.stage - 1));
+    }
+    m_body->setText(step.message);
+    m_progress->setAccessibleDescription(step.message);
+    const bool measured = step.maximum > 0 && step.value >= 0 && step.value <= step.maximum;
+    m_progress->setRange(0, measured ? step.maximum : 0);
+    if (measured)
+    {
+        m_progress->setValue(step.value);
+        m_percent->setText(QString::number(100LL * step.value / step.maximum) + '%');
+    }
+    m_percent->setVisible(measured);
 }
 
 void WindowsSetup::inspect()
@@ -190,7 +244,7 @@ void WindowsSetup::inspect()
     {
         if (!image.seed.isEmpty())
             page("Create the Linux environment",
-                 "Barista will download Ubuntu and its packages, then build and test the virtual machine on this PC. Allow about 1 GB of downloads and 7 GiB of free disk space.",
+                 "Barista will download Ubuntu, create the environment on this PC, and set up its Linux service. Allow about 1 GB of downloads and 7 GiB of free disk space.",
                  "Download and create", [this] { begin(SetupAction::ProvisionGuest); });
         else
             page("Linux environment unavailable", image.unavailableMessage(), "Check again", [this] { inspect(); });
@@ -233,16 +287,22 @@ void WindowsSetup::begin(SetupAction action)
     m_busy = true;
     QString heading;
     if (action == SetupAction::EnableHypervisor) heading = "Enabling Windows Hypervisor Platform…";
-    else if (action == SetupAction::ProvisionGuest) heading = "Creating the Linux environment…";
     else if (action == SetupAction::InstallUsb) heading = "Installing USB support…";
-    else heading = "Checking the Barista service…";
+    else if (action == SetupAction::InitializeGuest) heading = "Starting the Barista service";
     if (action == SetupAction::ProvisionGuest)
-        page(heading, "Starting the local build…", {}, {}, "Cancel setup", [this] { reject(); });
-    else page(heading, action == SetupAction::InitializeGuest
-        ? "Barista is checking your private Linux backend. The first start can take a minute."
-        : "Complete the Windows approval prompt if one appears.", {}, {});
-    m_operations.run(action, this, m_cancelFile, [this](const QString& step) {
-        if (!QFile::exists(m_cancelFile)) m_body->setText(step);
+    {
+        page({}, {}, {}, {}, "Cancel setup", [this] { reject(); });
+        showProgress({"Checking for an existing download…", 0, 0, 1});
+    }
+    else if (action == SetupAction::InitializeGuest)
+    {
+        page(heading, {}, {}, {});
+        showProgress({"Starting the service and checking its connection…", 0, 0,
+                      m_operations.image().seed.isEmpty() ? 0 : 3});
+    }
+    else page(heading, "Complete the Windows approval prompt if one appears.", {}, {});
+    m_operations.run(action, this, m_cancelFile, [this](const SetupProgress& step) {
+        if (m_cancelFile.isEmpty() || !QFile::exists(m_cancelFile)) showProgress(step);
     }, [this, action](int code, const QString& message) {
         m_busy = false;
         const bool cancelled = !m_cancelFile.isEmpty() && QFile::exists(m_cancelFile);
