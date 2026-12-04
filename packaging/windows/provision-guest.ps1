@@ -8,9 +8,75 @@ $ErrorActionPreference = 'Stop'
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility"
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Management"
 
-function Write-SetupProgress([string]$Message) {
-    [Console]::Out.WriteLine("BARISTA_PROGRESS $Message")
+function Write-SetupProgress([ValidateRange(1,3)][int]$Stage, [string]$Message, [long]$Value, [long]$Maximum) {
+    $event = [ordered]@{stage = $Stage; message = $Message}
+    if ($Maximum -gt 0 -and $Value -ge 0 -and $Value -le $Maximum) {
+        $event.value = $Value
+        $event.maximum = $Maximum
+    }
+    [Console]::Out.WriteLine('BARISTA_PROGRESS ' + (ConvertTo-Json $event -Compress))
     [Console]::Out.Flush()
+}
+
+function New-GuestProgress {
+    @{offset = 0L; partial = ''; total = 0; unpacked = @{}; configuring = @{}; last = ''}
+}
+
+function Read-GuestProgress([string]$Path, [hashtable]$State) {
+    # QEMU keeps this file open while running. Consume each complete serial line once.
+    if (![IO.File]::Exists($Path)) { return }
+    try {
+        $file = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+        try {
+            $file.Position = $State.offset
+            $count = [int][Math]::Min(262144, $file.Length - $file.Position)
+            if ($count -le 0) { return }
+            $bytes = [byte[]]::new($count)
+            $read = $file.Read($bytes, 0, $bytes.Length)
+            $State.offset = $file.Position
+        } finally { $file.Dispose() }
+    } catch [IO.IOException] { return }
+    $lines = ($State.partial + [Text.Encoding]::ASCII.GetString($bytes, 0, $read)) -split "`n"
+    $State.partial = $lines[-1]
+    if ($State.partial.Length -gt 8192) { $State.partial = $State.partial.Substring($State.partial.Length - 8192) }
+    $detail = $null
+    for ($i = 0; $i -lt $lines.Count - 1; $i++) {
+        if ($lines[$i] -notmatch 'cloud-init\[\d+\]: (.+)') { continue }
+        $line = $Matches[1]
+        if ($line -match '^(\d+) upgraded, (\d+) newly installed,') {
+            $State.total = [int]$Matches[1] + [int]$Matches[2]
+            $detail = @('Downloading Linux packages', 0, $State.total)
+        } elseif ($line -match '^Get:(\d+) ') {
+            $item = [int]$Matches[1]
+            if ($State.total) {
+                # APT announces an item as it starts. Reserve 100% for its transfer summary.
+                $detail = @("Downloading Linux package $item of $($State.total)", ($item - 1), $State.total)
+            } else { $detail = @('Reading the Ubuntu package index') }
+        } elseif ($State.total -and $line -match '^Fetched ') {
+            $detail = @('Linux packages downloaded.', $State.total, $State.total)
+        } elseif ($line -match '^Unpacking (\S+) \(') {
+            $State.unpacked[$Matches[1]] = $true
+            $item = $State.unpacked.Count
+            if ($State.total) {
+                $detail = @("Unpacking Linux package $item of $($State.total)", $item, $State.total)
+            } else { $detail = @('Unpacking Linux packages') }
+        } elseif ($line -match '^Setting up (\S+) \(') {
+            $State.configuring[$Matches[1]] = $true
+            # dpkg configures some prerequisites before it finishes unpacking.
+            if ($State.unpacked.Count -ge $State.total) {
+                $item = $State.configuring.Count
+                if ($State.total) {
+                    $detail = @("Configuring Linux package $item of $($State.total)", $item, $State.total)
+                } else { $detail = @('Configuring Linux packages') }
+            }
+        } elseif ($line -match '^update-initramfs: Generating ') {
+            $detail = @('Building the Linux boot image')
+        }
+    }
+    if ($detail -and $detail[0] -ne $State.last) {
+        Write-SetupProgress 3 @detail
+        $State.last = $detail[0]
+    }
 }
 
 function Test-Cancellation {
@@ -26,7 +92,7 @@ function Open-BuildLock([string]$Path) {
         catch [IO.IOException] {
             if (($_.Exception.HResult -band 0xffff) -notin 32, 33) { throw }
             if (!$waiting) {
-                Write-SetupProgress 'Waiting for the other Barista setup to finish.'
+                Write-SetupProgress 1 'Waiting for the other Barista setup to finish.'
                 $waiting = $true
             }
             if ($timer.Elapsed.TotalHours -gt 3) { throw 'Timed out waiting for the other Barista setup.' }
@@ -78,7 +144,8 @@ namespace Barista {
     return [Barista.ProvisionJob]::Create()
 }
 
-function Invoke-SetupTool([string]$Executable, [string[]]$Arguments, [int]$Timeout, [string]$Status) {
+function Invoke-SetupTool([string]$Executable, [string[]]$Arguments, [int]$Timeout, [string]$Status,
+        [scriptblock]$Poll, [switch]$ImageProgress) {
     # All arguments are constants or validated paths/URLs; no interpolated shell commands.
     $quoted = foreach ($arg in $Arguments) {
         if ($arg.Contains('"')) { throw 'Invalid quote in tool argument.' }
@@ -101,23 +168,38 @@ function Invoke-SetupTool([string]$Executable, [string[]]$Arguments, [int]$Timeo
         if (!$process.HasExited -and ![Barista.ProvisionJob]::AssignProcessToJobObject($JobHandle, $process.Handle) -and !$process.HasExited) {
             throw 'Windows could not attach the setup process to its cleanup job.'
         }
-        $stdout = $process.StandardOutput.ReadToEndAsync()
+        if ($ImageProgress) {
+            $buffer = [char[]]::new(4096)
+            $readTask = $process.StandardOutput.ReadAsync($buffer, 0, $buffer.Length)
+            $tail = ''
+            $lastPercent = -1
+        } else { $stdout = $process.StandardOutput.ReadToEndAsync() }
         $stderr = $process.StandardError.ReadToEndAsync()
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        $nextUpdate = 15
-        while (!$process.WaitForExit(500)) {
+        do {
+            $exited = $process.WaitForExit(500)
             Test-Cancellation
-            $elapsed = $timer.Elapsed.TotalSeconds
-            if ($elapsed -gt $Timeout) { throw "$Status timed out." }
-            if ($elapsed -ge $nextUpdate) {
-                $detail = '{0}m {1}s' -f [int][Math]::Floor($elapsed / 60), $timer.Elapsed.Seconds
-                $partial = [IO.FileInfo](Join-Path $WorkDir 'download.partial')
-                if ($partial.Exists) { $detail += ', {0:N0} MiB downloaded' -f ($partial.Length / 1MB) }
-                Write-SetupProgress "$Status ($detail)"
-                $nextUpdate += 15
+            if ($timer.Elapsed.TotalSeconds -gt $Timeout) { throw "$Status timed out." }
+            if ($Poll) { & $Poll }
+            # qemu-img -p emits carriage-return-delimited percentages on stdout.
+            if ($ImageProgress) {
+                $percent = $lastPercent
+                while ($readTask -and ($exited -or $readTask.IsCompleted)) {
+                    $count = $readTask.GetAwaiter().GetResult()
+                    if (!$count) { $readTask = $null; break }
+                    $chunk = $tail + [string]::new($buffer, 0, $count)
+                    $marks = [regex]::Matches($chunk, '\((\d+)(?:\.\d+)?/100%\)')
+                    if ($marks.Count) { $percent = [int]$marks[$marks.Count - 1].Groups[1].Value }
+                    $tail = $chunk.Substring([Math]::Max(0, $chunk.Length - 24))
+                    $readTask = $process.StandardOutput.ReadAsync($buffer, 0, $buffer.Length)
+                }
+                if ($percent -ne $lastPercent) {
+                    Write-SetupProgress 3 'Saving the Linux disk.' $percent 100
+                    $lastPercent = $percent
+                }
             }
-        }
-        $output = $stdout.GetAwaiter().GetResult()
+        } while (!$exited)
+        $output = if (!$ImageProgress) { $stdout.GetAwaiter().GetResult() }
         $errorText = $stderr.GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) { throw "$Status failed (exit $($process.ExitCode)). $($errorText.Trim())" }
         return $output
@@ -133,20 +215,35 @@ function Test-MatchingHash([string]$Path, [string]$Expected) {
     return [IO.File]::Exists($Path) -and (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Expected
 }
 
-function Get-VerifiedBase([string]$Url, [string]$Hash) {
+function Get-VerifiedBase([string]$Url, [string]$Hash, [long]$BaseBytes) {
     $base = Join-Path $WorkDir 'ubuntu.img'
-    if (Test-MatchingHash $base $Hash) { Write-SetupProgress 'Reusing the verified Ubuntu download.'; return }
+    if (Test-MatchingHash $base $Hash) { Write-SetupProgress 2 'Using the verified Ubuntu download.'; return }
     [IO.File]::Delete($base)
     $partial = Join-Path $WorkDir 'download.partial'
     [IO.File]::Delete($partial)
-    Write-SetupProgress 'Downloading Ubuntu from Canonical.'
+    Write-SetupProgress 1 'Downloading Ubuntu from Canonical' 0 $BaseBytes
+    $download = @{last = -1L}
+    $reportDownload = {
+        $partialFile = [IO.FileInfo]::new($partial)
+        if ($partialFile.Exists) {
+            $received = $partialFile.Length
+            if ($download.last -lt 0 -or [Math]::Abs($received - $download.last) -ge 1MB -or
+                    ($received -eq $BaseBytes -and $received -ne $download.last)) {
+                $message = if ($BaseBytes -gt 0) {
+                    'Downloading Ubuntu ({0:N0} of {1:N0} MiB)' -f ($received / 1MB), ($BaseBytes / 1MB)
+                } else { 'Downloading Ubuntu ({0:N0} MiB received)' -f ($received / 1MB) }
+                Write-SetupProgress 1 $message $received $BaseBytes
+                $download.last = $received
+            }
+        }
+    }
     try {
         $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
         # -q as the first argument disables per-user curl configuration.
         $null = Invoke-SetupTool $curl @('-q', '--fail', '--silent', '--show-error', '--location', '--proto', '=https',
             '--proto-redir', '=https', '--connect-timeout', '30', '--max-time', '3600', '--retry', '2',
-            '--output', 'download.partial', '--', $Url) 5400 'Downloading Ubuntu'
-        Write-SetupProgress 'Checking the Ubuntu download.'
+            '--output', 'download.partial', '--', $Url) 5400 'Downloading Ubuntu' $reportDownload
+        Write-SetupProgress 2 'Verifying the Ubuntu download.'
         if (!(Test-MatchingHash $partial $Hash)) { throw 'The Ubuntu download failed SHA-256 verification. Retry setup.' }
         [IO.File]::Move($partial, $base)
     } finally { [IO.File]::Delete($partial) }
@@ -156,20 +253,26 @@ function Start-ProvisionBoot([string]$Stage) {
     $serial = "$Stage-result.txt"
     $report = Join-Path $WorkDir $serial
     [IO.File]::Delete($report)
+    $console = Join-Path $WorkDir "$Stage-console.log"
+    [IO.File]::Delete($console)
+    $poll = $null
     $arguments = @('-L', (Join-Path $QemuDir 'share'), '-accel', 'whpx', '-m', '3072', '-smp', '2', '-display', 'none',
         '-monitor', 'none', '-no-reboot', '-drive', 'file=overlay.qcow2,if=virtio,format=qcow2,discard=unmap',
         '-serial', "file:$Stage-console.log", '-serial', "file:$serial")
     if ($Stage -eq 'prepare') {
         $arguments += @('-drive', 'file=seed.iso,media=cdrom,readonly=on', '-nic', 'user,model=virtio-net-pci')
         $timeout = 5400
-        $status = 'Installing the Linux service and wireless drivers'
+        $status = 'Starting Ubuntu to install Barista and the Wi-Fi drivers'
+        $guestProgress = New-GuestProgress
+        $poll = { Read-GuestProgress $console $guestProgress }
     } else {
         $arguments += @('-nic', 'none')
         $timeout = 900
         $status = 'Starting the Linux service offline to verify it'
     }
-    Write-SetupProgress "$status."
-    $null = Invoke-SetupTool $Qemu $arguments $timeout $status
+    if ($Stage -eq 'prepare') { Write-SetupProgress 2 'Starting Ubuntu for the first time.' }
+    else { Write-SetupProgress 3 'Checking that the Linux service starts offline.' }
+    $null = Invoke-SetupTool $Qemu $arguments $timeout $status $poll
     if (![IO.File]::Exists($report) -or [IO.File]::ReadAllLines($report) -cnotcontains "BARISTA $Stage OK") {
         throw "The Linux guest failed its $Stage check. See $(Join-Path $WorkDir "$Stage-console.log")."
     }
@@ -191,8 +294,8 @@ function Install-BaristaGuest([string]$WorkDir) {
     $candidate = Join-Path $WorkDir 'candidate.qcow2'
     $lock = Open-BuildLock (Join-Path $WorkDir 'build.lock')
     try {
-        if ([IO.File]::Exists($final)) { Write-SetupProgress 'The Linux environment is ready.'; return }
-        Write-SetupProgress 'Checking the Barista provisioning files.'
+        if ([IO.File]::Exists($final)) { Write-SetupProgress 3 'The Linux environment is ready.'; return }
+        Write-SetupProgress 1 'Looking for a saved Ubuntu download.'
         if (!(Test-MatchingHash (Join-Path $WorkDir 'seed.iso') $recipe.seedSha256)) {
             throw 'The Barista seed failed SHA-256 verification. Repair the Barista installation.'
         }
@@ -203,20 +306,21 @@ function Install-BaristaGuest([string]$WorkDir) {
         if ($volume.AvailableFreeSpace -lt 7GB) { throw 'Free at least 7 GiB on the Barista installation drive and retry setup.' }
         $JobHandle = New-ChildJob
         try {
-            Get-VerifiedBase $recipe.baseUrl $recipe.baseSha256
-            Write-SetupProgress 'Creating the Linux virtual disk.'
+            Get-VerifiedBase $recipe.baseUrl $recipe.baseSha256 $recipe.baseBytes
+            Write-SetupProgress 2 'Creating the virtual disk.'
             $null = Invoke-SetupTool $imageTool @('create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', 'ubuntu.img', 'overlay.qcow2', '16G') 120 'Creating the Linux disk'
             Start-ProvisionBoot 'prepare'
             Start-ProvisionBoot 'check'
-            Write-SetupProgress 'Saving the verified Linux environment.'
-            $null = Invoke-SetupTool $imageTool @('convert', '-c', '-f', 'qcow2', '-O', 'qcow2', 'overlay.qcow2', 'candidate.qcow2') 1800 'Saving the Linux environment'
+            Write-SetupProgress 3 'Saving the Linux disk.'
+            $null = Invoke-SetupTool $imageTool @('convert', '-p', '-c', '-f', 'qcow2', '-O', 'qcow2', 'overlay.qcow2', 'candidate.qcow2') 1800 'Saving the Linux environment' -ImageProgress
             $info = Invoke-SetupTool $imageTool @('info', '--output=json', 'candidate.qcow2') 120 'Reading the saved disk' | ConvertFrom-Json
             if ($info.format -ne 'qcow2' -or $info.'backing-filename' -or $info.'format-specific'.data.'data-file') { throw 'QEMU did not produce a standalone Linux disk.' }
+            Write-SetupProgress 3 'Checking the saved Linux disk.'
             $null = Invoke-SetupTool $imageTool @('check', '-q', '-f', 'qcow2', 'candidate.qcow2') 900 'Checking the saved disk'
             Test-Cancellation
             [IO.File]::Move($candidate, $final)
             [IO.File]::Delete($base)
-            Write-SetupProgress 'The Linux environment is ready.'
+            Write-SetupProgress 3 'The Linux environment is ready.'
         } finally {
             $JobHandle.Dispose()
             [IO.File]::Delete($candidate)
