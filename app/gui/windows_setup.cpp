@@ -11,6 +11,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QTimer>
+#include <QFrame>
+#include <QStyle>
 #include <QVBoxLayout>
 #include <limits>
 #include <memory>
@@ -119,43 +121,112 @@ SetupOperations InstalledSetupOperations()
 WindowsSetup::WindowsSetup(QSettings& settings, SetupOperations operations)
     : m_settings(settings), m_operations(std::move(operations))
 {
-    setWindowTitle("Barista");
+    setWindowTitle("Barista setup");
     setWindowIcon(QApplication::windowIcon());
-    resize(490, 235);
+    resize(520, 300);
+    // Matches the main window: paper ground, one white card, ink text and the
+    // blue used for progress and the primary action.
+    setStyleSheet(R"(
+        QDialog { background: #edefea; }
+        QWidget { color: #17212b; font-family: "Figtree", "Segoe UI", sans-serif; font-size: 13px; }
+        QLabel { background: transparent; }
+        QLabel#setupTitle { font-size: 15px; font-weight: 700; }
+        QFrame#setupCard { background: #ffffff; border-radius: 20px; }
+        QLabel#setupStage { color: #0a6fb3; font-size: 12px; font-weight: 600; }
+        QLabel#setupHeading { font-size: 19px; font-weight: 700; }
+        QLabel#setupBody { color: #3d4842; }
+        QLabel#setupPercent { color: #525e57; font-weight: 600; }
+        QLabel[trackDot="true"] { background: #ffffff; border: 2px solid #d0d6ce; border-radius: 6px; }
+        QLabel[trackDot="true"][lit="true"] { background: #0a6fb3; border-color: #0a6fb3; }
+        QFrame[trackLine="true"] { background: #d9ded7; border: 0; }
+        QFrame[trackLine="true"][lit="true"] { background: #0a6fb3; }
+        QProgressBar { background: #e2e6e0; border: 0; border-radius: 3px; min-height: 6px; max-height: 6px; }
+        QProgressBar::chunk { background: #0a6fb3; border-radius: 3px; }
+        QPushButton { background: #ffffff; border: 1px solid #cbd2ca; border-radius: 10px; padding: 9px 16px; }
+        QPushButton:hover { background: #f4f6f3; }
+        QPushButton:focus { border-color: #0a6fb3; }
+        QPushButton:disabled { color: #7b867f; background: #f1f3ef; border-color: #dde1db; }
+        QPushButton#setupPrimary { background: #0a6fb3; border: 0; color: #ffffff; font-weight: 700; padding: 10px 20px; }
+        QPushButton#setupPrimary:hover { background: #08548a; }
+        QPushButton#setupPrimary:focus { border: 2px solid #8ccbf0; }
+        QPushButton#setupSupport { background: transparent; border: 0; color: #0a6fb3; font-weight: 600; padding: 9px 4px; }
+        QPushButton#setupSupport:hover { color: #08548a; }
+        QPushButton#setupSupport:disabled { color: #7b867f; }
+    )");
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 22, 24, 18);
-    layout->setSpacing(12);
-    m_stage = new QLabel(this);
+    layout->setContentsMargins(20, 16, 20, 18);
+    layout->setSpacing(14);
+    auto* header = new QHBoxLayout;
+    header->setSpacing(10);
+    auto* logo = new QLabel(this);
+    logo->setPixmap(QApplication::windowIcon().pixmap(56, 56));
+    logo->setScaledContents(true);
+    logo->setFixedSize(28, 28);
+    header->addWidget(logo);
+    auto* title = new QLabel("Barista", this);
+    title->setObjectName("setupTitle");
+    header->addWidget(title);
+    header->addStretch();
+    // Three environment steps drawn as a small path, like the main window's connection path.
+    m_track = new QWidget(this);
+    m_track->setObjectName("setupTrack");
+    auto* track = new QHBoxLayout(m_track);
+    track->setContentsMargins(0, 0, 0, 0);
+    track->setSpacing(0);
+    for (size_t i = 0; i < m_trackDots.size(); ++i)
+    {
+        m_trackDots[i] = new QLabel(m_track);
+        m_trackDots[i]->setProperty("trackDot", true);
+        m_trackDots[i]->setFixedSize(12, 12);
+        track->addWidget(m_trackDots[i]);
+        if (i + 1 < m_trackDots.size())
+        {
+            m_trackLines[i] = new QFrame(m_track);
+            m_trackLines[i]->setProperty("trackLine", true);
+            m_trackLines[i]->setFixedSize(28, 2);
+            track->addWidget(m_trackLines[i]);
+        }
+    }
+    m_track->hide();
+    header->addWidget(m_track);
+    layout->addLayout(header);
+    auto* card = new QFrame(this);
+    card->setObjectName("setupCard");
+    auto* cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(22, 20, 22, 22);
+    cardLayout->setSpacing(10);
+    m_stage = new QLabel(card);
     m_stage->setObjectName("setupStage");
     m_stage->hide();
-    layout->addWidget(m_stage);
-    m_heading = new QLabel("Checking this PC…", this);
+    cardLayout->addWidget(m_stage);
+    m_heading = new QLabel("Checking this PC…", card);
     m_heading->setObjectName("setupHeading");
-    auto font = m_heading->font();
-    font.setBold(true);
-    font.setPointSizeF(font.pointSizeF() + 3);
-    m_heading->setFont(font);
-    layout->addWidget(m_heading);
-    m_body = new QLabel(this);
+    m_heading->setWordWrap(true);
+    cardLayout->addWidget(m_heading);
+    m_body = new QLabel(card);
+    m_body->setObjectName("setupBody");
     m_body->setTextFormat(Qt::PlainText);
     m_body->setWordWrap(true);
     m_body->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(m_body);
-    m_progress = new QProgressBar(this);
+    cardLayout->addWidget(m_body);
+    cardLayout->addStretch();
+    m_progress = new QProgressBar(card);
     m_progress->setObjectName("setupProgress");
     m_progress->setAccessibleName("Current step progress");
     m_progress->setRange(0, 0);
     m_progress->setTextVisible(false);
     auto* progressRow = new QHBoxLayout;
+    progressRow->setSpacing(12);
     progressRow->addWidget(m_progress, 1);
-    m_percent = new QLabel(this);
+    m_percent = new QLabel(card);
     m_percent->setObjectName("setupPercent");
     m_percent->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_percent->setMinimumWidth(m_percent->fontMetrics().horizontalAdvance("100%"));
+    m_percent->setMinimumWidth(m_percent->fontMetrics().horizontalAdvance("100%") + 4);
     progressRow->addWidget(m_percent);
-    layout->addLayout(progressRow);
-    layout->addStretch();
+    cardLayout->addLayout(progressRow);
+    layout->addWidget(card, 1);
     auto* buttons = new QHBoxLayout;
+    buttons->setSpacing(8);
     m_support = new QPushButton("Open Support", this);
     m_support->setObjectName("setupSupport");
     buttons->addWidget(m_support);
@@ -192,6 +263,7 @@ void WindowsSetup::page(const QString& heading, const QString& body, const QStri
                         std::function<void()> onAlternate)
 {
     m_stage->hide();
+    m_track->hide();
     m_heading->setText(heading);
     showProgress({body});
     m_progress->setVisible(m_busy);
@@ -211,6 +283,19 @@ void WindowsSetup::showProgress(const SetupProgress& step)
         m_stage->setText(QString("Step %1 of %2").arg(step.stage).arg(EnvironmentStages.size()));
         m_stage->show();
         m_heading->setText(EnvironmentStages.at(step.stage - 1));
+        for (size_t i = 0; i < m_trackDots.size(); ++i)
+        {
+            m_trackDots[i]->setProperty("lit", int(i) < step.stage);
+            m_trackDots[i]->style()->unpolish(m_trackDots[i]);
+            m_trackDots[i]->style()->polish(m_trackDots[i]);
+            if (i < m_trackLines.size())
+            {
+                m_trackLines[i]->setProperty("lit", int(i) + 1 < step.stage);
+                m_trackLines[i]->style()->unpolish(m_trackLines[i]);
+                m_trackLines[i]->style()->polish(m_trackLines[i]);
+            }
+        }
+        m_track->show();
     }
     m_body->setText(step.message);
     m_progress->setAccessibleDescription(step.message);

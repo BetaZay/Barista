@@ -1,10 +1,12 @@
 #pragma once
 #include <QMainWindow>
 #include <QMap>
+#include <array>
 #include "api/types.h"
 #include "control_client.h"
 class DesktopStreamer;
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -14,8 +16,8 @@ class QCheckBox;
 class QAction;
 class QCloseEvent;
 class QTabWidget;
-class QDialog;
 class QStackedWidget;
+class QVBoxLayout;
 #ifdef Q_OS_WIN
 class WindowsUpdatePanel;
 #endif
@@ -40,6 +42,16 @@ private slots:
     void CancelPairing();
     void ShowConnectionProgress();
 private:
+    // One step of the Home connection path: This PC → Wi-Fi adapter → GamePad.
+    struct PathNode
+    {
+        QLabel* dot = nullptr;
+        QFrame* line = nullptr;
+        QLabel* title = nullptr;
+        QLabel* detail = nullptr;
+        QVBoxLayout* column = nullptr;
+    };
+    enum class NodeState { Idle, Active, Lit, Error };
     bool ConfirmWifi(bool pairing, const QString& interface);
     barista::api::SessionMode Mode() const;
     void ApplyGamePads(const std::vector<barista::api::GamePad>& gamePads);
@@ -52,6 +64,11 @@ private:
     void CheckInstalledVersion();
     void RefreshDesktopSources();
     void StartDesktopSharing();
+    void SetNode(int index, NodeState state, const QString& title, const QString& detail);
+    void PlaceNotice(int index);
+    void RebuildAdapterChoices();
+    void ShowMessage(const QString& text);
+    void HideMessage();
     bool m_restartRequired = false;
     QLabel* m_updateStatus = nullptr;
     ControlClient m_client;
@@ -59,14 +76,21 @@ private:
     QComboBox *m_interface, *m_mode, *m_logFiles;
     QLineEdit *m_code, *m_country, *m_endpoint;
     QLabel *m_status, *m_message, *m_description, *m_hint, *m_details, *m_supportId;
+    QFrame* m_messageFrame;
     QLabel *m_pairTitle, *m_pairInstructions, *m_pairStage;
     QStackedWidget* m_pairContent;
     QLabel *m_gamepadState, *m_gamepadPhase, *m_gamepadMode, *m_gamepadIface, *m_gamepadBattery;
     QLabel *m_appName, *m_appLock, *m_appLastSeen, *m_appSocket, *m_appIdleLogo, *m_appLogo;
     QLabel* m_appSummary;
-    QLabel *m_homeStatus, *m_deviceTitle, *m_homeDeviceDetail, *m_waitingStatus, *m_waitingAdapter;
+    QLabel *m_deviceTitle, *m_homeDeviceDetail;
     QLabel* m_noGamePads;
-    QDialog *m_pairDialog, *m_waitingDialog;
+    std::array<PathNode,3> m_nodes{};
+    QFrame *m_pathCard, *m_notice, *m_sessionPanel, *m_appCard, *m_pairPanel;
+    QLabel *m_noticeText, *m_sessionSummary, *m_controllerNote, *m_modeHint;
+    QPushButton *m_noticeFix, *m_adapterNode, *m_cancelPair, *m_homeCopy;
+    QWidget* m_adapterChoices;
+    QVBoxLayout* m_adapterChoicesLayout;
+    bool m_adapterPickerOpen = false;
     std::array<QLabel*,4> m_pairSymbolLabels{};
     QWidget* m_pairSymbols;
     QPushButton *m_start, *m_stop, *m_pair, *m_copy, *m_prepare;
@@ -77,7 +101,6 @@ private:
     QPushButton *m_desktopChoose, *m_desktopStop, *m_desktopKeyboard;
     QLabel *m_desktopStatus, *m_desktopControlsHint;
     bool m_desktopAttempted = false;
-    QPushButton* m_waitingStop;
     QPushButton *m_renamePair, *m_removePair;
     QPushButton *m_viewLog, *m_openLogs, *m_copyDiagnostics, *m_saveDiagnostics;
     QPushButton *m_refreshAdapters, *m_errorDetails, *m_errorRetry;

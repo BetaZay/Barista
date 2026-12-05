@@ -32,6 +32,7 @@ target_link_libraries(barista-cli PRIVATE barista_cli)
 install(TARGETS barista-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 set(BARISTA_INTERFACE_ICONS
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/dropdown.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/check.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/home.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/gamepad-alt.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/computer.svg"
@@ -49,7 +50,13 @@ set(BARISTA_INTERFACE_ICONS
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/exit.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/copy.svg"
 )
-add_executable(barista gui/main.cpp gui/window.cpp gui/window.h gui/cafe_icons.cpp gui/cafe_icons.h
+set(BARISTA_INTERFACE_FONTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-Medium.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-SemiBold.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-Bold.ttf"
+)
+add_executable(barista gui/main.cpp gui/window.cpp gui/window.h gui/cafe_icons.cpp gui/cafe_icons.h gui/ui_icons.cpp gui/ui_icons.h
     gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h gui/control_client.cpp gui/control_client.h
     gui/single_instance.cpp gui/single_instance.h gui/update_checker.cpp gui/update_checker.h
     gui/desktop_streamer.cpp gui/desktop_streamer.h)
@@ -58,6 +65,8 @@ qt_add_resources(barista branding PREFIX "/barista" BASE "${PROJECT_SOURCE_DIR}"
     FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
 qt_add_resources(barista interface_icons PREFIX "/barista/icons" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons"
     FILES ${BARISTA_INTERFACE_ICONS})
+qt_add_resources(barista interface_fonts PREFIX "/barista/fonts" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts"
+    FILES ${BARISTA_INTERFACE_FONTS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 REQUIRED COMPONENTS DBus)
     target_link_libraries(barista_cli PRIVATE Qt6::DBus)
@@ -185,6 +194,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 install(TARGETS barista RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES branding/fonts/Figtree-OFL.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/barista)
 if(WIN32)
     set_target_properties(barista PROPERTIES WIN32_EXECUTABLE TRUE OUTPUT_NAME "Barista")
     target_sources(barista PRIVATE gui/windows_setup.cpp gui/windows_update_panel.cpp gui/windows_update_panel.h windows/windows_updater.cpp)
@@ -257,7 +267,7 @@ if(BUILD_TESTING)
     add_test(NAME barista_single_instance COMMAND barista_instance_test)
     set_tests_properties(barista_single_instance PROPERTIES TIMEOUT 10)
     add_executable(barista_window_test gui/window_test.cpp gui/window.cpp gui/window.h
-        gui/cafe_icons.cpp gui/cafe_icons.h gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h
+        gui/cafe_icons.cpp gui/cafe_icons.h gui/ui_icons.cpp gui/ui_icons.h gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h
         gui/control_client.cpp gui/control_client.h gui/update_checker.cpp gui/update_checker.h
         gui/desktop_streamer.cpp gui/desktop_streamer.h)
     target_link_libraries(barista_window_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Multimedia barista_core drc_ipc)
@@ -269,6 +279,8 @@ if(BUILD_TESTING)
         FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
     qt_add_resources(barista_window_test test_interface_icons PREFIX "/barista/icons" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons"
         FILES ${BARISTA_INTERFACE_ICONS})
+    qt_add_resources(barista_window_test test_interface_fonts PREFIX "/barista/fonts" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts"
+        FILES ${BARISTA_INTERFACE_FONTS})
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(barista_window_test PRIVATE Qt6::DBus PkgConfig::PIPEWIRE PkgConfig::XCB_CAPTURE)
         target_sources(barista_window_test PRIVATE gui/portal_capture.cpp gui/portal_capture.h gui/x11_capture.cpp gui/x11_capture.h)

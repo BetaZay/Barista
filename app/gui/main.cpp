@@ -1,4 +1,5 @@
 #include "window.h"
+#include "cafe_theme.h"
 #include "single_instance.h"
 #include "../cli/cli.h"
 #include <QApplication>
@@ -33,6 +34,7 @@ int main(int argc,char** argv)
     app.setApplicationName("Barista"); app.setOrganizationName("Barista"); app.setApplicationVersion(BARISTA_VERSION_STRING);
     app.setDesktopFileName("org.barista.Barista");
     app.setWindowIcon(QIcon(":/barista/barista-logo.png"));
+    RegisterCafeFont();
     const bool smoke = app.arguments().contains("--smoke-test");
     std::unique_ptr<SingleInstance> instance;
     if (!smoke) {
@@ -91,9 +93,7 @@ int main(int argc,char** argv)
         if (index >= 0) {
             const auto path = app.arguments().value(index+1);
             QWidget* target = &window;
-            if (app.arguments().contains("--smoke-pairing"))
-                target = window.findChild<QDialog*>("pairingDialog");
-            if (!target || path.isEmpty() || QFileInfo::exists(path) || !target->grab().save(path)) { app.exit(1); return; }
+            if (path.isEmpty() || QFileInfo::exists(path) || !target->grab().save(path)) { app.exit(1); return; }
         }
         window.Quit();
     });

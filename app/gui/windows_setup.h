@@ -4,8 +4,10 @@
 #include "../windows/guest_image.h"
 #include <QDialog>
 #include <QTemporaryDir>
+#include <array>
 #include <functional>
 
+class QFrame;
 class QLabel;
 class QPushButton;
 class QProgressBar;
@@ -52,6 +54,9 @@ private:
     QLabel *m_stage, *m_heading, *m_body, *m_percent;
     QPushButton *m_primary, *m_alternate, *m_support;
     QProgressBar* m_progress;
+    QWidget* m_track;
+    std::array<QLabel*, 3> m_trackDots{};
+    std::array<QFrame*, 2> m_trackLines{};
     std::function<void()> m_primaryAction, m_alternateAction;
     QTemporaryDir m_temp;
     QString m_cancelFile;
