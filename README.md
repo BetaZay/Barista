@@ -1,105 +1,132 @@
 # Barista
 
-<p align="center"><img src="barista-logo.png" width="220" alt="Barista logo"></p>
+<p align="center"><img src="barista-logo.png" width="200" alt="Barista logo"></p>
 
-Use a Wii U GamePad as a wireless second screen, controller, and audio device
-for your Linux desktop. Barista handles pairing and streaming, with a desktop
-app for managing your GamePads and connections.
+Barista turns a Wii U GamePad into a wireless screen, controller and speaker
+for your PC. It pairs the GamePad, runs its Wi-Fi connection, and streams to
+it from compatible apps or your desktop.
 
-Barista is experimental software and is not affiliated with Nintendo.
+Barista is experimental and is not affiliated with Nintendo.
 
-## Features
+## Which version do I need?
 
-- Pair a real Wii U GamePad and reconnect using saved credentials.
-- Stream video and audio from compatible applications, with GamePad input.
-- Use the GamePad as a controller through Linux `uinput`.
-- Mirror a monitor or application window and navigate the desktop with the sticks and buttons.
-- Use Game mirroring to play Steam and other PC games with standard controller input, without game-side AppHook integration.
-- Type with a built-in GamePad touch keyboard, also available to applications through AppHook text prompts.
-- Integrate other applications through [AppHook](docs/api/README.md).
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| **Status** | Main platform | Preview | Interface only |
+| **Install** | Signed APT, DNF or Pacman repository | `BaristaSetup.exe` | Build from source |
+| **GamePad Wi-Fi** | Built-in or USB adapters that can host a 5 GHz access point | Dedicated USB adapter ([supported chipsets](#supported-usb-adapters)) | Not available |
+| **Modes** | Screen + controller, Controller only, Desktop, Game mirroring | Screen + controller | — |
+| **Updates** | Your system updater | In the app, **Settings → About** | — |
 
-## Requirements
+Every version needs a **5 GHz Wi-Fi adapter that Barista can take over** while
+a session runs. Use Ethernet or a second adapter if you also need Internet.
 
-On Linux, real GamePad connections require **a compatible 5 GHz Wi-Fi adapter**.
-Barista temporarily takes over the selected adapter, so use Ethernet or a
-second adapter if you also need Internet access.
+## Linux
 
-On Windows x64, run `BaristaSetup.exe`. On first launch Barista downloads
-Ubuntu and builds the Linux environment on your PC before the dashboard
-opens. GamePad connections use a dedicated USB Wi-Fi adapter. The TP-Link Nano has been
-tested with a real GamePad and Windows Cemu. macOS supports the portable UI
-and core. [Windows setup](docs/windows-experiment.md) · [Wi-Fi compatibility](docs/hardware.md)
-
-## Getting started
-
-Signed repositories support Ubuntu 24.04, Fedora 44, Arch Linux, and compatible
-derivatives such as CachyOS on x86_64. Choose one update channel:
-
-Stable (recommended after the first Preview build is promoted):
+Supported: Ubuntu 24.04, Fedora 44, Arch Linux and compatible derivatives
+(such as CachyOS), x86_64.
 
 ```sh
+# Preview (latest build)
+curl -fsSL https://betazay.github.io/Barista/install.sh | sudo sh -s -- preview
+
+# Stable
 curl -fsSL https://betazay.github.io/Barista/install.sh | sudo sh -s -- stable
 ```
 
-Preview (available now):
+The installer checks Barista's signing key and sets up your package manager,
+so updates arrive with your normal system updates.
+[More about channels and manual setup](docs/updates.md)
 
-```sh
-curl -fsSL https://betazay.github.io/Barista/install.sh | sudo sh -s -- preview
-```
+**First connection**
 
-The installer detects the supported distribution, verifies Barista's signing
-key, and configures APT, DNF, or Pacman. Afterward, updates arrive through the
-normal system updater. See [Package updates and release channels](docs/updates.md)
-for manual setup and security details.
+1. Open Barista from your app launcher as your normal user (not with `sudo`).
+2. On **Home**, choose your Wi-Fi adapter and a mode.
+3. Open **GamePads**, choose **Pair**, press SYNC on the GamePad and enter
+   the symbols Barista shows.
+4. Next time, just press **Connect GamePad** on Home.
 
-To build Barista yourself instead, follow the [compiling guide](COMPILING.md).
+Prefer the terminal? `barista --pair --interface wlan0` and
+`barista --start --interface wlan0`. [Terminal commands](docs/user-guide.md#terminal-commands)
 
-After installation:
+Running a firewall? Allow the [GamePad UDP ports](docs/troubleshooting.md#allow-gamepad-traffic-through-the-host-firewall)
+on the GamePad adapter. No router changes are needed.
 
-1. Open Barista as your normal desktop user—never with `sudo` or `pkexec`.
-2. Select your Wi-Fi adapter and confirm your country in **Settings → General**.
-3. Open **GamePads → Pair a GamePad** and follow the instructions.
-4. For a saved GamePad, use **Connect GamePad** on Home.
+Adapter notes for built-in Realtek and Intel cards are in
+[Wi-Fi compatibility](docs/hardware.md).
 
-Prefer a terminal? Use `barista --list`, `barista --pair --interface wlan0`, or
-`barista --start --interface wlan0`. Pairing and starting stay in the foreground;
-Ctrl+C or `barista --stop` ends the CLI session. `barista-cli` provides the same
-commands. See [terminal usage](docs/user-guide.md#terminal-commands).
+## Windows
 
-If a host firewall is enabled, allow the [GamePad UDP ports](docs/troubleshooting.md#allow-gamepad-traffic-through-the-host-firewall)
-on the selected Wi-Fi interface. Router port forwarding is not required.
+Requires 64-bit Windows 11 with virtualization turned on in your firmware.
 
-See the [user guide](docs/user-guide.md) for pairing, play modes, and running
-compatible applications. If something fails, open **Settings → Support** and
-check the [troubleshooting guide](docs/troubleshooting.md).
+1. Download `BaristaSetup.exe` from the [latest release](https://github.com/BetaZay/Barista/releases) and run it.
+2. Open Barista and choose **Download and create**. Barista downloads Ubuntu
+   (about 1 GB) and builds its Linux environment on your PC. This happens once.
+3. Plug in a supported USB Wi-Fi adapter, then choose **Pair a GamePad**.
+   Barista asks for administrator access to set up USB sharing.
 
-## Community
+Barista runs its radio software in a small Linux virtual machine and hands it
+your USB adapter. You don't need WSL or any other VM software. If Windows asks
+to enable Windows Hypervisor Platform or restart, do that, then reopen Barista.
 
-Join the [Barista Discord server](https://discord.gg/HNhEUW2tWj) for help,
-development discussion, and project updates.
+Windows currently offers **Screen + controller** mode, for example with the
+[Barista Cemu fork](#compatible-apps). To uninstall, run `BaristaSetup.exe`
+again and choose **Uninstall**, or use Windows **Installed apps**.
+[Full Windows guide](docs/windows-experiment.md)
 
-## Compatible projects
+### Supported USB adapters
 
-Experimental integrations are available in these forks; they are not features
-of or endorsements by the upstream projects:
+The Linux environment includes drivers and firmware for:
+
+| USB family | Chipsets with driver and firmware coverage | Example adapters |
+|---|---|---|
+| Realtek RTW88 | RTL8811AU, RTL8821AU, RTL8812AU, RTL8814AU, RTL8821CU, RTL8812BU, RTL8822BU | TP-Link Nano AC600, TP-Link T600UB Nano |
+| Realtek RTW89 | RTL8852BU, RTL8852CU | TP-Link TX1800U Nano, TP-Link TXE70UH V1 |
+| MediaTek | MT7610U, MT7612U | ASUS USB-AC50, Netgear A6210 |
+| Ralink | RT5572 | TP-Link TL-WDN3200 |
+
+The TP-Link Nano AC600 has paired and streamed to a real GamePad on Windows.
+The others have driver coverage but still need hands-on testing. Retail models
+can change chipsets between revisions, so match the chipset or USB ID.
+
+**Built-in PCIe Wi-Fi is not supported on Windows.** Use one of the USB
+adapters above.
+
+## macOS
+
+The interface and core build on macOS, but GamePad connections are not
+available. See the [compiling guide](COMPILING.md).
+
+## Compatible apps
+
+Experimental Barista support lives in these forks. They are not features of,
+or endorsed by, the upstream projects.
 
 - [Cemu](https://github.com/BetaZay/Cemu), branch `barista-connector-prototype`
 - [Azahar](https://github.com/BetaZay/Azahar)
 
+Building your own integration? See [AppHook](docs/api/README.md).
+
 ## Project status
 
-Pairing, basic video/audio streaming, controller input, and AppHook have been
-tested with real hardware. Video can still show artifacts or fall behind;
-audio can stutter, and recovery needs improvement. Touch and motion need
-broader testing. The engine's transport can turn the camera and microphone on
-and decode what they send, but they are not yet exposed to applications. NFC
-support is not implemented.
+Working with real hardware: pairing, video and audio streaming, controller
+input and AppHook. Still rough: video can show artifacts or lag, audio can
+stutter, and reconnecting after a dropout needs work. Touch and motion need
+more testing. Camera and microphone are not exposed to apps yet, and NFC is
+not implemented.
+
+## Help and community
+
+- Something not working? Open **Settings → Support** in Barista and see
+  [Troubleshooting](docs/troubleshooting.md).
+- Join the [Barista Discord](https://discord.gg/HNhEUW2tWj) for help and updates.
 
 ## Documentation
 
-- [Install and update with APT, DNF, or Pacman](docs/updates.md)
-- [Compile from source](COMPILING.md)
 - [User guide](docs/user-guide.md)
+- [Install and update](docs/updates.md)
+- [Windows guide](docs/windows-experiment.md)
 - [Wi-Fi compatibility](docs/hardware.md)
 - [Troubleshooting and support logs](docs/troubleshooting.md)
-- [Developer API and application integration](docs/api/README.md)
+- [Compile from source](COMPILING.md)
+- [Developer API](docs/api/README.md)
