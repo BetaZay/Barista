@@ -11,6 +11,15 @@
         <MajorUpgrade Schedule="afterInstallExecute" AllowSameVersionUpgrades="yes"
             DowngradeErrorMessage="A later version of [ProductName] is already installed. Setup will now exit."/>
         <Property Id="REINSTALLMODE" Value="amus"/>
+        <!-- MSI can recover installed file paths, but the generated guest disk
+             has a registry key path and needs its original runtime directory. -->
+        <Property Id="BARISTA_REGISTERED_ROOT" Secure="yes">
+            <RegistrySearch Id="BaristaInstalledRoot" Root="HKLM"
+                Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]"
+                Name="InstallLocation" Type="raw" Bitness="always64"/>
+        </Property>
+        <SetProperty Id="INSTALL_ROOT" Value="[BARISTA_REGISTERED_ROOT]" After="AppSearch"
+            Sequence="both" Condition="Installed AND BARISTA_REGISTERED_ROOT"/>
         <WixVariable Id="WixUILicenseRtf" Value="$(var.CPACK_WIX_LICENSE_RTF)"/>
         <Property Id="WIXUI_INSTALLDIR" Value="INSTALL_ROOT"/>
         <?ifdef CPACK_WIX_PRODUCT_ICON?>

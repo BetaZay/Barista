@@ -61,6 +61,16 @@ function Invoke-Setup([string]$mode) {
     $process = Start-Process -FilePath $setupExe -ArgumentList $mode -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -notin 0,3010) { throw "Barista Setup $mode returned $($process.ExitCode)" }
 }
+function Assert-Removed([string]$registration, [string]$runtimePath) {
+    foreach ($path in $registration, $shortcutPath, $runtimePath) {
+        if (Test-Path -LiteralPath $path) {
+            if ($path -eq $runtimePath) {
+                Get-ChildItem -LiteralPath $path -Force -Recurse | ForEach-Object { Write-Host $_.FullName }
+            }
+            throw "Online uninstall left $path"
+        }
+    }
+}
 function Assert-RemovalRegistration([string]$package) {
     $db = (New-Object -ComObject WindowsInstaller.Installer).OpenDatabase($package, 0)
     $view = $db.OpenView('SELECT `Value` FROM `Property` WHERE `Property`=''ProductCode''')
@@ -160,8 +170,7 @@ try {
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
     Invoke-Setup '--uninstall-only'
     $installed = $null
-    if ((Test-Path -LiteralPath $onlineArp) -or (Test-Path -LiteralPath $shortcutPath) -or
-        (Test-Path -LiteralPath $runtime)) { throw 'Online uninstall left an entry, shortcut or runtime' }
+    Assert-Removed $onlineArp $runtime
     Invoke-Setup '--install-only'
     $installed = $OnlineMsi
     $onlineArp = Assert-RemovalRegistration $OnlineMsi
@@ -171,8 +180,7 @@ try {
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
     Invoke-Installer '/x' $OnlineMsi 'windows-install-remove.log'
     $installed = $null
-    if ((Test-Path -LiteralPath $onlineArp) -or (Test-Path -LiteralPath $shortcutPath) -or
-        (Test-Path -LiteralPath $runtime)) { throw 'Online uninstall left an entry, shortcut or runtime' }
+    Assert-Removed $onlineArp $runtime
     if ([IO.File]::ReadAllText($profileMarker) -cne 'saved user profile') { throw 'The saved GamePad profile was changed' }
 } finally {
     if ($installed) { Invoke-Installer '/x' $installed 'windows-install-remove.log' }
