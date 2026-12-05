@@ -18,6 +18,14 @@ native adapter, using the compatibility default unless configured otherwise.
 `DRCD_DISABLE_PLANAR_PREDICTION=0` permits planar prediction in that factory;
 leave it unset for GamePad use.
 
+`DRCD_GAMEPAD_QP` accepts 28, 30, or 32. The default is 32, including for
+invalid settings. All three use the GamePad's original QP32 slice header and
+CABAC initialization. For 28 and 30 the first macroblock that can carry a
+quantizer delta signals the change. The five transport chunks share that state.
+Lower values retain more detail and increase radio load. Their bitstreams
+are covered by independent software decoding. Physical compatibility requires
+testing on a GamePad.
+
 When the native adapter opts into `skip_unused_cavlc_residual_flag` with a
 DRH CABAC context, the residual path now updates nonzero
 counts without serializing the unused CAVLC coefficient data. Motion search,

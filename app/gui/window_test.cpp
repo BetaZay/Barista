@@ -2,8 +2,13 @@
 #include "desktop_streamer.h"
 #include "desktop_backend.h"
 #include "cafe_icons.h"
+#include "ui_icons.h"
 #include "pairing_pattern.h"
 #include "support_export.h"
+#ifdef Q_OS_WIN
+#include "update_checker.h"
+#include "windows_update_panel.h"
+#endif
 #include <QApplication>
 #include <QMessageBox>
 #include <QPushButton>
@@ -33,6 +38,8 @@
 #include <QDialog>
 #include <QSet>
 #include <QSvgRenderer>
+#include <QShortcut>
+#include <QStackedWidget>
 #include <iostream>
 #include <stdexcept>
 
@@ -70,12 +77,14 @@ int main(int argc, char** argv)
         Check(!start->isEnabled() && !stop->isEnabled(),"service missing disables actions");
         auto* tabs = window.findChild<QTabWidget*>("mainPages");
         auto* settingsTabs = window.findChild<QTabWidget*>("settingsTabs");
-        Check(tabs->count() == 3 && tabs->tabText(2) == "Settings", "sidebar has only Home, GamePads and Settings");
+        Check(tabs->count() == 3 && tabs->tabText(2) == "Settings", "bottom navigation has only Home, GamePads and Settings");
         Check(settingsTabs && settingsTabs->count() == 4 && settingsTabs->tabText(0) == "General" &&
-            settingsTabs->tabText(1) == "Session info" && settingsTabs->tabText(2) == "Support" &&
+            settingsTabs->tabText(1) == "Session" && settingsTabs->tabText(2) == "Support" &&
             settingsTabs->tabText(3) == "About", "Settings contains the four requested tabs");
         Check(!window.findChild<QPushButton*>("navConnection") && !window.findChild<QPushButton*>("navAbout"),
-            "Connection and About are no longer sidebar pages");
+            "Connection and About are not top-level pages");
+        Check(!window.findChild<QDialog*>("pairingDialog") && !window.findChild<QDialog*>("waitingDialog"),
+            "pairing and connection progress are inline, not dialogs");
         Check(!window.findChild<QPushButton*>("connectionStartButton") &&
             !window.findChild<QPushButton*>("connectionStopButton") && advanced->findChildren<QPushButton*>().isEmpty(),
             "Session info is read-only without duplicated connection actions");
@@ -93,7 +102,9 @@ int main(int argc, char** argv)
               mirrored.pixelColor(20,240) == QColor(Qt::black) && mirrored.pixelColor(860,240) == QColor(Qt::black),
               "desktop mirroring preserves aspect ratio and coded padding");
         Check(desktopMode && desktopPanel && desktopPanel->isHidden(), "desktop capture controls hidden outside desktop mode");
-        Check(preferences && back && screenMode && controllerMode,"sidebar navigation and mode controls");
+        Check(preferences && back && screenMode && controllerMode,"navigation and mode controls");
+        Check(screenMode->parentWidget()->window() == &window && screenMode->isVisibleTo(tabs->widget(0)),
+            "modes are chosen on Home");
         const QSize initialSize = window.size();
         Check(window.findChild<QLabel*>("homeLogo"),"Home displays Barista branding");
         Check(!QFileInfo::exists(":/barista/app/branding/gamepad.svg"),"previous standalone icon is no longer bundled");
@@ -129,30 +140,45 @@ int main(int argc, char** argv)
         }
         Check(normalAlpha > 0 && disabledAlpha > 0 && disabledAlpha < normalAlpha,
             "GamePad SVG renders visible artwork and a dimmed disabled state");
+        for (int symbol = 0; symbol <= static_cast<int>(UiSymbol::Alert); ++symbol) {
+            const QImage pixels = UiPixmap(static_cast<UiSymbol>(symbol),QColor("#17212b"),24,2.0).toImage();
+            int visible = 0;
+            for (int y = 0; y < pixels.height(); ++y)
+                for (int x = 0; x < pixels.width(); ++x)
+                    if (pixels.pixelColor(x,y).alpha() > 100) ++visible;
+            Check(visible > 20,"every companion icon renders visible strokes");
+        }
+        for (int symbol = 0; symbol < 4; ++symbol)
+            Check(!PairSymbolPixmap(symbol,Qt::white,40).isNull(),"pairing symbols render as drawn shapes");
         auto* sidebarStatus = window.findChild<QLabel*>("sessionStatus");
-        Check(!window.findChild<QLabel*>("sidebarLogo"),"sidebar logo has been removed");
-        Check(sidebarStatus && quitButton->parentWidget()->objectName() == "sidebar" &&
-            quitButton->y() > sidebarStatus->geometry().bottom(),"Quit sits below the status in the sidebar footer");
+        Check(!window.findChild<QWidget*>("sidebar"),"the sidebar has been replaced by bottom navigation");
+        Check(sidebarStatus && quitButton->parentWidget()->objectName() == "header" &&
+            sidebarStatus->parentWidget()->objectName() == "header","status and Quit share the header");
+        Check(!quitButton->accessibleName().isEmpty(),"icon-only Quit has an accessible name");
+        const QColor ground("#edefea");
+        auto nearGround = [&](const QColor& color) {
+            return std::abs(color.red() - ground.red()) < 6 && std::abs(color.green() - ground.green()) < 6 &&
+                std::abs(color.blue() - ground.blue()) < 6;
+        };
         for (const QString name : {"Home","GamePads","Settings"}) {
             auto* nav = window.findChild<QPushButton*>("nav" + name);
-            Check(nav && !nav->icon().pixmap(24,24).isNull(),"sidebar has self-contained icons");
+            Check(nav && !nav->icon().pixmap(24,24).isNull(),"navigation has self-contained icons");
             nav->click();
-            Check(nav->isChecked() && tabs->tabText(tabs->currentIndex()) == name,"sidebar navigation selects the correct page");
+            Check(nav->isChecked() && tabs->tabText(tabs->currentIndex()) == name,"navigation selects the correct page");
             QApplication::processEvents();
             const auto pageImage = window.grab().toImage();
-            const auto backgroundColor = pageImage.pixelColor(pageImage.width() - 20,pageImage.height() - 20);
-            Check(backgroundColor.red() > 220 && backgroundColor.green() > 210 && backgroundColor.blue() > 190,
-                "all main pages have a cream content background");
-            Check(pageImage.pixelColor(3,3).lightness() < 80,"only the sidebar retains its dark background");
+            if (!nearGround(pageImage.pixelColor(4,4)) || !nearGround(pageImage.pixelColor(10,pageImage.height() / 2)))
+                std::cerr << name.toStdString() << " " << pageImage.pixelColor(4,4).name().toStdString() << " " << pageImage.pixelColor(10,pageImage.height() / 2).name().toStdString() << "\n";
+            Check(nearGround(pageImage.pixelColor(4,4)) && nearGround(pageImage.pixelColor(10,pageImage.height() / 2)),
+                "every page sits on the companion ground colour");
             Check(quitButton->isVisible(),"Quit is available on every page");
         }
         for (int index = 0; index < settingsTabs->count(); ++index) {
             settingsTabs->setCurrentIndex(index);
             QApplication::processEvents();
-            const auto settingsImage = settingsTabs->grab().toImage();
-            const auto backgroundColor = settingsImage.pixelColor(settingsImage.width() - 20,settingsImage.height() - 20);
-            Check(backgroundColor.red() > 220 && backgroundColor.green() > 210 && backgroundColor.blue() > 190,
-                "all Settings tabs have cream backgrounds");
+            const auto settingsImage = window.grab().toImage();
+            Check(nearGround(settingsImage.pixelColor(10,settingsImage.height() / 2)),
+                "all Settings tabs share the ground colour");
         }
         settingsTabs->setCurrentIndex(0);
         QApplication::processEvents();
@@ -166,17 +192,13 @@ int main(int argc, char** argv)
             "Settings tabs continue to fill the width after resizing");
         window.resize(initialSize);
         back->click();
-        window.findChild<QPushButton*>("connectionDetailsButton")->click();
-        Check(tabs->currentIndex() == 2 && settingsTabs->currentIndex() == 1,
-            "Home session shortcut opens Settings Session info tab");
-        back->click();
         window.findChild<QPushButton*>("navSettings")->click();
         Check(quitButton->isVisible(),"Quit is available in the sidebar");
         back->click();
         Check(!advanced->isVisible(),"technical details not on General");
         preferences->click();
         settingsTabs->setCurrentIndex(1);
-        Check(advanced->isVisible(),"Session info tab opens session details");
+        Check(advanced->isVisible(),"Session tab opens session details");
         back->click(); Check(tabs->currentIndex() == 0 && window.size() == initialSize,"navigation preserves window size");
         preferences->click();
         Check(!window.findChild<QWidget*>("supportPanel")->isVisible(),"diagnostics are separate from Connection");
@@ -208,6 +230,71 @@ int main(int argc, char** argv)
                 Q_ARG(barista::api::SessionStatus,status)),"apply status");
         };
         apply(); Check(start->isEnabled() && pair->isEnabled() && !stop->isEnabled(),"idle actions");
+#ifdef Q_OS_WIN
+        {
+            auto* checker = window.findChild<UpdateChecker*>();
+            auto* channel = window.findChild<QComboBox*>("updateChannel");
+            auto* download = window.findChild<QPushButton*>("downloadUpdate");
+            auto* install = window.findChild<QPushButton*>("installUpdate");
+            auto* cancel = window.findChild<QPushButton*>("cancelUpdate");
+            auto* view = window.findChild<QPushButton*>("viewUpdate");
+            auto* hint = window.findChild<QLabel*>("updateSessionHint");
+            Check(checker && channel && channel->count() == 2 && download && install && cancel && view && hint,
+                "Windows update controls exist");
+            Check(download->isHidden() && install->isHidden(), "no update action before discovery");
+            tabs->setCurrentIndex(0);
+            emit checker->UpdateAvailable("9.8.765");
+            Check(!download->isHidden() && install->isHidden() && view->isVisible(), "new update is offered on Home");
+            view->click();
+            Check(tabs->currentIndex() == 2 && settingsTabs->tabText(settingsTabs->currentIndex()) == "About",
+                "update notice opens Windows updater");
+            emit checker->BusyChanged(true);
+            Check(!channel->isEnabled() && cancel->isVisible() && !download->isVisible(),
+                "download exposes cancellation and locks channel selection");
+            emit checker->BusyChanged(false);
+            emit checker->InstallReady("9.8.765");
+            Check(install->isVisible() && install->isEnabled(), "verified update waits for an install click");
+            status.busy = true; apply();
+            Check(!install->isEnabled() && hint->isVisible(), "another session blocks update installation");
+            status.busy = false; status.running = true; apply();
+            Check(!install->isEnabled(), "running GamePad session blocks update installation");
+            status.running = false; apply();
+            Check(install->isEnabled() && hint->isHidden(), "verified update remains ready after session ends");
+            auto* panel = window.findChild<WindowsUpdatePanel*>();
+            quint64 request = 0;
+            QObject observer;
+            QObject::connect(panel, &WindowsUpdatePanel::CheckServiceIdle, &observer, [&](quint64 id) { request = id; });
+            install->click();
+            Check(request && !install->isEnabled() && !channel->isEnabled(), "install waits for a fresh service reply");
+            emit client->UpdateIdleChecked(request, "Another account is pairing a GamePad.");
+            Check(install->isEnabled() && panel->Status()->text().contains("Another account"),
+                "a late active session leaves the verified update ready for retry");
+            install->click();
+            const auto cancelledRequest = request;
+            cancel->click();
+            emit client->UpdateIdleChecked(cancelledRequest, "stale failure");
+            Check(!panel->Status()->text().contains("stale failure") && install->isHidden(),
+                "cancelling the idle check ignores its late result");
+            emit checker->AvailabilityCleared();
+            Check(download->isHidden() && install->isHidden() && !view->isVisible(),
+                "a cleared update cannot be installed from a stale notice");
+            settingsTabs->setCurrentIndex(0);
+            tabs->setCurrentIndex(0);
+        }
+        status.needsPairing = true; apply();
+        Check(start->text() == "Connect GamePad", "unknown saved-pad list retains Connect");
+        emit client->GamePads({});
+        Check(start->text() == "Pair a GamePad", "empty fresh profile offers first pairing");
+        start->click();
+        Check(tabs->currentIndex() == 1 && window.findChild<QWidget*>("pairingPanel")->isVisible() && operations == 0,
+            "first use opens pairing before any radio operation");
+        tabs->setCurrentIndex(0);
+        emit client->GamePads({{"00:11:22:33:44:55","Saved GamePad"}});
+        Check(start->text() == "Connect GamePad", "a known pad retains Connect");
+        status.needsPairing = false; apply();
+        emit client->GamePads({});
+        Check(start->text() == "Connect GamePad", "an empty list with existing pairing state retains Connect");
+#endif
         gameMirroringMode->click();
         Check(gameMirroringMode->isChecked() && !desktopPanel->isHidden(), "game mirroring shows sharing controls");
         Check(window.findChild<QPushButton*>("desktopKeyboardButton")->isHidden(), "game mirroring hides desktop keyboard");
@@ -223,23 +310,17 @@ int main(int argc, char** argv)
         emit client->GamePads({{"00:11:22:33:44:55","Living room GamePad"}});
         Check(window.findChild<QListWidget*>("savedGamePads")->count() == 1,"startup pattern preserves saved GamePads");
         Check(operations == 0,"generating a pattern does not call the service or replace credentials");
-        const QStringList shapes{"♠","♥","♦","♣"};
+        const QStringList shapes{"Spade","Heart","Diamond","Club"};
         for (int i = 0; i < 4; ++i) {
             auto* symbol = window.findChild<QLabel*>(QString("pairingSymbol%1").arg(i + 1));
-            Check(symbol && symbol->text() == shapes[pattern->text()[i].digitValue()],"display-only symbols match the submitted code");
+            Check(symbol && symbol->property("symbol").toString() == shapes[pattern->text()[i].digitValue()] &&
+                !symbol->pixmap().isNull() && symbol->accessibleName().contains(shapes[pattern->text()[i].digitValue()]),
+                "display-only symbols match the submitted code");
             Check(!symbol->accessibleName().isEmpty(),"pairing symbols have accessible names");
         }
         window.OpenPairing();
-        auto* pairDialog = window.findChild<QDialog*>("pairingDialog");
-        Check(pairDialog && pairDialog->isVisible(),"pairing opens in its own dialog");
-        Check(pairDialog->testAttribute(Qt::WA_StyledBackground),"pairing explicitly paints its styled background");
-        const QImage pairingImage = pairDialog->grab().toImage();
-        for (const QPoint point : {QPoint(8,8),QPoint(pairingImage.width() - 8,8),
-                QPoint(8,pairingImage.height() - 8),QPoint(pairingImage.width() - 8,pairingImage.height() - 8)}) {
-            const QColor pairingBackground = pairingImage.pixelColor(point);
-            Check(pairingBackground.red() > 220 && pairingBackground.green() > 210 && pairingBackground.blue() > 190,
-                "the entire pairing dialog background renders cream outside the symbol tiles");
-        }
+        auto* pairDialog = window.findChild<QWidget*>("pairingPanel");
+        Check(pairDialog && pairDialog->isVisible() && tabs->currentIndex() == 1,"pairing opens inline on GamePads");
         Check(pairDialog->findChildren<QComboBox*>().isEmpty(),"pairing has no adapter or symbol selectors");
         Check(!window.findChild<QLabel*>("pairingStatus"),"pairing no longer has a separate status paragraph");
         auto* pairingInstructions = window.findChild<QLabel*>("pairingInstructions");
@@ -249,10 +330,12 @@ int main(int argc, char** argv)
         Check(pairingInstructions && pairingStage && pairingContent && pairingSymbols,"pairing has instructions and a central stage");
         Check(pairingInstructions->text().contains("Turn on") && pairingContent->isHidden() && !pairingSymbols->isVisible(),
             "idle pairing shows only basic instructions, not symbols");
-        pairDialog->hide();
+        auto* cancelPairButton = window.findChild<QPushButton*>("cancelPairButton");
+        Check(cancelPairButton && cancelPairButton->isHidden(),"Cancel appears only while pairing is under way");
+        back->click();
         window.OpenPairing();
         Check(pattern->text() == originalPattern,"reopening pairing preserves the startup pattern");
-        pairDialog->hide();
+        back->click();
         QRandomGenerator seeded(12345);
         QSet<QString> generated;
         for (int i = 0; i < 64; ++i) {
@@ -278,34 +361,51 @@ int main(int argc, char** argv)
         screenMode->click();
         Check(desktopPanel->isHidden(), "desktop source panel hides when leaving mode");
         Check(pairingContent->isHidden() && pair->text() == "Pair","pairing is initially instruction-only");
-        auto* startDialog = window.findChild<QDialog*>("waitingDialog");
-        auto* startStatus = window.findChild<QLabel*>("waitingStatus");
-        Check(startDialog && startStatus,"standard start popup has a live status heading");
+        auto* adapterStep = window.findChild<QLabel*>("adapterNodeDetail");
+        auto* gamepadStep = window.findChild<QLabel*>("gamepadNodeDetail");
+        auto* pathCard = window.findChild<QWidget*>("connectionPath");
+        auto* sessionPanel = window.findChild<QWidget*>("sessionPanel");
+        auto* notice = window.findChild<QWidget*>("pathNotice");
+        Check(adapterStep && gamepadStep && pathCard && sessionPanel && notice,"Home shows the connection path inline");
         Check(QMetaObject::invokeMethod(&window,"ShowConnectionProgress",Qt::DirectConnection),
             "show connection progress without accessing a live service");
+        Check(tabs->currentIndex() == 0,"connecting brings Home forward");
         emit client->Pending(true);
         emit client->Pending(false);
         apply();
-        Check(startDialog->isVisible(),"startup popup survives Pending(false) followed by stale idle status");
+        Check(adapterStep->property("active").toBool(),"connection progress survives Pending(false) followed by stale idle status");
         status.phase = barista::api::SessionPhase::Runtime;
         status.running = true; status.ownedByCaller = true; apply();
-        Check(startDialog->isVisible(),"startup popup stays open while the running AP waits for a GamePad");
+        Check(gamepadStep->property("active").toBool() && pathCard->isVisible() && !sessionPanel->isVisible(),
+            "the GamePad step stays active while the running AP waits for a GamePad");
+        Check(stop->text() == "Disconnect GamePad","a running session offers Disconnect");
         status.gamePadConnected = true; apply();
-        Check(!startDialog->isVisible(),"successful protocol connection closes the startup popup");
+        Check(!pathCard->isVisible() && sessionPanel->isVisible(),"a connected GamePad swaps the path for the live session");
         status.gamePadConnected = false; status.running = false;
         status.phase = barista::api::SessionPhase::Idle; apply();
         QMetaObject::invokeMethod(&window,"ShowConnectionProgress",Qt::DirectConnection);
         emit client->Error("Test startup failure");
-        Check(!startDialog->isVisible(),"startup errors dismiss the waiting popup");
+        Check(!adapterStep->property("active").toBool() && notice->isVisible() &&
+            window.findChild<QLabel*>("pathNoticeText")->text().contains("Test startup failure"),
+            "startup errors end progress and appear on the connection path");
         emit client->Pending(true); emit client->Pending(false);
         operations = 0;
-        startDialog->show();
         QApplication::processEvents();
         status.busy = true; apply();
+#ifdef Q_OS_WIN
+        Check(pairingStage->text() == "Preparing the Windows backend…" && pairingSymbols->isHidden(),
+            "pending Windows setup hides symbols before readiness");
+        for (const QString stage : {"Preparing the USB Wi-Fi adapter…", "Starting the Linux guest and GamePad network…"}) {
+            emit client->RadioSetupProgress(stage);
+            Check(pairingStage->text() == stage && adapterStep->text() == stage && pairingSymbols->isHidden(),
+                "Windows progress follows the active USB setup or guest startup step");
+        }
+#else
         Check(pairingStage->text() == "Waiting for permission…" && pairingSymbols->isHidden(),
             "pending authorization hides symbols even before the service phase changes");
-        Check(startStatus->text() == "Waiting for permission…",
-            "standard start popup reports pending authorization");
+        Check(adapterStep->text() == "Waiting for permission…",
+            "the connection path reports pending authorization");
+#endif
         status.busy = false; status.phase = barista::api::SessionPhase::Preparing; apply();
         Check(pairingStage->text() == "Starting pairing…" && !pair->isEnabled() && pairingSymbols->isHidden(),
             "the service Preparing phase shows progress and prevents a duplicate request");
@@ -318,15 +418,16 @@ int main(int argc, char** argv)
             status.pairingStep = step; apply();
             Check(pairingStage->text() == message && pairingSymbols->isHidden() && !pair->isEnabled(),
                 "live startup steps replace symbols until pairing is ready");
-            Check(startStatus->text() == message,
-                "standard start popup reports the detailed live startup step");
+            Check(adapterStep->text() == message,
+                "the adapter step reports the detailed live startup step");
         }
-        auto* startBreathing = startStatus->findChild<QPropertyAnimation*>("pairingBreathing");
+        back->click();
+        auto* startBreathing = adapterStep->findChild<QPropertyAnimation*>("pairingBreathing");
         Check(startBreathing && startBreathing->state() == QAbstractAnimation::Running,
-            "visible standard startup status breathes");
-        startDialog->hide();
+            "the visible active connection step breathes");
+        tabs->setCurrentIndex(1);
         Check(startBreathing->state() == QAbstractAnimation::Stopped,
-            "hidden standard start popup stops its status animation");
+            "a hidden connection step stops its animation");
         const QString frozenPattern = pattern->text();
         Check(pattern->text() == originalPattern,"pairing pattern cannot change during startup");
         window.OpenPairing();
@@ -342,9 +443,9 @@ int main(int argc, char** argv)
         Check(breathing->currentTime() == 2000,"status refresh does not restart the breathing cycle");
         breathing->setCurrentTime(4000);
         Check(qAbs(opacity->opacity() - 1.0) < 0.01,"progress fades back to full opacity");
-        pairDialog->hide();
+        back->click();
         Check(breathing->state() == QAbstractAnimation::Stopped && opacity->opacity() == 1.0,
-            "hidden dialog stops its animation");
+            "leaving GamePads stops the pairing animation");
         window.OpenPairing();
         Check(breathing->state() == QAbstractAnimation::Running,"reopened progress resumes breathing");
         Check(pairingStage->isVisible() && !pairingSymbols->isVisible(),"reopening during startup does not reveal symbols");
@@ -354,8 +455,8 @@ int main(int argc, char** argv)
         Check(breathing->state() == QAbstractAnimation::Stopped && opacity->opacity() == 1.0,
             "ready symbols do not breathe");
         Check(pattern->text() == frozenPattern && window.findChild<QLabel*>("pairingSymbol1")->isEnabled(),"active pairing keeps symbols unchanged and readable");
-        Check(window.findChild<QLabel*>("pairingTitle")->text() == "Pair now" &&
-            pairingInstructions->text().contains("SYNC") && pairingSymbols->isVisible() &&
+        Check(window.findChild<QLabel*>("pairingTitle")->text().contains("SYNC") && cancelPairButton->isVisible() &&
+            pairingInstructions->text().contains("symbols") && pairingSymbols->isVisible() &&
             !pairingStage->isVisible() && pair->text() == "Pairing…","symbols appear only when pairing is ready");
         status.busy = true; apply();
         Check(!pairingSymbols->isVisible() && pairingStage->text() == "Starting pairing…","a busy Pairing phase does not reveal symbols early");
@@ -369,7 +470,7 @@ int main(int argc, char** argv)
             "failure replaces ready symbols with retry guidance even without error details");
         status.running = false; status.phase = barista::api::SessionPhase::Idle; apply();
         Check(pairingContent->isHidden() && !pairingSymbols->isVisible(),"returning to idle hides symbols again");
-        pairDialog->hide();
+        back->click();
         status.batteryPercent = 100; apply();
         Check(window.findChild<QLabel*>("gamepadBattery") && window.findChild<QLabel*>("gamepadBattery")->text() == "100%","GamePad battery is shown");
         status.error = barista::api::Error{.code=barista::api::ErrorCode::Failed,.message="Adapter failed",
@@ -418,8 +519,15 @@ int main(int argc, char** argv)
             const auto selectedInterface = selectedName(interfaceCombo);
             QTimer::singleShot(0,[&] {
                 if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+#ifdef Q_OS_WIN
+                    warned = dialog->text().contains(selectedInterface) &&
+                        dialog->informativeText().contains("disconnected USB Wi-Fi adapter") &&
+                        dialog->informativeText().contains("releases its temporary share") &&
+                        dialog->informativeText().contains("US");
+#else
                     warned = dialog->text().contains("Internet access") && dialog->text().contains(selectedInterface) &&
                         dialog->informativeText().contains("US") && dialog->informativeText().contains("system-wide");
+#endif
                     safeDefault = dialog->defaultButton() == dialog->button(QMessageBox::Cancel);
                     dialog->reject();
                 }
@@ -431,13 +539,14 @@ int main(int argc, char** argv)
         status.running = true; status.ownedByCaller = true; apply();
         Check(!start->isEnabled() && !pair->isEnabled() && stop->isEnabled(),"owned running session");
         auto* sessionStatus = window.findChild<QLabel*>("sessionStatus");
-        Check(sessionStatus && sessionStatus->styleSheet().contains("#efaaa0"),"waiting GamePad has readable warning color");
+        Check(sessionStatus && sessionStatus->property("tone") == "warning" && sessionStatus->text() == "Waiting",
+            "waiting GamePad uses the warning pill");
         Check(!start->isVisible() && stop->isVisible(),"running shows only disconnect action");
         Check(!screenMode->isEnabled() && !controllerMode->isEnabled() && !desktopMode->isEnabled() && !gameMirroringMode->isEnabled(),"running session locks mode controls");
+        Check(window.findChild<QLabel*>("modeHint")->text().contains("Disconnect"),"locked modes explain how to change them");
         status.gamePadConnected = true; apply();
-        Check(sessionStatus->text().contains("connected") && sessionStatus->styleSheet().contains("#a4c49a"),"connected GamePad is green");
-        Check(sessionStatus->isVisible(),"connection status remains visible after moving out of status bar");
-        Check(window.findChild<QLabel*>("homeStatus")->styleSheet().contains("#17613e"),"Home uses a readable status color on cream");
+        Check(sessionStatus->text() == "Connected" && sessionStatus->property("tone") == "good","connected GamePad uses the good pill");
+        Check(sessionStatus->isVisible(),"connection status remains visible in the header");
         status.application.connected = true;
         status.application.name = "Example app";
         status.application.pid = 123;
@@ -447,34 +556,45 @@ int main(int argc, char** argv)
         if (argc == 2) {
             QApplication::processEvents();
             const QString screenshot = QString::fromLocal8Bit(argv[1]);
-            auto capture = [](QWidget* widget, const QString& path) {
+            auto capture = [&](const QString& path) {
                 QApplication::processEvents();
-                Check(!QFileInfo::exists(path) && widget->grab().save(path),"save café UI screenshot");
+                Check(!QFileInfo::exists(path) && window.grab().save(path),"save companion UI screenshot");
             };
-            capture(&window,screenshot);
-            tabs->setCurrentIndex(1); capture(&window,screenshot + ".gamepads.png");
+            capture(screenshot);
+            tabs->setCurrentIndex(1); capture(screenshot + ".gamepads.png");
             tabs->setCurrentIndex(2);
-            settingsTabs->setCurrentIndex(1); capture(&window,screenshot + ".connection.png");
-            settingsTabs->setCurrentIndex(0); capture(&window,screenshot + ".settings.png");
-            settingsTabs->setCurrentIndex(2); capture(&window,screenshot + ".support.png");
-            settingsTabs->setCurrentIndex(3); capture(&window,screenshot + ".about.png");
-            const auto connectedStatus = status;
-            status.running = false; status.gamePadConnected = false; status.phase = barista::api::SessionPhase::Idle; apply();
+            settingsTabs->setCurrentIndex(0); capture(screenshot + ".settings.png");
+            settingsTabs->setCurrentIndex(1); capture(screenshot + ".session.png");
+            settingsTabs->setCurrentIndex(2); capture(screenshot + ".support.png");
+            settingsTabs->setCurrentIndex(3); capture(screenshot + ".about.png");
             settingsTabs->setCurrentIndex(0);
-            gameMirroringMode->click();
-            capture(&window,screenshot + ".game-mirroring.png");
-            screenMode->click();
-            window.OpenPairing(); capture(pairDialog,screenshot + ".pairing.png");
-            status.busy = true; status.phase = barista::api::SessionPhase::Starting; apply();
-            capture(pairDialog,screenshot + ".pairing-preparing.png");
+            const auto connectedStatus = status;
+            status.application = {};
+            status.mode = barista::api::SessionMode::Desktop; desktopMode->click(); apply();
+            back->click(); capture(screenshot + ".connected-desktop.png");
+            status.running = false; status.gamePadConnected = false; status.phase = barista::api::SessionPhase::Idle;
+            status.mode.reset(); apply();
+            back->click(); capture(screenshot + ".idle-desktop.png");
+            gameMirroringMode->click(); capture(screenshot + ".idle-game-mirroring.png");
+            screenMode->click(); capture(screenshot + ".idle.png");
+            status.error = barista::api::Error{.code=barista::api::ErrorCode::Failed,.message="The Wi-Fi adapter is busy.",
+                .diagnosticCode="ADAPTER_BUSY",.action="Choose another adapter or disconnect it from your network."};
+            apply(); capture(screenshot + ".adapter-error.png");
+            window.findChild<QPushButton*>("pathNoticeFix")->click(); capture(screenshot + ".adapter-picker.png");
+            status.error.reset(); apply();
+            status.busy = true; status.phase = barista::api::SessionPhase::Starting;
+            status.pairingStep = barista::api::PairingStep::CreatingNetwork; apply();
+            capture(screenshot + ".connecting.png");
+            window.OpenPairing(); capture(screenshot + ".pairing-preparing.png");
             status.busy = false; status.running = true; status.ownedByCaller = true;
+            status.pairingStep = barista::api::PairingStep::None;
             status.phase = barista::api::SessionPhase::Pairing; apply();
-            capture(pairDialog,screenshot + ".pairing-ready.png"); pairDialog->hide();
-            status.running = true; status.phase = barista::api::SessionPhase::Runtime; apply();
-            auto* waiting = window.findChild<QDialog*>("waitingDialog");
-            waiting->show(); capture(waiting,screenshot + ".waiting.png");
+            capture(screenshot + ".pairing-ready.png");
+            status.phase = barista::api::SessionPhase::Runtime; apply();
+            back->click(); capture(screenshot + ".waiting.png");
             status = connectedStatus; apply();
-            Check(!waiting->isVisible(),"waiting dialog closes on connection");
+            capture(screenshot + ".connected-app.png");
+            Check(sessionPanel->isVisible(),"live session shows after connecting");
             back->click();
         }
         status.application = {};
@@ -523,28 +643,29 @@ int main(int argc, char** argv)
         Check(cancelPair,"pairing has a cancel action");
         status.phase = barista::api::SessionPhase::Idle; status.running = false; apply();
         window.OpenPairing(); cancelPair->click();
-        Check(!pairDialog->isVisible() && pairingStops == 0,"closing instructions does not stop a session");
+        Check(cancelPair->isHidden() && pairingStops == 0,"idle pairing instructions offer no stop");
         status.running = true; status.phase = barista::api::SessionPhase::Starting;
         status.pairingStep = barista::api::PairingStep::CreatingNetwork; apply();
-        window.OpenPairing(); cancelPair->click();
-        Check(!pairDialog->isVisible() && pairingStops == 1,"Cancel stops owned pairing startup");
+        window.OpenPairing();
+        Check(cancelPair->isVisible(),"owned pairing startup offers Cancel");
+        cancelPair->click();
+        Check(pairingStops == 1,"Cancel stops owned pairing startup");
         status.phase = barista::api::SessionPhase::Pairing;
         status.pairingStep = barista::api::PairingStep::None; apply();
-        window.OpenPairing(); pairDialog->close();
-        Check(pairingStops == 2,"window close stops active pairing");
         window.OpenPairing();
-        QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
-        QApplication::sendEvent(pairDialog,&escape);
-        Check(!pairDialog->isVisible() && pairingStops == 3,"Escape stops active pairing");
+        auto* escape = pairDialog->findChild<QShortcut*>();
+        Check(escape && escape->key() == QKeySequence(Qt::Key_Escape),"Escape is bound on the pairing panel");
+        emit escape->activated();
+        Check(pairingStops == 2,"Escape stops active pairing");
         status.ownedByCaller = false; apply();
         window.OpenPairing(); cancelPair->click();
-        Check(pairingStops == 3,"cancel cannot stop another client's pairing");
+        Check(pairingStops == 2,"cancel cannot stop another client's pairing");
         status.ownedByCaller = true; status.phase = barista::api::SessionPhase::Runtime; apply();
         window.OpenPairing(); cancelPair->click();
-        Check(pairingStops == 3,"closing pairing does not stop an established session");
+        Check(pairingStops == 2,"pairing Cancel does not stop an established session");
         status.phase = barista::api::SessionPhase::Starting; apply();
         window.OpenPairing(); cancelPair->click();
-        Check(pairingStops == 3,"closing pairing does not stop a saved GamePad connection startup");
+        Check(pairingStops == 2,"pairing Cancel does not stop a saved GamePad connection startup");
         status.running = false; status.phase = barista::api::SessionPhase::Idle;
         status.error.reset(); apply();
         window.ApplyAdapters({});
@@ -569,7 +690,7 @@ int main(int argc, char** argv)
         status.error = barista::api::Error{.code=barista::api::ErrorCode::Failed,.message="Connection failed"}; apply();
         auto* errorDetails = window.findChild<QPushButton*>("errorDetailsButton");
         auto* errorRetry = window.findChild<QPushButton*>("errorRetryButton");
-        Check(errorDetails && errorRetry && errorRetry->isEnabled(),"idle connection failure offers retry");
+        Check(errorDetails && errorRetry && errorRetry->isEnabled() && !errorRetry->isHidden(),"idle connection failure offers retry");
         tabs->setCurrentIndex(0);
         screenshot("qol-error-actions.png");
         bool retryConfirmed = false;
@@ -577,7 +698,14 @@ int main(int argc, char** argv)
         QTimer::singleShot(0,[&] {
             for (auto* widget : QApplication::topLevelWidgets())
                 if (auto* warning = qobject_cast<QMessageBox*>(widget)) {
-                    retryConfirmed = warning->text().contains("take over"); warning->reject();
+#ifdef Q_OS_WIN
+                    retryConfirmed = warning->text().contains("wlan0") &&
+                        warning->informativeText().contains("disconnected USB Wi-Fi adapter") &&
+                        warning->defaultButton() == warning->button(QMessageBox::Cancel);
+#else
+                    retryConfirmed = warning->text().contains("take over");
+#endif
+                    warning->reject();
                 }
         });
         errorRetry->click();
@@ -630,10 +758,15 @@ int main(int argc, char** argv)
         sessionLog.remove(); copyDiagnostics->click();
         Check(QApplication::clipboard()->text() == "previous clipboard","missing session log cannot silently replace clipboard with incomplete report");
         status.serviceVersion = "9.9.999"; apply();
+#ifdef Q_OS_WIN
+        Check(start->isEnabled() && pair->isEnabled(), "independent guest package version allows compatible Windows sessions");
+        status.apiVersion = barista::api::ApiVersion + 1; apply();
+#endif
         Check(!start->isEnabled() && !pair->isEnabled(),"software mismatch blocks new sessions");
         Check(window.findChild<QLabel*>("updateStatus")->text().contains("Restart Barista"),"software mismatch explains required restart");
+        tabs->setCurrentIndex(0);
         window.OpenPairing();
-        Check(!pairDialog->isVisible(),"software mismatch blocks opening pairing");
+        Check(tabs->currentIndex() == 0,"software mismatch blocks opening pairing");
         status.running = true; status.phase = barista::api::SessionPhase::Runtime; apply();
         Check(stop->isEnabled(),"software mismatch still allows owned session cleanup");
         return 0;

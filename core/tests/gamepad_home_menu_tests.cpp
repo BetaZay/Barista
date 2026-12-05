@@ -97,9 +97,20 @@ int main()
 
 	std::vector<uint8_t> frame(barista::drh::DrcVideoFrameBytes, 0);
 	menu.render(frame, true, 88);
-	Expect(std::any_of(frame.begin(), frame.begin() + barista::drh::DrcVideoWidth *
-		barista::drh::DrcVideoHeight, [](uint8_t value) { return value != 0; }),
-		"menu did not render a luma plane");
+	// These two strips of the solid header each contain only one text label.
+	// A missing face otherwise leaves a fully drawn menu with unreadable controls.
+	const auto text_pixels = [&](int left, int right) {
+		constexpr int width = barista::drh::DrcVideoWidth;
+		const int background = frame[10 * width + 300];
+		size_t count = 0;
+		for (int y = 14; y < 52; ++y)
+			for (int x = left; x < right; ++x)
+				if (frame[y * width + x] > background + 32)
+					++count;
+		return count;
+	};
+	Expect(text_pixels(72, 220) > 64, "the semibold Barista header is missing");
+	Expect(text_pixels(342, 640) > 64, "the regular quick settings header is missing");
 	if (const char* dump = std::getenv("BARISTA_HOME_MENU_DUMP"); dump && *dump)
 	{
 		std::ofstream output(dump, std::ios::binary | std::ios::trunc);

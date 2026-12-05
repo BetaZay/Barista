@@ -19,11 +19,20 @@ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets Network Svg Multimedia)
 set(CMAKE_AUTOMOC ON)
 add_library(barista_cli STATIC cli/cli.cpp cli/cli.h)
 target_link_libraries(barista_cli PUBLIC Qt6::Core PRIVATE barista_core)
+if(WIN32)
+    add_library(barista_windows_host STATIC windows/host_inventory.cpp windows/guest_image.cpp windows/guest_status.cpp windows/guest_session.cpp windows/guest_console.cpp windows/guest_reply.cpp windows/service_client.cpp windows/app_hook_clients.cpp)
+    target_link_libraries(barista_windows_host PUBLIC Qt6::Core PRIVATE Qt6::Network setupapi advapi32 shell32 uuid iphlpapi ole32 version)
+    target_link_libraries(barista_cli PUBLIC barista_windows_host)
+    add_executable(barista-host windows/service_main.cpp windows/host_backend.cpp)
+    target_link_libraries(barista-host PRIVATE barista_windows_host advapi32)
+    install(TARGETS barista-host RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 add_executable(barista-cli cli/main.cpp)
 target_link_libraries(barista-cli PRIVATE barista_cli)
 install(TARGETS barista-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 set(BARISTA_INTERFACE_ICONS
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/dropdown.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/check.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/home.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/gamepad-alt.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/computer.svg"
@@ -41,7 +50,13 @@ set(BARISTA_INTERFACE_ICONS
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/exit.svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/kenney/copy.svg"
 )
-add_executable(barista gui/main.cpp gui/window.cpp gui/window.h gui/cafe_icons.cpp gui/cafe_icons.h
+set(BARISTA_INTERFACE_FONTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-Medium.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-SemiBold.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-Bold.ttf"
+)
+add_executable(barista gui/main.cpp gui/window.cpp gui/window.h gui/cafe_icons.cpp gui/cafe_icons.h gui/ui_icons.cpp gui/ui_icons.h
     gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h gui/control_client.cpp gui/control_client.h
     gui/single_instance.cpp gui/single_instance.h gui/update_checker.cpp gui/update_checker.h
     gui/desktop_streamer.cpp gui/desktop_streamer.h)
@@ -50,6 +65,8 @@ qt_add_resources(barista branding PREFIX "/barista" BASE "${PROJECT_SOURCE_DIR}"
     FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
 qt_add_resources(barista interface_icons PREFIX "/barista/icons" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons"
     FILES ${BARISTA_INTERFACE_ICONS})
+qt_add_resources(barista interface_fonts PREFIX "/barista/fonts" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts"
+    FILES ${BARISTA_INTERFACE_FONTS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 REQUIRED COMPONENTS DBus)
     target_link_libraries(barista_cli PRIVATE Qt6::DBus)
@@ -177,25 +194,93 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 install(TARGETS barista RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES branding/fonts/Figtree-OFL.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/barista)
+if(WIN32)
+    set_target_properties(barista PROPERTIES WIN32_EXECUTABLE TRUE OUTPUT_NAME "Barista")
+    target_sources(barista PRIVATE gui/windows_setup.cpp gui/windows_update_panel.cpp gui/windows_update_panel.h windows/windows_updater.cpp)
+    if(MSVC)
+        target_link_options(barista PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
+    endif()
+    configure_file(windows/barista.rc.in barista.rc @ONLY)
+    target_sources(barista PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/barista.rc")
+    qt_generate_deploy_app_script(TARGET barista OUTPUT_SCRIPT barista_deploy
+        NO_COMPILER_RUNTIME NO_TRANSLATIONS)
+    install(SCRIPT ${barista_deploy})
+else()
 install(FILES ../packaging/org.barista.Barista.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ../barista-logo.png DESTINATION ${CMAKE_INSTALL_DATADIR}/pixmaps RENAME org.barista.Barista.png)
+endif()
 if(BUILD_TESTING)
+    if(WIN32)
+        add_executable(barista_windows_setup_test gui/windows_setup_test.cpp gui/windows_setup.cpp)
+        target_link_libraries(barista_windows_setup_test PRIVATE Qt6::Widgets barista_windows_host)
+        add_test(NAME barista_windows_first_run COMMAND barista_windows_setup_test)
+        add_test(NAME barista_windows_provision COMMAND powershell.exe -NoProfile -NonInteractive
+            -ExecutionPolicy Bypass -File "${PROJECT_SOURCE_DIR}/packaging/windows/provision-guest-test.ps1")
+        set_tests_properties(barista_windows_first_run PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 15)
+        add_test(NAME barista_windows_usb_setup COMMAND powershell.exe -NoProfile -NonInteractive
+            -ExecutionPolicy Bypass -File "${PROJECT_SOURCE_DIR}/packaging/windows/setup-usb-test.ps1")
+        add_executable(barista_guest_status_test windows/guest_status_test.cpp)
+        target_link_libraries(barista_guest_status_test PRIVATE barista_windows_host)
+        add_test(NAME barista_guest_status COMMAND barista_guest_status_test)
+        set_tests_properties(barista_guest_status PROPERTIES TIMEOUT 20)
+        add_executable(barista_guest_reply_test windows/guest_reply_test.cpp)
+        target_link_libraries(barista_guest_reply_test PRIVATE barista_windows_host)
+        add_test(NAME barista_windows_guest_reply COMMAND barista_guest_reply_test)
+        add_executable(barista_guest_console_test windows/guest_console_test.cpp)
+        target_link_libraries(barista_guest_console_test PRIVATE barista_windows_host)
+        add_test(NAME barista_windows_guest_console COMMAND barista_guest_console_test)
+        set_tests_properties(barista_windows_guest_console PROPERTIES TIMEOUT 15)
+        add_executable(barista_host_status_test windows/host_status_test.cpp windows/host_backend.cpp)
+        target_link_libraries(barista_host_status_test PRIVATE barista_windows_host)
+        add_test(NAME barista_windows_host_status COMMAND barista_host_status_test)
+        add_executable(barista_cli_monitor_test windows/cli_monitor_test.cpp)
+        target_link_libraries(barista_cli_monitor_test PRIVATE barista_cli)
+        add_test(NAME barista_windows_cli_monitor_stop COMMAND barista_cli_monitor_test interrupt)
+        add_test(NAME barista_windows_cli_monitor_replacement COMMAND barista_cli_monitor_test replacement)
+        add_test(NAME barista_windows_cli_monitor_invalid_start COMMAND barista_cli_monitor_test invalid)
+        set_tests_properties(barista_windows_guest_reply barista_windows_host_status
+            barista_windows_cli_monitor_invalid_start barista_windows_cli_monitor_stop
+            barista_windows_cli_monitor_replacement PROPERTIES TIMEOUT 10)
+        add_executable(barista_service_pipe_test windows/service_pipe_test.cpp)
+        target_link_libraries(barista_service_pipe_test PRIVATE barista_windows_host)
+        add_test(NAME barista_windows_service_pipe COMMAND barista_service_pipe_test $<TARGET_FILE:barista-host>)
+        add_test(NAME barista_windows_service_pipe_identity COMMAND barista_service_pipe_test $<TARGET_FILE:barista-host> --wrong-server)
+        set_tests_properties(barista_windows_service_pipe barista_windows_service_pipe_identity PROPERTIES TIMEOUT 20)
+        add_executable(barista_app_hook_client_test windows/app_hook_client_test.cpp)
+        target_link_libraries(barista_app_hook_client_test PRIVATE barista_windows_host Qt6::Network advapi32)
+        add_test(NAME barista_windows_app_hook_client COMMAND barista_app_hook_client_test)
+        set_tests_properties(barista_windows_app_hook_client PROPERTIES TIMEOUT 15)
+    endif()
     add_executable(barista_update_test gui/update_checker_test.cpp gui/update_checker.cpp gui/update_checker.h)
     target_link_libraries(barista_update_test PRIVATE Qt6::Network)
+    if(WIN32)
+        target_sources(barista_update_test PRIVATE windows/windows_updater.cpp windows/windows_updater_test.cpp)
+        target_link_libraries(barista_update_test PRIVATE barista_windows_host)
+        add_test(NAME barista_windows_signed_updates COMMAND barista_update_test --windows-signed
+            "${PROJECT_BINARY_DIR}/tools/update-verifier/gpgv.exe" "${CMAKE_CURRENT_SOURCE_DIR}/windows/update_fixture.json")
+        set_tests_properties(barista_windows_signed_updates PROPERTIES FIXTURES_REQUIRED WindowsUpdateVerifier)
+    endif()
     add_test(NAME barista_updates COMMAND barista_update_test)
     add_executable(barista_instance_test gui/single_instance_test.cpp gui/single_instance.cpp gui/single_instance.h)
     target_link_libraries(barista_instance_test PRIVATE Qt6::Network)
     add_test(NAME barista_single_instance COMMAND barista_instance_test)
     set_tests_properties(barista_single_instance PROPERTIES TIMEOUT 10)
     add_executable(barista_window_test gui/window_test.cpp gui/window.cpp gui/window.h
-        gui/cafe_icons.cpp gui/cafe_icons.h gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h
+        gui/cafe_icons.cpp gui/cafe_icons.h gui/ui_icons.cpp gui/ui_icons.h gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h
         gui/control_client.cpp gui/control_client.h gui/update_checker.cpp gui/update_checker.h
         gui/desktop_streamer.cpp gui/desktop_streamer.h)
     target_link_libraries(barista_window_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Multimedia barista_core drc_ipc)
+    if(WIN32)
+        target_link_libraries(barista_window_test PRIVATE barista_windows_host)
+        target_sources(barista_window_test PRIVATE gui/windows_update_panel.cpp gui/windows_update_panel.h windows/windows_updater.cpp)
+    endif()
     qt_add_resources(barista_window_test test_branding PREFIX "/barista" BASE "${PROJECT_SOURCE_DIR}"
         FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
     qt_add_resources(barista_window_test test_interface_icons PREFIX "/barista/icons" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons"
         FILES ${BARISTA_INTERFACE_ICONS})
+    qt_add_resources(barista_window_test test_interface_fonts PREFIX "/barista/fonts" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts"
+        FILES ${BARISTA_INTERFACE_FONTS})
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(barista_window_test PRIVATE Qt6::DBus PkgConfig::PIPEWIRE PkgConfig::XCB_CAPTURE)
         target_sources(barista_window_test PRIVATE gui/portal_capture.cpp gui/portal_capture.h gui/x11_capture.cpp gui/x11_capture.h)
@@ -236,13 +321,22 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME barista_window_actions COMMAND barista_window_test)
     set_tests_properties(barista_window_actions PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 10)
-    add_test(NAME barista_gui_smoke COMMAND barista --smoke-test)
-    add_test(NAME barista_pairing_smoke COMMAND barista --smoke-test --smoke-pairing)
-    add_test(NAME barista_advanced_smoke COMMAND barista --smoke-test --smoke-advanced)
-    add_test(NAME barista_settings_smoke COMMAND barista --smoke-test --smoke-settings)
-    add_test(NAME barista_connection_smoke COMMAND barista --smoke-test --smoke-connection)
-    add_test(NAME barista_about_smoke COMMAND barista --smoke-test --smoke-about)
-    add_test(NAME barista_desktop_smoke COMMAND barista --smoke-test --smoke-desktop)
+    set(smoke_app barista)
+    if(WIN32 AND MSVC)
+        # Exercise the same UI code unattended. The shipping EXE retains its UAC manifest.
+        set(smoke_app "$<TARGET_FILE_DIR:barista>/barista-gui-smoke.exe")
+        add_custom_command(TARGET barista POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:barista>" "${smoke_app}"
+            COMMAND "${CMAKE_MT}" -nologo -manifest "${CMAKE_CURRENT_SOURCE_DIR}/windows/smoke.manifest"
+                "-outputresource:${smoke_app};#1" VERBATIM)
+    endif()
+    add_test(NAME barista_gui_smoke COMMAND ${smoke_app} --smoke-test)
+    add_test(NAME barista_pairing_smoke COMMAND ${smoke_app} --smoke-test --smoke-pairing)
+    add_test(NAME barista_advanced_smoke COMMAND ${smoke_app} --smoke-test --smoke-advanced)
+    add_test(NAME barista_settings_smoke COMMAND ${smoke_app} --smoke-test --smoke-settings)
+    add_test(NAME barista_connection_smoke COMMAND ${smoke_app} --smoke-test --smoke-connection)
+    add_test(NAME barista_about_smoke COMMAND ${smoke_app} --smoke-test --smoke-about)
+    add_test(NAME barista_desktop_smoke COMMAND ${smoke_app} --smoke-test --smoke-desktop)
     set_tests_properties(barista_gui_smoke barista_pairing_smoke barista_advanced_smoke
         barista_settings_smoke barista_connection_smoke barista_about_smoke barista_desktop_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 10)
 endif()

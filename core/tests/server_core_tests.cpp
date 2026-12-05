@@ -1,11 +1,13 @@
 #include "drh/server/server_core.h"
 #include "drh/encoder/media_streamer.h"
+#include "api/diagnostics.h"
 
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace
 {
@@ -33,8 +35,10 @@ class FakeBackend final : public barista::drh::SessionBackend
 public:
 	bool channel_search_active = false;
 	std::string start_error;
+	std::optional<std::string> status_event;
 	int start_count = 0;
 	bool pairing_channel_search_active() const override { return channel_search_active; }
+	std::optional<std::string> consume_status_event() override { return std::exchange(status_event, std::nullopt); }
 
 	barista::drh::BackendResult start_pairing(const barista::drh::PairStartRequest& request) override
 	{
@@ -182,6 +186,12 @@ int main()
 		std::cout.rdbuf(previous_output);
 		expect(contains(events.str(), "BARISTA_EVENT|info|pairing|PAIRING_SUCCEEDED"),
 			"pairing completion should emit a structured diagnostic event");
+		backend_ptr->status_event = barista::api::AdviceForDiagnostic("NETWORK_SUBNET_CONFLICT").summary;
+		previous_output = std::cout.rdbuf(events.rdbuf());
+		automatic_core.process_backend_events();
+		std::cout.rdbuf(previous_output);
+		expect(contains(events.str(), "BARISTA_EVENT|warning|wifi|NETWORK_SUBNET_CONFLICT\n"),
+			"subnet overlap should reach the support log as a warning");
 		const auto response = automatic_core.handle_line("status");
 		expect(contains(response.payload, "phase=runtime"),
 			"WPS completion event should enter runtime automatically");

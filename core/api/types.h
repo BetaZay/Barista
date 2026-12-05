@@ -200,6 +200,7 @@ struct SessionStatus
     std::string interfaceName;
     bool ownedByCaller = false;
     bool busy = false;
+    bool needsPairing = false;
     std::string mediaEndpoint;
     ConnectedApplication application;
     Capabilities capabilities;

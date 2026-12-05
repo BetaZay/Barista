@@ -1,0 +1,12 @@
+[Unit]
+Description=Barista offline guest acceptance check
+After=dbus.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/barista-test/check.sh
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

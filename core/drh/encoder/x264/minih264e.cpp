@@ -65,5 +65,5 @@ static void barista_minih264_macroblock(H264E_persist_tag* enc, int cbpl, int cb
                     mb.chromaAc[plane * 4 + cell][i - 1] = blocks[cell].qv[scan[i]];
         }
     }
-    static_cast<CabacSlice*>(enc->run_param.drh_cabac_context)->Encode(mb);
+    static_cast<CabacSlice*>(enc->run_param.drh_cabac_context)->Encode(mb, enc->rc.qp - enc->rc.prev_qp);
 }

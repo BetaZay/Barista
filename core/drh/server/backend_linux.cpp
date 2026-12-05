@@ -1,9 +1,11 @@
 #include "drh/server/interrupt.h"
 #include "drh/server/hostapd_output.h"
 #include "drh/server/hostapd_startup.h"
+#include "api/diagnostics.h"
 #include "api/types.h"
 #include "drh/encoder/media_streamer.h"
 #include "drh/server/session_backend.h"
+#include "drh/server/subnet_conflict.h"
 #include "drh/server/wifi_capabilities.h"
 
 #include "drh/pairing.h"
@@ -62,7 +64,6 @@ namespace
 constexpr std::string_view kHostapdControlPath = "/run/barista/hostapd";
 constexpr int kDefaultWpsPinTimeoutSeconds = 600;
 constexpr int kMaxWpsPinTimeoutSeconds = 3600;
-constexpr std::string_view kConsoleIp = "192.168.1.10";
 constexpr std::string_view kGamePadIp = "192.168.1.11";
 constexpr std::string_view kBroadcastIp = "192.168.1.255";
 constexpr uint16_t kSessionMtu = 1800;
@@ -382,6 +383,29 @@ bool WritePairingCredentialsBlob(const std::string& runtime_ssid, const std::str
 	return true;
 }
 
+bool IsUsbIpDevice(const std::filesystem::path& device)
+{
+	return std::any_of(device.begin(), device.end(), [](const auto& component) {
+		return component.string().starts_with("vhci_hcd.");
+	});
+}
+
+bool UseHtForPairing(const std::string& iface)
+{
+	std::error_code ec;
+	const auto device = std::filesystem::canonical(std::filesystem::path("/sys/class/net") / iface / "device", ec);
+	if (ec || !IsUsbIpDevice(device))
+		return true;
+
+	// The forwarded Nano loses the association TX report during its HT beacon
+	// update. Use legacy rates for WPS; runtime uses its own HT configuration.
+	std::string vendor, product;
+	std::ifstream(device.parent_path() / "idVendor") >> vendor;
+	std::ifstream(device.parent_path() / "idProduct") >> product;
+	const auto driver = std::filesystem::canonical(device / "driver", ec);
+	return ec || driver.filename() != "rtw88_8821au" || vendor != "2357" || product != "011e";
+}
+
 bool WritePairingHostapdConfig(
 	const std::string& iface,
 	const barista::drh::MacAddress& ap_mac,
@@ -449,7 +473,7 @@ bool WritePairingHostapdConfig(
 		<< "wmm_ac_vo_cwmin=4\n"
 		<< "wmm_ac_vo_cwmax=5\n"
 		<< "wmm_ac_vo_txop_limit=47\n"
-		<< "ieee80211n=1\n"
+		<< "ieee80211n=" << (UseHtForPairing(iface) ? 1 : 0) << "\n"
 		<< "ssid=" << pairing_ssid << "\n"
 		<< "ieee8021x=1\n"
 		<< "eapol_version=1\n"
@@ -1578,6 +1602,8 @@ private:
 	bool StartRuntimeNetwork(std::string& error)
 	{
 		StopDhcpServer();
+		if (FindGamePadSubnetConflict(m_ap_interface))
+			QueueStatus(std::string(barista::api::AdviceForDiagnostic("NETWORK_SUBNET_CONFLICT").summary));
 		if (!ConfigureRuntimeInterface(error))
 			return false;
 
@@ -2525,7 +2551,7 @@ private:
 		return false;
 	}
 
-	bool SendHostapdControlCommand(const std::string& command, std::string& response)
+	bool SendHostapdControlCommand(const std::string& command, std::string& response, int wait_seconds)
 	{
 		const std::string server_path = std::string(kHostapdControlPath) + "/" + m_ap_interface;
 		if (server_path.size() >= sizeof(sockaddr_un{}.sun_path))
@@ -2580,14 +2606,17 @@ private:
 			return false;
 		}
 
-		fd_set set;
-		FD_ZERO(&set);
-		FD_SET(fd, &set);
-		timeval tv{};
-		tv.tv_sec = 1;
-		tv.tv_usec = 0;
-		const int ready = select(fd + 1, &set, nullptr, nullptr, &tv);
-		if (ready <= 0 || !FD_ISSET(fd, &set))
+		int ready = 0;
+		for (int second = 0; second < wait_seconds && !is_stop_requested(); ++second)
+		{
+			fd_set set;
+			FD_ZERO(&set);
+			FD_SET(fd, &set);
+			timeval tv{1, 0};
+			ready = select(fd + 1, &set, nullptr, nullptr, &tv);
+			if (ready != 0) break;
+		}
+		if (ready <= 0)
 		{
 			::unlink(local.sun_path);
 			close(fd);
@@ -2644,7 +2673,10 @@ private:
 
 	bool ArmWpsPinCommand(const std::string& command, const std::string& label, std::string& error)
 	{
-		for (int attempt = 0; attempt < 8; ++attempt)
+		std::error_code ec;
+		const auto device = std::filesystem::canonical(std::filesystem::path("/sys/class/net") / m_ap_interface / "device", ec);
+		const bool forwarded = !ec && IsUsbIpDevice(device);
+		for (int attempt = 0; attempt < (forwarded ? 1 : 8); ++attempt)
 		{
 			if (is_stop_requested())
 			{
@@ -2653,7 +2685,7 @@ private:
 			}
 			std::string response;
 			Log("hostapd-ctrl: " + label + " attempt=" + std::to_string(attempt + 1));
-			if (SendHostapdControlCommand(command, response))
+			if (SendHostapdControlCommand(command, response, forwarded ? 60 : 1))
 			{
 				Log("hostapd-ctrl: " + label + " response='" + response + "'");
 				if (response.find("FAIL") != std::string::npos)

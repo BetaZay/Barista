@@ -1,0 +1,32 @@
+{
+  "fingerprint": "492E2D3708AEBE5A15EDB6F85D2250C55EC3D170",
+  "keyring": "mQENBGWSAIABCACy58D/5E5+7KZQ2sWczE+iZMhM7x7R6QXf9jTATKXcz9Y5z2yOlLHUkjNCnjkQqV1MIuZdNd4PmteAjEH8fPHFzbhBvlEQW8PwGcg6N+twuZPqoki86Qu8+DJDVRyH3/IbH/qE+evzvFTHy8GVOUgx/Dy0yhe9choxixNvjwm3ZRpEL4Ai8Ajbji5Ue67CrYLB+ORDlG2exPUjMXPo7sNdAD0E+gaqYCqwugeAqBStc1ZDShKyC+B4oMz4h8UTCbLRfYLKMVIYerJtkx/CuYofzYlUrbpvx0zNgoC7ScVpuugz4wZGZdC3F1xtvjcNR7gkMOkunh8hHyGLdSGYl1rNABEBAAG0M0JhcmlzdGEgdXBkYXRlciB0ZXN0IGZpeHR1cmUgPHRlc3RAZXhhbXBsZS5pbnZhbGlkPokBUQQTAQoAOxYhBEkuLTcIrr5aFe22+F0iUMVew9FwBQJlkgCAAhsDBQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAAAoJEF0iUMVew9FwX+cH/0DK44Xo1y0O9SbPCt2PRCLTQd4k1xASzpv36OBHCJDBAHNXjm4+ghWMqXWEHEwLu5IjLxiRjRQAsfA3vzYgdl0+C29F1N8lIYioZceyiYJQx71Lq6E+gAuoWaPKNjzKG+O5RkKGyA4nESM80PXot5oqqibGJcBM6F+gYqu1Eq+rwFPk31pteRXgNYFU7mi9DOVuXGI4Bmbemg5e/Aq943EoHnLydt0LY9knLBJCWH3/E2RjY3uX+QcwHyXCbn3yBdT05xqNkWn9B8+yuarJdeJwF8lm1k25Vz1ZnWtgAS8wk0VVl7iw0j5gazT359f3DWrM5wYOWJ6MSiIpioOcbbs=",
+  "feed": {
+    "data": "{\"channels\": {\"preview\": {\"version\": \"0.1.11\"}, \"stable\": {\"version\": \"0.1.11\"}}, \"schema\": 1}\n",
+    "signature": "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCgAdFiEESS4tNwiuvloV7bb4XSJQxV7D0XAFAmWSAIAACgkQXSJQxV7D\n0XD2Zwf/SlZSS1PVDa1tDb34+ZJib5KpHh20FzZ09j2xfHyY4XHDkDjbnJBwdDL1\nt4DalBnmPjEyvzCYjlASBl4CkQCre+bpC0dScuyk1yENUjNJvPLpxWXvdSY40v9m\nTn2WCsgMQBaDr9suNklWTs1/zwcRONlSLmsgO0OYwWyqDrFuUeQ0nu5m6x3adwEC\niEZ/2Z1XNUBI8z3cNy1/On+tTU2IOlvKBbpRC075qNKyoC3YJ9CTZfKYf4znYQP5\nuPNF+RU4AuglAOncciMoyoAvQWGTK+nrUVrS1BIssBI6+5hgOzz3khgx7FyRLIQs\nIaVj1Tw8CQsLjSGwQ3X5uVkVXkAj5Q==\n=zLnL\n-----END PGP SIGNATURE-----\n"
+  },
+  "manifest": {
+    "data": "{\"version\": \"0.1.11\", \"windows\": {\"file\": \"Barista.msi\", \"guest_sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"setup\": {\"file\": \"BaristaSetup.exe\", \"sha256\": \"b66e652dfc90c0f8390a18c054f6790a05f373604eaf2231ece045a83ada7480\"}, \"sha256\": \"1dd81655fd4637ccf8c15c90cd968c94132a11c63c362ae732b2aae4a7195061\"}}\n",
+    "signature": "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCgAdFiEESS4tNwiuvloV7bb4XSJQxV7D0XAFAmWSAIAACgkQXSJQxV7D\n0XDnEgf/cgYiAjsPQkw86qF3TMBrLd3qE2gCUChR+kQW8FqUQy+YaNHOA4mZr1Ko\nQ6OrH/jTfNQFDofYZ2yoWCy/K0gs+2PmAGIgIFIgYI4kviFGo1tJTkNQzbtNBZrS\nztx3mPUdVtZM6OC/zGA69V2UIWunMN54A6Mp9JLwHa1xuSxj6INFOdIu+4c1avcH\nv2Mmz6U1JOTkd8USJri/KJ5/tkT1lal3cUM0QNEk378fmbFMWKXJU6YSiq3bnuM/\nEq0DfEgJcqfoFt1zwPHDcek/YHCg7a5ppynapp4juD49+w/3cR6ps2eSgZ0Qw6Z9\n4P53Y6HUfncAJHhYtYOUgYl8ZIy+gw==\n=Vsxw\n-----END PGP SIGNATURE-----\n"
+  },
+  "online": {
+    "data": "Barista online installer test bytes.\n",
+    "signature": "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCgAdFiEESS4tNwiuvloV7bb4XSJQxV7D0XAFAmWSAIAACgkQXSJQxV7D\n0XCdWgf/So74fEN16A0rrM0UB9sDF7fGMUb6kpITpb0lBcjm26XyznAGE3Ke1i8B\nTK8GpEVbEkM0kcBv5j3QJBfD219PhS4vr0pSy3m2jahzG6Xe5emD2uZggZSlzGLC\nEHZQ82adl9WvcxWhx0/vkBw4msTSYPNWCJL1I1irAqAbaD5APdafyYaKlpnwvsPD\n2y5Xb8JhfBvR6uWqdJpDxDm+hWuYkff0vLj4NdpvwD31fc8HRtbb0fTuGuUVgT4E\nKHz6XKwAsPT0NHKDhoX2slcBsCZal2nQJ4GIgqnBXhAzyqmy6Xew0FicvbkOwf61\nXzX+iW511NwCkat846Ggx9ksBQPxxg==\n=4J6g\n-----END PGP SIGNATURE-----\n"
+  },
+  "offline": {
+    "data": "Barista offline installer test bytes.\n",
+    "signature": "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCgAdFiEESS4tNwiuvloV7bb4XSJQxV7D0XAFAmWSAIAACgkQXSJQxV7D\n0XApcQgApAx5P6vvZ/PkpSD5tBcGNZJQTDR5OnN5iL10+/mLk0tFZnAajOMDioWG\n/huiyjH/0cvBcuZLQG9wIymyzrirVDyIBDCdvjr+PNZJTkB9X/tskbIr8JB0N2EC\nIS0kD9TK2ANGvt6Be8NCV81kjtGgcFyJIxS114i6zDcYVb2fXb6ZV8stNlQV1nqI\nL5TK+lL8sK4uP/hWiACBLa3qzYk6IIPIfLYlOQhoD7w5eIvaAz9KtaRQLUVDMQ6I\nxVVAej2MkPRXYvVtIjjsm/pi70behiToFiFlc0HazwUfB6f5rhNMxrZocN2i/91+\ndnqXXadTy5UCBuUrqYKwpAhxphkeig==\n=jGrF\n-----END PGP SIGNATURE-----\n"
+  },
+  "empty": {
+    "data": "{\"channels\": {}, \"schema\": 1}\n",
+    "signature": "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCgAdFiEESS4tNwiuvloV7bb4XSJQxV7D0XAFAmWSAIAACgkQXSJQxV7D\n0XDCfAf/T4+Q1qmIsgq2J1hgksUCvV8j76CZqwY4FWE879ViRHxFc39ZDtyylYyV\n5wqj+QD4K6Bn+lyjahOTAGx3fI+o7W+pcdT2vdbIRxPBcrM5gf2gvFz86yAM4FH0\nh3DaW3heZn/ceOJRyhcW9gSWfJ6dhZYsSY0n67Bo2GC1QTODXCEtPRUCby++MSGT\ntMfxBANfGlcpA/398Zoj7lTy6kDhkcP8JftClCduPGLG6nM6KUeoXMvJ5t+Hbkin\niNd4wdLv551SGZT2oSp8lRW09asUspw6s/AGHRTrvBcmXE0ae/FWSp3flfxM/Ggt\nWg2oTfGJk0jRw9Cgzomt3zqZjQGYGw==\n=WVXE\n-----END PGP SIGNATURE-----\n"
+  },
+  "wrongVersion": {
+    "data": "{\"version\": \"0.1.12\", \"windows\": {\"seed_sha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"setup\": {\"file\": \"BaristaSetup.exe\", \"sha256\": \"b66e652dfc90c0f8390a18c054f6790a05f373604eaf2231ece045a83ada7480\"}}}\n",
+    "signature": "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCgAdFiEESS4tNwiuvloV7bb4XSJQxV7D0XAFAmWSAIAACgkQXSJQxV7D\n0XDHhwf+NsGZo4kDGdguUp25niRbqmf5uiqLoGpJOn3K3j5XdRrdI8VCLHDBwvxB\nYaWe1AvXBeLrTanBiLaeUnN4GWiG1LrX1HWyjmKDNkzMgb4SzOiPgsEvf82rp710\nQcj0OYh778wKXBiak8CiV0OVJyHISSHwUXylyuVG96rr4u2UeBjwBCW7RXyniQ5Q\nWXfnsgYivp/vbQkdAwBDsjB1J+6wpzWSa1scQp9wKib9GxCo4lh6BhNv3zQ+uuhX\n51L7g+GckH1JC76HZEE4xJXqnJzjVb8nEldQ9L5XrlSFpj0TNfzvTHaV0XG1T89n\nMd91r0FbKEYFm/qB4Bs1MmzUZId5Mw==\n=rQ6Q\n-----END PGP SIGNATURE-----\n"
+  },
+  "standard": {
+    "data": "{\"version\": \"0.1.11\", \"windows\": {\"seed_sha256\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"setup\": {\"file\": \"BaristaSetup.exe\", \"sha256\": \"b66e652dfc90c0f8390a18c054f6790a05f373604eaf2231ece045a83ada7480\"}}}\n",
+    "signature": "-----BEGIN PGP SIGNATURE-----\n\niQEzBAABCgAdFiEESS4tNwiuvloV7bb4XSJQxV7D0XAFAmWSAIAACgkQXSJQxV7D\n0XDabwf+Kiu1LxTejIuwhO+4/o9Z0x7Y4537w+E0qgN1DQFVZE49hxyoNQrSE+q/\nQnBxMCUpBUBHF+kXFxV0ZcnU17QFVELgdRZVOP8eW2T2fxEeH8iHHd+FvFRe/Ayj\n9mEtnA1f9tNudOZ5Vbm/bdk52JP77nb7XMK0mBLavOwgfxzsibBKOvj5akfx3iUY\nIGj+i5/FNLsNZeRoveHJIWfOTVcnTnjtPGTENAAffCE2rO7tzSDZWIe7fej+4sei\n+0Z49Ow4agijzHzix6P3o81kGqBK66NjL+1g+G6aPABkPvITaRXZSLFxVl/fsNnh\nqXjVBInrTD7dy2VIosBAHDQ/pssWAQ==\n=rIe5\n-----END PGP SIGNATURE-----\n"
+  }
+}

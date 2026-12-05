@@ -1,4 +1,5 @@
 #include "window.h"
+#include "cafe_theme.h"
 #include "single_instance.h"
 #include "../cli/cli.h"
 #include <QApplication>
@@ -12,6 +13,10 @@
 #include <QDialog>
 #include <QPushButton>
 #include <memory>
+#ifdef Q_OS_WIN
+#include "windows_setup.h"
+#include <QSettings>
+#endif
 #ifdef BARISTA_LINUX_CONTROL
 #include <unistd.h>
 #endif
@@ -29,10 +34,15 @@ int main(int argc,char** argv)
     app.setApplicationName("Barista"); app.setOrganizationName("Barista"); app.setApplicationVersion(BARISTA_VERSION_STRING);
     app.setDesktopFileName("org.barista.Barista");
     app.setWindowIcon(QIcon(":/barista/barista-logo.png"));
+    RegisterCafeFont();
     const bool smoke = app.arguments().contains("--smoke-test");
     std::unique_ptr<SingleInstance> instance;
     if (!smoke) {
+#ifdef Q_OS_WIN
+        const auto runtime = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+#else
         const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+#endif
         if (runtime.isEmpty() || !QDir().mkpath(runtime)) { qCritical("Cannot create the user runtime directory"); return 1; }
         instance = std::make_unique<SingleInstance>(runtime + "/barista-ui");
         const auto result = instance->Start();
@@ -43,9 +53,29 @@ int main(int argc,char** argv)
         app.setQuitOnLastWindowClosed(false);
     }
     if (smoke && app.windowIcon().pixmap(32,32).isNull()) { qCritical("Embedded Barista logo is missing"); return 1; }
-    Window window(smoke); window.show();
+    bool openSupport = false;
+#ifdef Q_OS_WIN
+    QSettings setupSettings;
+    if (!smoke && barista::windows::IsInstalledHost(QCoreApplication::applicationDirPath()) &&
+        barista::windows::NeedsFirstRun(setupSettings, barista::windows::FindGuestImage(barista::windows::InstalledRuntime())))
+    {
+        using namespace barista::windows;
+        WindowsSetup setup(setupSettings, InstalledSetupOperations());
+        QObject::connect(instance.get(), &SingleInstance::ShowRequested, &setup, [&setup] {
+            setup.showNormal();
+            setup.raise();
+            setup.activateWindow();
+        });
+        const int result = setup.exec();
+        if (result == QDialog::Rejected) return 0;
+        openSupport = result == WindowsSetup::OpenSupport;
+    }
+#endif
+    Window window(smoke);
+    if (openSupport) window.OpenSupportSettings();
+    window.show();
     if (instance) QObject::connect(instance.get(),&SingleInstance::ShowRequested,&window,&Window::ShowWindow);
-    if (!smoke && app.arguments().contains("--background")) window.RunInBackground();
+    if (!smoke && !openSupport && app.arguments().contains("--background")) window.RunInBackground();
     if (smoke && app.arguments().contains("--smoke-pairing"))
         window.OpenPairing();
     if (smoke && (app.arguments().contains("--smoke-advanced") ||
@@ -63,9 +93,7 @@ int main(int argc,char** argv)
         if (index >= 0) {
             const auto path = app.arguments().value(index+1);
             QWidget* target = &window;
-            if (app.arguments().contains("--smoke-pairing"))
-                target = window.findChild<QDialog*>("pairingDialog");
-            if (!target || path.isEmpty() || QFileInfo::exists(path) || !target->grab().save(path)) { app.exit(1); return; }
+            if (path.isEmpty() || QFileInfo::exists(path) || !target->grab().save(path)) { app.exit(1); return; }
         }
         window.Quit();
     });

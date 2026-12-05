@@ -1,4 +1,12 @@
 #include "window.h"
+#ifdef Q_OS_WIN
+#include "../windows/host_inventory.h"
+#include "windows_update_panel.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QUuid>
+#endif
 #include "../service_integration.h"
 #include "desktop_streamer.h"
 #include "desktop_backend.h"
@@ -12,10 +20,14 @@
 #endif
 #include "cafe_icons.h"
 #include "cafe_theme.h"
+#include "ui_icons.h"
 #include "pairing_pattern.h"
 #include "update_checker.h"
 #include "support_export.h"
 #include "api/diagnostics.h"
+#ifdef BARISTA_LINUX_CONTROL
+#include "../gamepad_subnet_warning.h"
+#endif
 #include <QApplication>
 #include <QButtonGroup>
 #include <QTabBar>
@@ -31,6 +43,7 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGridLayout>
 #include <QGraphicsOpacityEffect>
 #include <QPropertyAnimation>
 #include <QShowEvent>
@@ -67,6 +80,8 @@
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QUrl>
+#include <QShortcut>
+#include <QStyle>
 
 namespace {
 class PairingProgressLabel final : public QLabel
@@ -126,28 +141,20 @@ private:
     bool m_enabled = false;
 };
 
-class PairingDialog final : public QDialog
-{
-public:
-    explicit PairingDialog(QWidget* parent) : QDialog(parent) {}
-
-protected:
-    void paintEvent(QPaintEvent*) override
-    {
-        // Paint the complete client surface, independently of native dialog themes.
-        QPainter painter(this);
-        QLinearGradient cream(0,0,width(),height());
-        cream.setColorAt(0,QColor("#faf3e8"));
-        cream.setColorAt(1,QColor("#ecdfcf"));
-        painter.fillRect(rect(),cream);
-    }
-};
-
 enum class Tone { Neutral, Good, Warning, Bad };
+
+bool ValidAdapterId(const QString& name)
+{
+#ifdef Q_OS_WIN
+    const QUuid id(name);
+    if (!id.isNull() && id.toString() == name) return true;
+#endif
+    return barista::api::ValidInterfaceName(name.toStdString());
+}
 
 QString InterfaceName(const QComboBox* combo)
 {
-    if (combo->isEditable() && barista::api::ValidInterfaceName(combo->currentText().toStdString()))
+    if (combo->isEditable() && ValidAdapterId(combo->currentText()))
         return combo->currentText();
     if (combo->isEditable() && combo->currentIndex() >= 0 &&
         combo->currentText() != combo->itemText(combo->currentIndex()))
@@ -160,7 +167,7 @@ void SelectInterface(QComboBox* combo, const QString& interface)
 {
     const int index = combo->findData(interface);
     if (index >= 0) combo->setCurrentIndex(index);
-    else if (barista::api::ValidInterfaceName(interface.toStdString())) {
+    else if (ValidAdapterId(interface)) {
         combo->addItem(interface + " (saved adapter)",interface);
         combo->setCurrentIndex(combo->count() - 1);
     }
@@ -179,7 +186,7 @@ bool IsWifiInterface(const QNetworkInterface& interface)
 #endif
 }
 
-QString AdapterLabel(const QString& interface)
+QString LinuxAdapterLabel(const QString& interface)
 {
     const QString device = QFileInfo("/sys/class/net/" + interface + "/device").canonicalFilePath();
     const QString driver = QFileInfo("/sys/class/net/" + interface + "/device/driver").canonicalFilePath();
@@ -192,14 +199,81 @@ QString AdapterLabel(const QString& interface)
 
 void SetTone(QLabel* label, Tone tone, bool bold = false)
 {
-    bool light = true;
-    for (auto* parent = label->parentWidget(); parent; parent = parent->parentWidget())
-        if (parent->objectName() == "sidebar") light = false;
-    QString color = light ? "#5c4432" : "#eddfcd";
-    if (tone == Tone::Good) color = light ? "#17613e" : "#a4c49a";
-    if (tone == Tone::Warning) color = light ? "#865411" : "#e4bc7b";
-    if (tone == Tone::Bad) color = light ? "#9b382a" : "#efaaa0";
+    QString color = "#3d4842";
+    if (tone == Tone::Good) color = "#1e6b45";
+    if (tone == Tone::Warning) color = "#8a5300";
+    if (tone == Tone::Bad) color = "#a3302a";
     label->setStyleSheet(QString("color: %1;%2").arg(color, bold ? " font-weight: 600;" : ""));
+}
+
+void Repolish(QWidget* widget)
+{
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+}
+
+QFrame* Card(QWidget* parent, const QString& name = {})
+{
+    auto* card = new QFrame(parent);
+    card->setProperty("card",true);
+    if (!name.isEmpty()) card->setObjectName(name);
+    return card;
+}
+
+QLabel* SectionLabel(const QString& text, QWidget* parent)
+{
+    auto* label = new QLabel(text,parent);
+    label->setProperty("subheading",true);
+    return label;
+}
+
+QIcon StateIcon(UiSymbol symbol, const QColor& off, const QColor& on)
+{
+    QIcon icon;
+    for (const qreal ratio : {1.0, 2.0}) {
+        icon.addPixmap(UiPixmap(symbol,off,18,ratio),QIcon::Normal,QIcon::Off);
+        icon.addPixmap(UiPixmap(symbol,on,18,ratio),QIcon::Normal,QIcon::On);
+    }
+    return icon;
+}
+
+// A Home mode row: an icon tile, the mode name and a one-line summary.
+QPushButton* ModeOption(UiSymbol symbol, const QString& title, const QString& detail, QWidget* parent)
+{
+    auto* button = new QPushButton(parent);
+    button->setProperty("modeOption",true);
+    button->setCheckable(true);
+    button->setAccessibleName(title);
+    button->setAccessibleDescription(detail);
+    button->setMinimumHeight(54);
+    button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    auto* row = new QHBoxLayout(button);
+    row->setContentsMargins(12,9,12,9);
+    row->setSpacing(12);
+    auto* tile = new QLabel(button);
+    tile->setProperty("modeTile",true);
+    tile->setFixedSize(34,34);
+    tile->setAlignment(Qt::AlignCenter);
+    row->addWidget(tile);
+    auto* text = new QVBoxLayout;
+    text->setSpacing(1);
+    auto* name = new QLabel(title,button);
+    name->setProperty("modeTitle",true);
+    auto* summary = new QLabel(detail,button);
+    summary->setProperty("modeDetail",true);
+    text->addWidget(name);
+    text->addWidget(summary);
+    row->addLayout(text,1);
+    for (auto* label : {tile,name,summary}) label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto paint = [button,tile,symbol](bool checked) {
+        const qreal ratio = 2.0;
+        tile->setPixmap(UiPixmap(symbol,QColor(checked ? "#ffffff" : "#3d4842"),18,ratio));
+        tile->setProperty("selected",checked);
+        Repolish(tile);
+    };
+    QObject::connect(button,&QPushButton::toggled,button,paint);
+    paint(false);
+    return button;
 }
 
 void ConfigureForm(QFormLayout* form)
@@ -250,7 +324,7 @@ QLabel* FormHint(const QString& text, QWidget* parent)
 {
     auto* label = new QLabel(text,parent);
     label->setWordWrap(true);
-    label->setStyleSheet("color: #78604b; font-size: 11px;");
+    label->setProperty("hint",true);
     return label;
 }
 
@@ -298,9 +372,13 @@ Window::Window(bool smokeTest)
     }
     setWindowTitle("Barista");
     setWindowIcon(QIcon(":/barista/barista-logo.png"));
-    resize(920,680);
-    setMinimumSize(780,620);
+    // A tall companion window; it never asks for more than the screen can show.
+    const QRect screenArea = QGuiApplication::primaryScreen()
+        ? QGuiApplication::primaryScreen()->availableGeometry() : QRect(0,0,1280,800);
+    resize(460,std::clamp(int(screenArea.height() * 0.92),600,860));
+    setMinimumSize(420,560);
     ApplyCafeTheme(this);
+    const QColor ink("#17212b"), secondary("#3d4842"), accent("#0a6fb3");
 
     auto* quitAction = new QAction("Quit Barista",this);
     quitAction->setObjectName("quitAction");
@@ -309,106 +387,222 @@ Window::Window(bool smokeTest)
     connect(quitAction,&QAction::triggered,this,&Window::Quit);
 
     auto* root = new QWidget(this);
-    auto* rootLayout = new QHBoxLayout(root);
+    root->setObjectName("appRoot");
+    auto* rootLayout = new QVBoxLayout(root);
     rootLayout->setContentsMargins(0,0,0,0);
     rootLayout->setSpacing(0);
-    auto* sidebar = new QWidget(root);
-    sidebar->setObjectName("sidebar");
-    sidebar->setFixedWidth(184);
-    auto* navigation = new QVBoxLayout(sidebar);
-    navigation->setContentsMargins(10,18,10,16);
-    navigation->setSpacing(6);
+
+    auto* header = new QWidget(root);
+    header->setObjectName("header");
+    auto* headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(20,14,16,10);
+    headerLayout->setSpacing(10);
+    auto* logo = new QLabel(header);
+    logo->setObjectName("homeLogo");
+    logo->setPixmap(QPixmap(":/barista/barista-logo.png").scaled(60,60,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    logo->setScaledContents(true);
+    logo->setFixedSize(30,30);
+    headerLayout->addWidget(logo);
+    auto* title = new QLabel("Barista",header);
+    title->setObjectName("appTitle");
+    headerLayout->addWidget(title);
+    headerLayout->addStretch();
+    m_status = new QLabel(header);
+    m_status->setObjectName("sessionStatus");
+    headerLayout->addWidget(m_status);
+    auto* quitButton = new QPushButton(UiIcon(UiSymbol::Power,secondary),QString(),header);
+    quitButton->setObjectName("quitButton");
+    quitButton->setProperty("iconOnly",true);
+    quitButton->setIconSize(QSize(18,18));
+    quitButton->setToolTip("Quit Barista");
+    quitButton->setAccessibleName("Quit Barista");
+    quitButton->setFocusPolicy(Qt::TabFocus);
+    connect(quitButton,&QPushButton::clicked,this,&Window::Quit);
+    headerLayout->addWidget(quitButton);
+    rootLayout->addWidget(header);
+
+    auto* messageWrap = new QWidget(root);
+    auto* messageWrapLayout = new QVBoxLayout(messageWrap);
+    messageWrapLayout->setContentsMargins(20,0,20,10);
+    m_messageFrame = new QFrame(messageWrap);
+    m_messageFrame->setObjectName("message");
+    auto* messageLayout = new QHBoxLayout(m_messageFrame);
+    messageLayout->setContentsMargins(14,10,14,10);
+    m_message = new QLabel(m_messageFrame);
+    m_message->setWordWrap(true);
+    m_message->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    messageLayout->addWidget(m_message);
+    messageWrapLayout->addWidget(m_messageFrame);
+    m_messageFrame->hide();
+    rootLayout->addWidget(messageWrap);
+
     m_tabs = new QTabWidget(root);
     m_tabs->setObjectName("mainPages");
     m_tabs->setDocumentMode(true);
     m_tabs->tabBar()->hide();
+    rootLayout->addWidget(m_tabs,1);
+
+    auto* navigation = new QWidget(root);
+    navigation->setObjectName("bottomNav");
+    auto* navLayout = new QHBoxLayout(navigation);
+    navLayout->setContentsMargins(20,8,20,16);
+    navLayout->setSpacing(4);
     auto* navGroup = new QButtonGroup(this);
     const QStringList pages{"Home","GamePads","Settings"};
-    const std::array icons{CafeSymbol::Home,CafeSymbol::GamePad,CafeSymbol::Settings};
+    const std::array navIcons{UiSymbol::Home,UiSymbol::GamePads,UiSymbol::Settings};
     for (int i = 0; i < pages.size(); ++i) {
-        auto* button = new QPushButton(CafeIcon(icons[i],QColor("#d8c0a9")),pages[i],sidebar);
+        auto* button = new QPushButton(StateIcon(navIcons[i],secondary,QColor("#ffffff")),pages[i],navigation);
         button->setObjectName("nav" + pages[i]);
         button->setProperty("nav",true);
         button->setCheckable(true);
-        button->setIconSize(QSize(24,24));
+        button->setIconSize(QSize(18,18));
         navGroup->addButton(button,i);
-        navigation->addWidget(button);
+        navLayout->addWidget(button,1);
     }
     navGroup->button(0)->setChecked(true);
     connect(navGroup,&QButtonGroup::idClicked,m_tabs,&QTabWidget::setCurrentIndex);
     connect(m_tabs,&QTabWidget::currentChanged,this,[navGroup](int index) {
         if (auto* button = navGroup->button(index)) button->setChecked(true);
     });
-    navigation->addStretch();
-    m_status = new QLabel(sidebar);
-    m_status->setObjectName("sessionStatus");
-    m_status->setWordWrap(true);
-    navigation->addWidget(m_status);
-    auto* quitButton = new QPushButton(CafeIcon(CafeSymbol::Quit,QColor("#d8c0a9")),"Quit Barista",sidebar);
-    quitButton->setObjectName("quitButton");
-    quitButton->setProperty("nav",true);
-    connect(quitButton,&QPushButton::clicked,this,&Window::Quit);
-    navigation->addWidget(quitButton);
-    rootLayout->addWidget(sidebar);
-    auto* content = new QWidget(root);
-    auto* contentLayout = new QVBoxLayout(content);
-    contentLayout->setContentsMargins(0,0,0,0);
-    contentLayout->setSpacing(0);
-    m_message = new QLabel(content);
-    m_message->setWordWrap(true);
-    m_message->setContentsMargins(20,10,20,10);
-    m_message->setStyleSheet("background: #ead5bd; color: #583b24;");
-    m_message->hide();
-    contentLayout->addWidget(m_message);
-    contentLayout->addWidget(m_tabs,1);
-    rootLayout->addWidget(content,1);
 
+    auto scrollPage = [](QWidget* parent, QWidget* content) {
+        auto* scroll = new QScrollArea(parent);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setWidget(content);
+        return scroll;
+    };
+
+    // ---- Home: connection path, live session, mode, primary action ----
     auto* home = new QWidget(m_tabs);
     home->setObjectName("homePage");
+    home->setProperty("page",true);
     auto* homeLayout = new QVBoxLayout(home);
-    homeLayout->setContentsMargins(30,24,30,22);
-    homeLayout->setSpacing(20);
-    auto* welcome = new QHBoxLayout;
-    auto* greeting = new QVBoxLayout;
-    auto* headline = new QLabel("Good to see you!",home);
-    headline->setObjectName("homeHeading");
-    greeting->addStretch();
-    greeting->addWidget(headline);
-    auto* introduction = new QLabel("Your GamePad, right at home on your PC.",home);
-    introduction->setWordWrap(true);
-    greeting->addWidget(introduction);
-    greeting->addStretch();
-    welcome->addLayout(greeting,1);
-    auto* logo = new QLabel(home);
-    logo->setObjectName("homeLogo");
-    logo->setPixmap(QPixmap(":/barista/barista-logo.png").scaled(155,170,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-    logo->setFixedSize(160,175);
-    logo->setAlignment(Qt::AlignCenter);
-    welcome->addWidget(logo);
-    homeLayout->addLayout(welcome);
+    homeLayout->setContentsMargins(0,0,0,0);
+    homeLayout->setSpacing(0);
+    auto* homeContent = new QWidget(home);
+    auto* content = new QVBoxLayout(homeContent);
+    content->setContentsMargins(20,2,20,12);
+    content->setSpacing(14);
 
-    auto* ready = new QFrame(home);
-    ready->setObjectName("readyCard");
-    auto* readyLayout = new QVBoxLayout(ready);
-    readyLayout->setContentsMargins(20,18,20,18);
-    readyLayout->setSpacing(12);
-    m_homeStatus = new QLabel("Starting…",ready);
-    m_homeStatus->setObjectName("homeStatus");
-    readyLayout->addWidget(m_homeStatus);
-    m_hint = new QLabel(ready);
-    m_hint->setObjectName("homeHint");
-    m_hint->setWordWrap(true);
-    readyLayout->addWidget(m_hint);
-    auto* errorActions = new QHBoxLayout;
-    m_errorDetails = new QPushButton("View details",ready);
-    m_errorDetails->setObjectName("errorDetailsButton");
-    m_errorRetry = new QPushButton("Retry",ready);
+    m_pathCard = Card(homeContent,"connectionPath");
+    auto* pathLayout = new QVBoxLayout(m_pathCard);
+    pathLayout->setContentsMargins(12,12,12,10);
+    pathLayout->setSpacing(0);
+    const std::array nodeIcons{UiSymbol::Computer,UiSymbol::Wifi,UiSymbol::GamePad};
+    const std::array nodeNames{"pcNode","adapterNode","gamepadNode"};
+    for (size_t i = 0; i < m_nodes.size(); ++i) {
+        auto& node = m_nodes[i];
+        auto* row = new QHBoxLayout;
+        row->setSpacing(12);
+        auto* rail = new QVBoxLayout;
+        rail->setSpacing(0);
+        rail->setContentsMargins(0,6,0,0);
+        node.dot = new QLabel(m_pathCard);
+        node.dot->setObjectName(QString(nodeNames[i]) + "Dot");
+        node.dot->setProperty("pathDot",true);
+        node.dot->setProperty("symbol",static_cast<int>(nodeIcons[i]));
+        node.dot->setFixedSize(40,40);
+        node.dot->setAlignment(Qt::AlignCenter);
+        rail->addWidget(node.dot,0,Qt::AlignHCenter);
+        if (i + 1 < m_nodes.size()) {
+            node.line = new QFrame(m_pathCard);
+            node.line->setObjectName("pathLine");
+            node.line->setFixedWidth(3);
+            node.line->setMinimumHeight(14);
+            rail->addWidget(node.line,1,Qt::AlignHCenter);
+        } else rail->addStretch();
+        row->addLayout(rail);
+        node.column = new QVBoxLayout;
+        node.column->setSpacing(4);
+        node.column->setContentsMargins(0,0,0,i + 1 < m_nodes.size() ? 8 : 2);
+        node.title = new QLabel(m_pathCard);
+        node.title->setProperty("nodeTitle",true);
+        node.title->setTextFormat(Qt::PlainText);
+        node.title->setWordWrap(true);
+        auto* detail = new PairingProgressLabel(m_pathCard);
+        detail->setObjectName(QString(nodeNames[i]) + "Detail");
+        detail->setProperty("nodeDetail",true);
+        detail->setWordWrap(true);
+        node.detail = detail;
+        auto* text = new QVBoxLayout;
+        text->setSpacing(2);
+        text->setContentsMargins(10,8,10,8);
+        text->addWidget(node.title);
+        text->addWidget(node.detail);
+        if (i == 1) {
+            // The adapter step opens an inline picker instead of sending people to Settings.
+            m_adapterNode = new QPushButton(m_pathCard);
+            m_adapterNode->setObjectName("adapterNodeButton");
+            m_adapterNode->setProperty("node",true);
+            m_adapterNode->setAccessibleName("Choose the GamePad Wi-Fi adapter");
+            auto* nodeRow = new QHBoxLayout(m_adapterNode);
+            nodeRow->setContentsMargins(0,0,10,0);
+            nodeRow->addLayout(text,1);
+            auto* chevron = new QLabel(m_adapterNode);
+            chevron->setObjectName("adapterChevron");
+            chevron->setPixmap(UiPixmap(UiSymbol::ChevronRight,QColor("#7b867f"),16,2.0));
+            nodeRow->addWidget(chevron);
+            for (auto* label : {node.title,node.detail,chevron}) label->setAttribute(Qt::WA_TransparentForMouseEvents);
+            // A push button ignores its child layout when sizing, so give it the text's height.
+            node.detail->setWordWrap(false);
+            m_adapterNode->setMinimumHeight(58);
+            m_adapterNode->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+            node.column->addWidget(m_adapterNode);
+            m_adapterChoices = new QWidget(m_pathCard);
+            m_adapterChoices->setObjectName("adapterChoices");
+            m_adapterChoicesLayout = new QVBoxLayout(m_adapterChoices);
+            m_adapterChoicesLayout->setContentsMargins(10,2,10,6);
+            m_adapterChoicesLayout->setSpacing(6);
+            m_adapterChoices->hide();
+            node.column->addWidget(m_adapterChoices);
+        } else {
+            node.column->addLayout(text);
+        }
+        row->addLayout(node.column,1);
+        pathLayout->addLayout(row);
+    }
+    m_deviceTitle = m_nodes[2].title;
+    m_deviceTitle->setObjectName("deviceTitle");
+    m_deviceTitle->setText("Wii U GamePad");
+    m_homeDeviceDetail = m_nodes[2].detail;
+    m_homeDeviceDetail->setText("Pair a GamePad to get started.");
+    connect(m_adapterNode,&QPushButton::clicked,this,[this] {
+        m_adapterPickerOpen = !m_adapterPickerOpen;
+        RebuildAdapterChoices();
+        ApplyStatus(m_lastStatus);
+    });
+
+    m_notice = new QFrame(m_pathCard);
+    m_notice->setObjectName("pathNotice");
+    m_notice->setProperty("notice","warn");
+    auto* noticeLayout = new QVBoxLayout(m_notice);
+    noticeLayout->setContentsMargins(12,10,12,10);
+    noticeLayout->setSpacing(8);
+    m_noticeText = new QLabel(m_notice);
+    m_noticeText->setObjectName("pathNoticeText");
+    m_noticeText->setWordWrap(true);
+    m_noticeText->setTextFormat(Qt::PlainText);
+    noticeLayout->addWidget(m_noticeText);
+    auto* noticeActions = new QHBoxLayout;
+    noticeActions->setSpacing(8);
+    m_noticeFix = new QPushButton(m_notice);
+    m_noticeFix->setObjectName("pathNoticeFix");
+    m_noticeFix->setProperty("fix",true);
+    m_errorRetry = new QPushButton("Retry",m_notice);
     m_errorRetry->setObjectName("errorRetryButton");
-    m_errorDetails->hide(); m_errorRetry->hide();
-    errorActions->addWidget(m_errorDetails);
-    errorActions->addWidget(m_errorRetry);
-    errorActions->addStretch();
-    readyLayout->addLayout(errorActions);
+    m_errorRetry->setProperty("fix",true);
+    m_errorDetails = new QPushButton("View details",m_notice);
+    m_errorDetails->setObjectName("errorDetailsButton");
+    noticeActions->addWidget(m_noticeFix);
+    noticeActions->addWidget(m_errorRetry);
+    noticeActions->addWidget(m_errorDetails);
+    noticeActions->addStretch();
+    noticeLayout->addLayout(noticeActions);
+    m_errorDetails->hide(); m_errorRetry->hide(); m_noticeFix->hide();
+    m_notice->hide();
+    m_nodes[2].column->addWidget(m_notice);
     connect(m_errorDetails,&QPushButton::clicked,this,[this] {
         m_tabs->setCurrentIndex(2); m_settingsTabs->setCurrentIndex(2);
         RefreshDiagnostics();
@@ -417,237 +611,116 @@ Window::Window(bool smokeTest)
         if (!m_lastStatus.available) { m_client.Retry(); RefreshDiagnostics(); }
         else if (m_start->isEnabled()) m_start->click();
     });
-    auto* deviceRow = new QHBoxLayout;
-    auto* deviceIcon = new QLabel(ready);
-    deviceIcon->setPixmap(CafeIcon(CafeSymbol::GamePad,QColor("#8b705a")).pixmap(32,32));
-    deviceRow->addWidget(deviceIcon);
-    auto* deviceText = new QVBoxLayout;
-    m_deviceTitle = new QLabel("Wii U GamePad",ready);
-    m_deviceTitle->setObjectName("deviceTitle");
-    m_deviceTitle->setTextFormat(Qt::PlainText);
-    m_deviceTitle->setWordWrap(true);
-    m_homeDeviceDetail = new QLabel("Pair a GamePad to get started.",ready);
-    m_homeDeviceDetail->setObjectName("homeDeviceDetail");
-    m_homeDeviceDetail->setWordWrap(true);
-    deviceText->addWidget(m_deviceTitle);
-    deviceText->addWidget(m_homeDeviceDetail);
-    deviceRow->addLayout(deviceText,1);
-    m_gamepadBattery = new QLabel(ready);
+    connect(m_noticeFix,&QPushButton::clicked,this,[this] {
+        const QString action = m_noticeFix->property("action").toString();
+        if (action == "service") { m_operationError.clear(); HideMessage(); m_client.Retry(); RefreshDiagnostics(); }
+        else if (action == "adapter") { m_adapterPickerOpen = true; RebuildAdapterChoices(); ApplyStatus(m_lastStatus); }
+        else if (action == "settings") { m_tabs->setCurrentIndex(2); m_settingsTabs->setCurrentIndex(0); m_country->setFocus(); }
+    });
+    m_hint = new QLabel(m_pathCard);
+    m_hint->setObjectName("homeHint");
+    m_hint->setProperty("hint",true);
+    m_hint->setWordWrap(true);
+    m_hint->setContentsMargins(62,4,10,0);
+    pathLayout->addWidget(m_hint);
+    content->addWidget(m_pathCard);
+
+    m_sessionPanel = Card(homeContent,"sessionPanel");
+    auto* sessionLayout = new QVBoxLayout(m_sessionPanel);
+    sessionLayout->setContentsMargins(16,14,16,16);
+    sessionLayout->setSpacing(12);
+    auto* sessionRow = new QHBoxLayout;
+    sessionRow->setSpacing(8);
+    auto* sessionIcon = new QLabel(m_sessionPanel);
+    sessionIcon->setPixmap(UiPixmap(UiSymbol::Wifi,accent,18,2.0));
+    sessionRow->addWidget(sessionIcon);
+    m_sessionSummary = new QLabel(m_sessionPanel);
+    m_sessionSummary->setObjectName("sessionSummary");
+    m_sessionSummary->setWordWrap(true);
+    sessionRow->addWidget(m_sessionSummary,1);
+    m_gamepadBattery = new QLabel(m_sessionPanel);
     m_gamepadBattery->setObjectName("gamepadBattery");
     m_gamepadBattery->setAccessibleName("GamePad battery");
-    deviceRow->addWidget(m_gamepadBattery);
-    readyLayout->addLayout(deviceRow);
-    m_start = new QPushButton(CafeIcon(CafeSymbol::Play),"Connect GamePad",ready);
-    m_start->setObjectName("startButton");
-    m_start->setProperty("primary",true);
-    m_stop = new QPushButton(CafeIcon(CafeSymbol::Stop),"Disconnect GamePad",ready);
-    m_stop->setObjectName("stopButton");
-    m_stop->setProperty("primary",true);
-    readyLayout->addWidget(m_start);
-    readyLayout->addWidget(m_stop);
-    homeLayout->addWidget(ready);
-
-    auto* appCard = new QFrame(home);
-    appCard->setObjectName("applicationCard");
-    auto* appLayout = new QHBoxLayout(appCard);
+    m_gamepadBattery->setStyleSheet("font-weight: 600;");
+    sessionRow->addWidget(m_gamepadBattery);
+    sessionLayout->addLayout(sessionRow);
+    m_appCard = new QFrame(m_sessionPanel);
+    m_appCard->setObjectName("applicationCard");
+    auto* appLayout = new QHBoxLayout(m_appCard);
     appLayout->setContentsMargins(0,0,0,0);
-    m_appLogo = new QLabel(appCard);
+    appLayout->setSpacing(12);
+    m_appLogo = new QLabel(m_appCard);
     m_appLogo->setObjectName("connectedAppLogo");
-    m_appLogo->setFixedSize(40,40);
+    m_appLogo->setFixedSize(56,56);
     m_appLogo->setAlignment(Qt::AlignCenter);
-    m_appLogo->setPixmap(CafeIcon(CafeSymbol::GamePad,QColor("#8b705a")).pixmap(30,30));
+    m_appLogo->setStyleSheet("background: #eef1ec; border-radius: 12px;");
+    m_appLogo->setPixmap(UiPixmap(UiSymbol::GamePad,secondary,28,2.0));
     appLayout->addWidget(m_appLogo);
     auto* appText = new QVBoxLayout;
-    m_appName = new QLabel(appCard);
+    appText->setSpacing(2);
+    m_appName = new QLabel(m_appCard);
     m_appName->setObjectName("applicationName");
     m_appName->setTextFormat(Qt::PlainText);
     m_appName->setWordWrap(true);
-    m_appSummary = new QLabel(appCard);
+    m_appSummary = new QLabel(m_appCard);
     m_appSummary->setObjectName("applicationSummary");
     m_appSummary->setWordWrap(true);
     appText->addWidget(m_appName);
     appText->addWidget(m_appSummary);
     appLayout->addLayout(appText,1);
-    homeLayout->addWidget(appCard);
-    homeLayout->addStretch();
-    auto* homeFooter = new QHBoxLayout;
-    auto* footerHint = new QLabel("Screen, sound, and controls. Together.",home);
-    footerHint->setStyleSheet("color: #94775d; font-size: 11px;");
-    homeFooter->addWidget(footerHint,1);
-    auto* connectionLink = new QPushButton("Session info →",home);
-    connectionLink->setObjectName("connectionDetailsButton");
-    connectionLink->setProperty("link",true);
-    connect(connectionLink,&QPushButton::clicked,this,[this] {
-        m_settingsTabs->setCurrentIndex(1);
-        m_tabs->setCurrentIndex(2);
-    });
-    homeFooter->addWidget(connectionLink);
-    homeLayout->addLayout(homeFooter);
-    for (auto* label : home->findChildren<QLabel*>()) label->setProperty("lightSurface",true);
-    m_tabs->addTab(home,"Home");
+    sessionLayout->addWidget(m_appCard);
+    m_homeCopy = new QPushButton(UiIcon(UiSymbol::Copy,ink),"Copy AppHook launch prefix",m_sessionPanel);
+    m_homeCopy->setObjectName("homeCopyButton");
+    sessionLayout->addWidget(m_homeCopy);
+    m_controllerNote = new QLabel(m_sessionPanel);
+    m_controllerNote->setObjectName("controllerNote");
+    m_controllerNote->setWordWrap(true);
+    sessionLayout->addWidget(m_controllerNote);
+    m_sessionPanel->hide();
+    content->addWidget(m_sessionPanel);
 
-    auto* gamepads = new QWidget(m_tabs);
-    gamepads->setObjectName("gamepadsPage");
-    gamepads->setProperty("cafePage",true);
-    auto* gamepadsLayout = new QVBoxLayout(gamepads);
-    gamepadsLayout->setContentsMargins(26,26,26,24);
-    gamepadsLayout->setSpacing(16);
-    auto* gamepadsHeader = new QHBoxLayout;
-    auto* gamepadsTitle = new QLabel("GamePads",gamepads);
-    gamepadsTitle->setProperty("heading",true);
-    gamepadsHeader->addWidget(gamepadsTitle,1);
-    auto* refreshPads = new QPushButton(CafeIcon(CafeSymbol::Refresh),"Refresh",gamepads);
-    refreshPads->setObjectName("refreshGamePadsButton");
-    connect(refreshPads,&QPushButton::clicked,this,&Window::RefreshSavedGamePads);
-    gamepadsHeader->addWidget(refreshPads);
-    gamepadsLayout->addLayout(gamepadsHeader);
-    gamepadsLayout->addWidget(FormHint("Saved Wii U GamePads. Reconnect using their existing pairing.",gamepads));
-    m_savedGamePads = new QListWidget(gamepads);
-    m_savedGamePads->setObjectName("savedGamePads");
-    m_savedGamePads->setIconSize(QSize(36,36));
-    m_savedGamePads->setSpacing(6);
-    gamepadsLayout->addWidget(m_savedGamePads);
-    m_noGamePads = FormHint("No saved GamePads yet. Pair your GamePad to get started.",gamepads);
-    m_noGamePads->setObjectName("emptyGamePadsHint");
-    gamepadsLayout->addWidget(m_noGamePads);
-    auto* savedButtons = new QHBoxLayout;
-    savedButtons->addStretch();
-    m_renamePair = new QPushButton(CafeIcon(CafeSymbol::Edit),"Rename",gamepads);
-    m_removePair = new QPushButton(CafeIcon(CafeSymbol::Remove),"Remove pairing…",gamepads);
-    m_renamePair->setObjectName("renameGamePadButton");
-    m_removePair->setObjectName("removeGamePadButton");
-    savedButtons->addWidget(m_renamePair);
-    savedButtons->addWidget(m_removePair);
-    gamepadsLayout->addLayout(savedButtons);
-    auto* pairShortcut = new QPushButton(CafeIcon(CafeSymbol::Plus),"Pair a GamePad",gamepads);
-    pairShortcut->setObjectName("addGamePadButton");
-    pairShortcut->setIconSize(QSize(25,25));
-    connect(pairShortcut,&QPushButton::clicked,this,&Window::OpenPairing);
-    gamepadsLayout->addWidget(pairShortcut);
-    gamepadsLayout->addWidget(FormHint("One GamePad session at a time. Pairing uses your dedicated Wi-Fi adapter.",gamepads));
-    gamepadsLayout->addStretch();
-    m_tabs->addTab(gamepads,"GamePads");
-
-    // Settings own the session configuration; the pairing dialog shares the adapter selection.
-    auto* settingsPage = new QWidget(m_tabs);
-    settingsPage->setObjectName("settingsPage");
-    settingsPage->setProperty("cafePage",true);
-    auto* settingsLayout = new QVBoxLayout(settingsPage);
-    settingsLayout->setContentsMargins(26,26,26,24);
-    settingsLayout->setSpacing(16);
-    auto* settingsTitle = new QLabel("Settings",settingsPage);
-    settingsTitle->setProperty("heading",true);
-    settingsLayout->addWidget(settingsTitle);
-    auto* settingsForm = new QFormLayout;
-    ConfigureForm(settingsForm);
-    m_interface = new QComboBox(settingsPage);
-    m_interface->setObjectName("interfaceCombo");
-    m_interface->setEditable(false);
-    m_interface->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_interface->setMinimumContentsLength(12);
-    m_interface->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
-    if (smokeTest) m_availableInterfaces = {"wlan0"};
-    else for (const auto& interface : QNetworkInterface::allInterfaces())
-        if (IsWifiInterface(interface))
-            m_availableInterfaces.push_back(interface.name());
-    for (const auto& interface : m_availableInterfaces)
-        m_interface->addItem(AdapterLabel(interface),interface);
-    if (!m_interface->count()) m_interface->addItem("No Wi-Fi adapters found");
-    auto* adapterRow = new QHBoxLayout;
-    adapterRow->addWidget(m_interface,1);
-    m_refreshAdapters = new QPushButton(CafeIcon(CafeSymbol::Refresh),"Refresh",settingsPage);
-    m_refreshAdapters->setObjectName("refreshAdaptersButton");
-    adapterRow->addWidget(m_refreshAdapters);
-    settingsForm->addRow("GamePad &adapter:",adapterRow);
-    connect(m_refreshAdapters,&QPushButton::clicked,this,&Window::RefreshAdapters);
-    m_country = new QLineEdit(settingsPage);
-    m_country->setObjectName("regulatoryCountry");
-    m_country->setMaxLength(2);
-    m_country->setValidator(new QRegularExpressionValidator(QRegularExpression("[A-Za-z]{0,2}"),m_country));
-    m_country->setPlaceholderText("System setting");
-    settingsForm->addRow("&Country:",m_country);
-    settingsLayout->addLayout(settingsForm);
-    settingsLayout->addWidget(FormHint("Use your physical country's two-letter code. Temporary radio settings are restored when the session ends.",settingsPage));
-    connect(m_country,&QLineEdit::textEdited,this,[this](const QString& value) {
-        m_country->setText(value.toUpper());
-        ApplyStatus(m_lastStatus);
-    });
-    auto* modeTitle = new QLabel("GamePad mode",settingsPage);
-    modeTitle->setProperty("subheading",true);
-    settingsLayout->addWidget(modeTitle);
-    m_mode = new QComboBox(settingsPage);
-    m_mode->setObjectName("modeCombo");
-    m_mode->addItem("Screen + controller","real");
-    m_mode->addItem("Controller only","controller");
-    m_mode->addItem("Desktop","desktop");
-    m_mode->addItem("Game mirroring","game-mirroring");
-    m_mode->hide();
-    auto* modeButtons = new QButtonGroup(this);
-    auto* modes = new QHBoxLayout;
-    m_screenMode = new QPushButton(CafeIcon(CafeSymbol::GamePad),"Screen + controller",settingsPage);
-    m_controllerMode = new QPushButton(CafeIcon(CafeSymbol::GamePad),"Controller only",settingsPage);
-    m_screenMode->setObjectName("screenModeButton");
-    m_controllerMode->setObjectName("controllerModeButton");
-    m_desktopMode = new QPushButton(CafeIcon(CafeSymbol::GamePad),"Desktop",settingsPage);
-    m_desktopMode->setObjectName("desktopModeButton");
-    m_gameMirroringMode = new QPushButton(CafeIcon(CafeSymbol::GamePad),"Game mirroring",settingsPage);
-    m_gameMirroringMode->setObjectName("gameMirroringModeButton");
-    for (auto* button : {m_screenMode,m_controllerMode,m_desktopMode,m_gameMirroringMode}) {
-        button->setCheckable(true);
-        modes->addWidget(button);
-    }
-    modeButtons->addButton(m_screenMode,0);
-    modeButtons->addButton(m_controllerMode,1);
-    modeButtons->addButton(m_desktopMode,2);
-    modeButtons->addButton(m_gameMirroringMode,3);
-    connect(modeButtons,&QButtonGroup::idClicked,m_mode,&QComboBox::setCurrentIndex);
-    connect(m_mode,qOverload<int>(&QComboBox::currentIndexChanged),this,[modeButtons](int index) {
-        if (auto* button = modeButtons->button(index)) button->setChecked(true);
-    });
-    if (!smokeTest) {
-        QSettings settings;
-        SelectInterface(m_interface,settings.value("interface",InterfaceName(m_interface)).toString());
-        if (!m_availableInterfaces.contains(InterfaceName(m_interface)) &&
-            barista::api::ValidInterfaceName(InterfaceName(m_interface).toStdString()))
-            m_interface->setItemText(m_interface->currentIndex(),InterfaceName(m_interface) + " (unavailable)");
-        m_mode->setCurrentIndex(std::max(0,m_mode->findData(settings.value("mode","real"))));
-        m_country->setText(settings.value("regulatoryCountry",SuggestedRegulatoryCountry()).toString().toUpper());
-    }
-    modeButtons->button(m_mode->currentIndex())->setChecked(true);
-    settingsLayout->addLayout(modes);
-    m_description = FormHint({},settingsPage);
-    m_description->setObjectName("modeDescription");
-    settingsLayout->addWidget(m_description);
-    m_desktopPanel = new QWidget(settingsPage);
-    m_desktopPanel->setObjectName("desktopSharingPanel");
+    // Screen sharing for Desktop and Game mirroring. On X11 the source is chosen
+    // before connecting; on Wayland the system picker opens after connecting.
+    m_desktopPanel = Card(homeContent,"desktopSharingPanel");
     auto* sharing = new QVBoxLayout(m_desktopPanel);
-    sharing->setContentsMargins(0,0,0,0);
-    m_desktopControlsHint = FormHint("Mirror a monitor or application. Left stick: cursor. Right stick: scroll. A / ZR: left click. B / ZL: right click. Plus: Enter. Minus: Escape. Y: Tab. X: Backspace. Right stick click: keyboard.",m_desktopPanel);
+    sharing->setContentsMargins(16,14,16,16);
+    sharing->setSpacing(10);
+    sharing->addWidget(SectionLabel("Screen to share",m_desktopPanel));
+    m_desktopControlsHint = FormHint("Left stick moves the cursor · right stick scrolls · A / ZR clicks · B / ZL right-clicks · "
+        "Plus is Enter · Minus is Escape · Y is Tab · X is Backspace · right-stick press opens the keyboard.",m_desktopPanel);
+    m_desktopControlsHint->setObjectName("desktopControlsHint");
     sharing->addWidget(m_desktopControlsHint);
     m_desktopSource = new QComboBox(m_desktopPanel);
     m_desktopSource->setObjectName("desktopSourceCombo");
+    m_desktopSource->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_desktopSource->setMinimumContentsLength(16);
     sharing->addWidget(m_desktopSource);
     const bool portalSharing = DesktopUsesPortal(QGuiApplication::platformName(), qEnvironmentVariable("XDG_SESSION_TYPE"));
     m_desktopSource->setVisible(!portalSharing);
     if (portalSharing)
-        sharing->addWidget(FormHint("Connect your GamePad first. The system sharing picker will then list your monitors and application windows.",m_desktopPanel));
-    auto* shareActions = new QHBoxLayout;
-    m_desktopChoose = new QPushButton("Choose source…",m_desktopPanel);
+        sharing->addWidget(FormHint("After the GamePad connects, the system sharing picker lists your monitors and windows.",m_desktopPanel));
+    auto* shareRow = new QHBoxLayout;
+    shareRow->setSpacing(8);
+    m_desktopChoose = new QPushButton(m_desktopPanel);
     m_desktopChoose->setObjectName("desktopChooseSourceButton");
-    m_desktopChoose->setText(portalSharing ? "Choose monitor or window…" : "Share selected source");
+    m_desktopChoose->setText(portalSharing ? "Choose screen…" : "Share selected");
     m_desktopChoose->setToolTip(portalSharing ? "Connect in Desktop or Game mirroring mode, then choose a source in the system sharing picker." : "Stream the monitor or application selected above.");
     m_desktopStop = new QPushButton("Stop sharing",m_desktopPanel);
     m_desktopStop->setObjectName("desktopStopSharingButton");
-    m_desktopKeyboard = new QPushButton("GamePad keyboard",m_desktopPanel);
+    shareRow->addWidget(m_desktopChoose,1);
+    shareRow->addWidget(m_desktopStop,1);
+    sharing->addLayout(shareRow);
+    auto* shareRow2 = new QHBoxLayout;
+    shareRow2->setSpacing(8);
+    m_desktopKeyboard = new QPushButton(UiIcon(UiSymbol::Keyboard,ink),"GamePad keyboard",m_desktopPanel);
     m_desktopKeyboard->setObjectName("desktopKeyboardButton");
-    shareActions->addWidget(m_desktopKeyboard);
     connect(m_desktopKeyboard,&QPushButton::clicked,m_desktop,&DesktopStreamer::ShowKeyboard);
-    shareActions->addWidget(m_desktopChoose); shareActions->addWidget(m_desktopStop);
-    auto* refreshSources = new QPushButton("Refresh sources",m_desktopPanel);
+    auto* refreshSources = new QPushButton(UiIcon(UiSymbol::Refresh,ink),"Refresh sources",m_desktopPanel);
     refreshSources->setObjectName("desktopRefreshSourcesButton");
     refreshSources->setVisible(!portalSharing);
-    shareActions->addWidget(refreshSources);
-    sharing->addLayout(shareActions);
+    shareRow2->addWidget(m_desktopKeyboard,1);
+    shareRow2->addWidget(refreshSources,1);
+    sharing->addLayout(shareRow2);
     m_desktopStatus = FormHint("Start a desktop session to share your screen.",m_desktopPanel);
     m_desktopStatus->setObjectName("desktopSharingStatus");
     sharing->addWidget(m_desktopStatus);
@@ -659,54 +732,112 @@ Window::Window(bool smokeTest)
     });
     connect(refreshSources,&QPushButton::clicked,this,&Window::RefreshDesktopSources);
     RefreshDesktopSources();
-    settingsLayout->addWidget(m_desktopPanel);
-    auto* desktopTitle = new QLabel("Desktop",settingsPage);
-    desktopTitle->setProperty("subheading",true);
-    settingsLayout->addWidget(desktopTitle);
-    m_background = new QCheckBox("Keep running when the window closes",settingsPage);
-    m_background->setObjectName("backgroundCheck");
-    m_background->setChecked(smokeTest || QSettings().value("background",true).toBool());
-    settingsLayout->addWidget(m_background);
-    settingsLayout->addWidget(FormHint("Your session continues in the system tray.",settingsPage));
-    connect(m_background,&QCheckBox::toggled,this,[smokeTest](bool enabled) {
-        if (!smokeTest) QSettings().setValue("background",enabled);
-    });
-    settingsLayout->addStretch();
 
-    m_pairDialog = new PairingDialog(this);
-    m_pairDialog->setObjectName("pairingDialog");
-    m_pairDialog->setAttribute(Qt::WA_StyledBackground,true);
-    auto pairingPalette = m_pairDialog->palette();
-    pairingPalette.setColor(QPalette::Window,QColor("#f5ecdf"));
-    pairingPalette.setColor(QPalette::WindowText,QColor("#38261a"));
-    m_pairDialog->setPalette(pairingPalette);
-    m_pairDialog->setAutoFillBackground(true);
-    m_pairDialog->setWindowTitle("Barista — Pair a GamePad");
-    m_pairDialog->resize(590,450);
-    auto* pairingLayout = new QVBoxLayout(m_pairDialog);
-    pairingLayout->setContentsMargins(24,24,24,24);
-    pairingLayout->setSpacing(16);
-    m_pairTitle = new QLabel("Pair a GamePad",m_pairDialog);
+    auto* modeHeader = new QHBoxLayout;
+    modeHeader->setContentsMargins(4,4,4,0);
+    auto* modeLabel = SectionLabel("Mode",homeContent);
+    modeHeader->addWidget(modeLabel);
+    modeHeader->addStretch();
+    m_modeHint = new QLabel(homeContent);
+    m_modeHint->setObjectName("modeHint");
+    m_modeHint->setProperty("hint",true);
+    modeHeader->addWidget(m_modeHint);
+    content->addLayout(modeHeader);
+    m_mode = new QComboBox(homeContent);
+    m_mode->setObjectName("modeCombo");
+    m_mode->addItem("Screen + controller","real");
+#ifdef Q_OS_WIN
+    if (smokeTest) {
+#endif
+    m_mode->addItem("Controller only","controller");
+    m_mode->addItem("Desktop","desktop");
+    m_mode->addItem("Game mirroring","game-mirroring");
+#ifdef Q_OS_WIN
+    }
+#endif
+    m_mode->hide();
+    auto* modeButtons = new QButtonGroup(this);
+    auto* modes = new QVBoxLayout;
+    modes->setSpacing(3);
+    m_screenMode = ModeOption(UiSymbol::GamePad,"Screen + controller","Video, audio and controls for supported apps",homeContent);
+    m_controllerMode = ModeOption(UiSymbol::Controller,"Controller only","A standard PC gamepad · no screen",homeContent);
+    m_desktopMode = ModeOption(UiSymbol::Desktop,"Desktop","Mirror a screen, drive it with the sticks",homeContent);
+    m_gameMirroringMode = ModeOption(UiSymbol::Game,"Game mirroring","Steam and PC games with standard controls",homeContent);
+    m_screenMode->setObjectName("screenModeButton");
+    m_controllerMode->setObjectName("controllerModeButton");
+    m_desktopMode->setObjectName("desktopModeButton");
+    m_gameMirroringMode->setObjectName("gameMirroringModeButton");
+    const std::array modeOptions{m_screenMode,m_controllerMode,m_desktopMode,m_gameMirroringMode};
+    for (int i = 0; i < int(modeOptions.size()); ++i) {
+        modeButtons->addButton(modeOptions[i],i);
+        modes->addWidget(modeOptions[i]);
+        // Windows builds offer only the modes their backend supports.
+        modeOptions[i]->setVisible(i < m_mode->count());
+    }
+    connect(modeButtons,&QButtonGroup::idClicked,m_mode,&QComboBox::setCurrentIndex);
+    connect(m_mode,qOverload<int>(&QComboBox::currentIndexChanged),this,[modeButtons](int index) {
+        if (auto* button = modeButtons->button(index)) button->setChecked(true);
+    });
+    content->addLayout(modes);
+    m_description = FormHint({},homeContent);
+    m_description->setObjectName("modeDescription");
+    m_description->setContentsMargins(4,0,4,0);
+    content->addWidget(m_description);
+    content->addWidget(m_desktopPanel);
+    content->addStretch();
+    homeLayout->addWidget(scrollPage(home,homeContent),1);
+    auto* actions = new QWidget(home);
+    auto* actionsLayout = new QVBoxLayout(actions);
+    actionsLayout->setContentsMargins(20,8,20,0);
+    m_start = new QPushButton("Connect GamePad",actions);
+    m_start->setObjectName("startButton");
+    m_start->setProperty("primary",true);
+    m_stop = new QPushButton("Disconnect GamePad",actions);
+    m_stop->setObjectName("stopButton");
+    m_stop->setProperty("primary",true);
+    m_stop->setProperty("quiet",true);
+    actionsLayout->addWidget(m_start);
+    actionsLayout->addWidget(m_stop);
+    homeLayout->addWidget(actions);
+    m_tabs->addTab(home,"Home");
+
+    // ---- GamePads: inline pairing and saved pairings ----
+    auto* gamepads = new QWidget(m_tabs);
+    gamepads->setObjectName("gamepadsPage");
+    gamepads->setProperty("page",true);
+    auto* gamepadsOuter = new QVBoxLayout(gamepads);
+    gamepadsOuter->setContentsMargins(0,0,0,0);
+    auto* gamepadsContent = new QWidget(gamepads);
+    auto* gamepadsLayout = new QVBoxLayout(gamepadsContent);
+    gamepadsLayout->setContentsMargins(20,2,20,16);
+    gamepadsLayout->setSpacing(14);
+    m_pairPanel = Card(gamepadsContent,"pairingPanel");
+    auto* pairingLayout = new QVBoxLayout(m_pairPanel);
+    pairingLayout->setContentsMargins(20,18,20,20);
+    pairingLayout->setSpacing(12);
+    m_pairTitle = new QLabel("Pair a GamePad",m_pairPanel);
     m_pairTitle->setObjectName("pairingTitle");
     m_pairTitle->setProperty("heading",true);
     pairingLayout->addWidget(m_pairTitle);
-    m_pairInstructions = new QLabel(m_pairDialog);
+    m_pairInstructions = new QLabel(m_pairPanel);
     m_pairInstructions->setObjectName("pairingInstructions");
     m_pairInstructions->setWordWrap(true);
+    m_pairInstructions->setStyleSheet("color: #3d4842; font-size: 13px;");
     pairingLayout->addWidget(m_pairInstructions);
-    m_pairContent = new QStackedWidget(m_pairDialog);
+    m_pairContent = new QStackedWidget(m_pairPanel);
     m_pairContent->setObjectName("pairingContent");
-    m_pairContent->setMinimumHeight(110);
     m_pairStage = new PairingProgressLabel(m_pairContent);
     m_pairStage->setObjectName("pairingStage");
     m_pairStage->setAlignment(Qt::AlignCenter);
     m_pairStage->setWordWrap(true);
+    m_pairStage->setMinimumHeight(64);
     m_pairContent->addWidget(m_pairStage);
-    m_pairSymbols = new QWidget(m_pairDialog);
+    m_pairSymbols = new QWidget(m_pairPanel);
     m_pairSymbols->setObjectName("pairingSymbols");
     auto* symbols = new QHBoxLayout(m_pairSymbols);
     symbols->setContentsMargins(0,0,0,0);
-    m_code = new QLineEdit(m_pairDialog);
+    symbols->setSpacing(8);
+    m_code = new QLineEdit(m_pairPanel);
     m_code->setObjectName("pairingCode");
     m_code->setReadOnly(true);
     m_code->hide();
@@ -715,76 +846,69 @@ Window::Window(bool smokeTest)
         symbol->setObjectName(QString("pairingSymbol%1").arg(i + 1));
         symbol->setProperty("pairSymbol",true);
         symbol->setAlignment(Qt::AlignCenter);
-        symbol->setMinimumHeight(110);
+        symbol->setMinimumHeight(76);
+        symbol->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         m_pairSymbolLabels[i] = symbol;
         symbols->addWidget(symbol,1);
     }
     InitializePairingPattern();
     m_pairContent->addWidget(m_pairSymbols);
     pairingLayout->addWidget(m_pairContent);
-    auto* pairingHint = new QLabel("Already paired? Use Connect GamePad on Home instead.",m_pairDialog);
+    auto* pairingHint = FormHint("Already paired? Connect from Home instead.",m_pairPanel);
     pairingHint->setObjectName("pairingHint");
-    pairingHint->setWordWrap(true);
     pairingLayout->addWidget(pairingHint);
-    pairingLayout->addStretch();
     auto* pairButtons = new QHBoxLayout;
-    auto* closePair = new QPushButton("Cancel",m_pairDialog);
-    closePair->setObjectName("cancelPairButton");
-    connect(closePair,&QPushButton::clicked,m_pairDialog,&QDialog::reject);
-    connect(m_pairDialog,&QDialog::rejected,this,&Window::CancelPairing);
-    connect(this,&Window::PairingStopRequested,&m_client,&ControlClient::Stop);
-    pairButtons->addStretch();
-    pairButtons->addWidget(closePair);
-    m_pair = new QPushButton(CafeIcon(CafeSymbol::Plus),"Pair",m_pairDialog);
+    pairButtons->setSpacing(8);
+    m_pair = new QPushButton("Pair",m_pairPanel);
     m_pair->setObjectName("pairButton");
     m_pair->setProperty("primary",true);
-    pairButtons->addWidget(m_pair);
+    m_cancelPair = new QPushButton("Cancel",m_pairPanel);
+    m_cancelPair->setObjectName("cancelPairButton");
+    m_cancelPair->setProperty("primary",true);
+    m_cancelPair->setProperty("quiet",true);
+    pairButtons->addWidget(m_pair,1);
+    pairButtons->addWidget(m_cancelPair,1);
     pairingLayout->addLayout(pairButtons);
-
-    m_waitingDialog = new PairingDialog(this);
-    m_waitingDialog->setObjectName("waitingDialog");
-    m_waitingDialog->setWindowTitle("Barista — Connecting");
-    m_waitingDialog->resize(440,430);
-    auto* waitingLayout = new QVBoxLayout(m_waitingDialog);
-    waitingLayout->setContentsMargins(28,24,28,24);
-    waitingLayout->setSpacing(16);
-    m_waitingStatus = new PairingProgressLabel(m_waitingDialog);
-    m_waitingStatus->setText("Waiting for your GamePad");
-    m_waitingStatus->setObjectName("waitingStatus");
-    m_waitingStatus->setProperty("heading",true);
-    m_waitingStatus->setAlignment(Qt::AlignCenter);
-    m_waitingStatus->setWordWrap(true);
-    waitingLayout->addWidget(m_waitingStatus);
-    auto* waitingHint = FormHint("Turn on your paired GamePad and keep it nearby.",m_waitingDialog);
-    waitingHint->setAlignment(Qt::AlignCenter);
-    waitingLayout->addWidget(waitingHint);
-    auto* waitingLogo = new QLabel(m_waitingDialog);
-    waitingLogo->setPixmap(QPixmap(":/barista/barista-logo.png").scaled(145,158,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-    waitingLogo->setAlignment(Qt::AlignCenter);
-    waitingLayout->addWidget(waitingLogo);
-    auto* waitingAdapterCard = new QFrame(m_waitingDialog);
-    waitingAdapterCard->setObjectName("waitingAdapterCard");
-    auto* waitingAdapterLayout = new QHBoxLayout(waitingAdapterCard);
-    waitingAdapterLayout->setContentsMargins(16,12,16,12);
-    auto* waitingWifi = new QLabel(waitingAdapterCard);
-    waitingWifi->setPixmap(CafeIcon(CafeSymbol::Wifi).pixmap(26,26));
-    waitingAdapterLayout->addWidget(waitingWifi);
-    m_waitingAdapter = new QLabel(waitingAdapterCard);
-    m_waitingAdapter->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    m_waitingAdapter->setWordWrap(true);
-    waitingAdapterLayout->addWidget(m_waitingAdapter,1);
-    waitingLayout->addWidget(waitingAdapterCard);
-    auto* waitButtons = new QHBoxLayout;
-    auto* hideWaiting = new QPushButton("Hide",m_waitingDialog);
-    hideWaiting->setToolTip("Keep the session running in the background");
-    connect(hideWaiting,&QPushButton::clicked,m_waitingDialog,&QDialog::hide);
-    m_waitingStop = new QPushButton(CafeIcon(CafeSymbol::Stop),"End session",m_waitingDialog);
-    m_waitingStop->setObjectName("waitingStopButton");
-    connect(m_waitingStop,&QPushButton::clicked,m_stop,&QPushButton::click);
-    waitButtons->addWidget(hideWaiting);
-    waitButtons->addWidget(m_waitingStop);
-    waitingLayout->addLayout(waitButtons);
-
+    connect(m_cancelPair,&QPushButton::clicked,this,&Window::CancelPairing);
+    auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape),m_pairPanel);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape,&QShortcut::activated,m_cancelPair,&QPushButton::click);
+    connect(this,&Window::PairingStopRequested,&m_client,&ControlClient::Stop);
+    gamepadsLayout->addWidget(m_pairPanel);
+    auto* savedHeader = new QHBoxLayout;
+    savedHeader->setContentsMargins(4,4,0,0);
+    savedHeader->addWidget(SectionLabel("Saved",gamepadsContent),1);
+    auto* refreshPads = new QPushButton(UiIcon(UiSymbol::Refresh,accent),"Refresh",gamepadsContent);
+    refreshPads->setObjectName("refreshGamePadsButton");
+    refreshPads->setProperty("link",true);
+    connect(refreshPads,&QPushButton::clicked,this,&Window::RefreshSavedGamePads);
+    savedHeader->addWidget(refreshPads);
+    gamepadsLayout->addLayout(savedHeader);
+    m_savedGamePads = new QListWidget(gamepadsContent);
+    m_savedGamePads->setObjectName("savedGamePads");
+    m_savedGamePads->setIconSize(QSize(28,28));
+    m_savedGamePads->setSpacing(4);
+    m_savedGamePads->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    gamepadsLayout->addWidget(m_savedGamePads);
+    m_noGamePads = FormHint("No saved GamePads yet. Pair one above to get started.",gamepadsContent);
+    m_noGamePads->setObjectName("emptyGamePadsHint");
+    m_noGamePads->setContentsMargins(4,0,4,0);
+    gamepadsLayout->addWidget(m_noGamePads);
+    auto* savedButtons = new QHBoxLayout;
+    savedButtons->setSpacing(8);
+    m_renamePair = new QPushButton("Rename",gamepadsContent);
+    m_removePair = new QPushButton("Remove pairing…",gamepadsContent);
+    m_renamePair->setObjectName("renameGamePadButton");
+    m_removePair->setObjectName("removeGamePadButton");
+    savedButtons->addWidget(m_renamePair,1);
+    savedButtons->addWidget(m_removePair,1);
+    gamepadsLayout->addLayout(savedButtons);
+    auto* oneAtATime = FormHint("One GamePad session at a time. Pairing uses your GamePad Wi-Fi adapter.",gamepadsContent);
+    oneAtATime->setContentsMargins(4,0,4,0);
+    gamepadsLayout->addWidget(oneAtATime);
+    gamepadsLayout->addStretch();
+    gamepadsOuter->addWidget(scrollPage(gamepads,gamepadsContent));
+    m_tabs->addTab(gamepads,"GamePads");
 
     connect(m_savedGamePads,&QListWidget::currentRowChanged,this,[this] { ApplyStatus(m_lastStatus); });
     connect(m_renamePair,&QPushButton::clicked,this,[this] {
@@ -799,24 +923,130 @@ Window::Window(bool smokeTest)
     connect(m_removePair,&QPushButton::clicked,this,[this] {
         auto* item = m_savedGamePads->currentItem(); if (!item) return;
         const QString mac = item->data(Qt::UserRole).toString();
-        if (QMessageBox::question(this,"Remove saved GamePad?",QString("Remove %1? It will need to be paired again.").arg(item->text())) != QMessageBox::Yes) return;
+        if (QMessageBox::question(this,"Remove saved GamePad?",QString("Remove %1? It will need to be paired again.").arg(item->data(Qt::UserRole + 1).toString())) != QMessageBox::Yes) return;
         m_client.RemoveGamePad({mac.toStdString()});
         auto records = LoadSavedGamePadsCache(); records.remove(mac); SaveSavedGamePadsCache(records);
         ApplyGamePads({});
     });
-
     QTimer::singleShot(0,this,&Window::RefreshSavedGamePads);
-    auto* connectionPage = new QWidget(m_tabs);
+
+    // ---- Settings: General, Session, Support, About ----
+    auto* settingsPage = new QWidget;
+    settingsPage->setObjectName("settingsPage");
+    auto* settingsLayout = new QVBoxLayout(settingsPage);
+    settingsLayout->setContentsMargins(0,14,0,16);
+    settingsLayout->setSpacing(14);
+    auto* adapterCard = Card(settingsPage);
+    auto* adapterLayout = new QVBoxLayout(adapterCard);
+    adapterLayout->setContentsMargins(18,16,18,18);
+    adapterLayout->setSpacing(8);
+    auto* adapterLabel = SectionLabel("GamePad Wi-Fi adapter",adapterCard);
+    adapterLayout->addWidget(adapterLabel);
+    m_interface = new QComboBox(adapterCard);
+    m_interface->setObjectName("interfaceCombo");
+    m_interface->setEditable(false);
+    m_interface->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_interface->setMinimumContentsLength(12);
+    m_interface->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    adapterLabel->setBuddy(m_interface);
+    if (smokeTest) m_availableInterfaces = {"wlan0"};
+    else m_availableInterfaces = DiscoverAdapterNames();
+    for (const auto& interface : m_availableInterfaces)
+        m_interface->addItem(AdapterLabel(interface),interface);
+    if (!m_interface->count()) m_interface->addItem("No Wi-Fi adapters found");
+    auto* adapterRow = new QHBoxLayout;
+    adapterRow->setSpacing(8);
+    adapterRow->addWidget(m_interface,1);
+    m_refreshAdapters = new QPushButton(UiIcon(UiSymbol::Refresh,ink),QString(),adapterCard);
+    m_refreshAdapters->setObjectName("refreshAdaptersButton");
+    m_refreshAdapters->setProperty("iconOnly",true);
+    m_refreshAdapters->setToolTip("Refresh the adapter list");
+    m_refreshAdapters->setAccessibleName("Refresh adapters");
+    adapterRow->addWidget(m_refreshAdapters);
+    adapterLayout->addLayout(adapterRow);
+#ifdef Q_OS_WIN
+    auto* usbSharing = new QPushButton("USB sharing…", adapterCard);
+    adapterLayout->addWidget(usbSharing);
+    auto* shareProcess = new QProcess(this);
+    connect(usbSharing, &QPushButton::clicked, this, [this, usbSharing, shareProcess] {
+        const auto adapter = InterfaceName(m_interface);
+        if (QUuid(adapter).isNull()) return;
+        QMessageBox dialog(QMessageBox::Question, "USB sharing",
+            QString("Share %1 with usbipd-win? Sharing persists until you unshare the adapter. "
+                    "Other computers permitted by your usbipd-win firewall settings may access it while shared.").arg(AdapterLabel(adapter)),
+            QMessageBox::Cancel, this);
+        auto* share = dialog.addButton("Share adapter", QMessageBox::AcceptRole);
+        auto* unshare = dialog.addButton("Unshare adapter", QMessageBox::ActionRole);
+        dialog.exec();
+        if (dialog.clickedButton() != share && dialog.clickedButton() != unshare) return;
+        usbSharing->setEnabled(false);
+        shareProcess->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe",
+            {dialog.clickedButton() == share ? "--share" : "--unshare", "--interface", adapter});
+    });
+    connect(shareProcess, &QProcess::errorOccurred, this, [this, usbSharing, shareProcess](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        usbSharing->setEnabled(true);
+        QMessageBox::warning(this, "USB sharing", shareProcess->errorString());
+    });
+    connect(shareProcess, &QProcess::finished, this, [this, usbSharing, shareProcess](int code, QProcess::ExitStatus exit) {
+        usbSharing->setEnabled(true);
+        if (exit == QProcess::NormalExit && code == 0)
+            QMessageBox::information(this, "USB sharing", QString::fromUtf8(shareProcess->readAllStandardOutput()).trimmed());
+        else
+            QMessageBox::warning(this, "USB sharing", QString::fromUtf8(shareProcess->readAllStandardError()).trimmed());
+    });
+#endif
+    adapterLayout->addWidget(FormHint("Barista takes this adapter over while a session runs. Internet through it pauses until you disconnect.",adapterCard));
+    connect(m_refreshAdapters,&QPushButton::clicked,this,&Window::RefreshAdapters);
+    adapterLayout->addSpacing(6);
+    auto* countryLabel = SectionLabel("Country",adapterCard);
+    adapterLayout->addWidget(countryLabel);
+    m_country = new QLineEdit(adapterCard);
+    m_country->setObjectName("regulatoryCountry");
+    m_country->setMaxLength(2);
+    m_country->setFixedWidth(96);
+    m_country->setValidator(new QRegularExpressionValidator(QRegularExpression("[A-Za-z]{0,2}"),m_country));
+    m_country->setPlaceholderText("System");
+    countryLabel->setBuddy(m_country);
+    adapterLayout->addWidget(m_country);
+    adapterLayout->addWidget(FormHint("Use your physical country's two-letter code. Temporary radio settings are restored when the session ends.",adapterCard));
+    connect(m_country,&QLineEdit::textEdited,this,[this](const QString& value) {
+        m_country->setText(value.toUpper());
+        ApplyStatus(m_lastStatus);
+    });
+    settingsLayout->addWidget(adapterCard);
+    if (!smokeTest) {
+        QSettings settings;
+        SelectInterface(m_interface,settings.value("interface",InterfaceName(m_interface)).toString());
+        if (!m_availableInterfaces.contains(InterfaceName(m_interface)) &&
+            ValidAdapterId(InterfaceName(m_interface)))
+            m_interface->setItemText(m_interface->currentIndex(),InterfaceName(m_interface) + " (unavailable)");
+        m_mode->setCurrentIndex(std::max(0,m_mode->findData(settings.value("mode","real"))));
+        m_country->setText(settings.value("regulatoryCountry",SuggestedRegulatoryCountry()).toString().toUpper());
+    }
+    modeButtons->button(m_mode->currentIndex())->setChecked(true);
+    auto* windowCard = Card(settingsPage);
+    auto* windowLayout = new QVBoxLayout(windowCard);
+    windowLayout->setContentsMargins(18,16,18,18);
+    windowLayout->setSpacing(8);
+    windowLayout->addWidget(SectionLabel("Window",windowCard));
+    m_background = new QCheckBox("Keep running when the window closes",windowCard);
+    m_background->setObjectName("backgroundCheck");
+    m_background->setChecked(smokeTest || QSettings().value("background",true).toBool());
+    windowLayout->addWidget(m_background);
+    windowLayout->addWidget(FormHint("Your session continues in the system tray.",windowCard));
+    connect(m_background,&QCheckBox::toggled,this,[smokeTest](bool enabled) {
+        if (!smokeTest) QSettings().setValue("background",enabled);
+    });
+    settingsLayout->addWidget(windowCard);
+    settingsLayout->addStretch();
+
+    auto* connectionPage = new QWidget;
     connectionPage->setObjectName("advancedPanel");
-    connectionPage->setProperty("cafePage",true);
     auto* connectionLayout = new QVBoxLayout(connectionPage);
-    connectionLayout->setContentsMargins(26,26,26,24);
-    connectionLayout->setSpacing(18);
-    auto* connectionTitle = new QLabel("Session info",connectionPage);
-    connectionTitle->setProperty("heading",true);
-    connectionLayout->addWidget(connectionTitle);
-    connectionLayout->addWidget(FormHint("Current GamePad session details. Connect or disconnect from Home.",connectionPage));
-    auto* sessionDetails = new QGroupBox("Session",connectionPage);
+    connectionLayout->setContentsMargins(0,14,0,16);
+    connectionLayout->setSpacing(14);
+    auto* sessionDetails = new QGroupBox("Current session",connectionPage);
     auto* detailsForm = new QFormLayout(sessionDetails);
     ConfigureForm(detailsForm);
     m_gamepadState = new QLabel(sessionDetails);
@@ -833,33 +1063,19 @@ Window::Window(bool smokeTest)
     detailsForm->addRow("Mode:",m_gamepadMode);
     detailsForm->addRow("Wi-Fi adapter:",m_gamepadIface);
     connectionLayout->addWidget(sessionDetails);
+    auto* sessionNote = FormHint("Connect and disconnect from Home.",connectionPage);
+    sessionNote->setContentsMargins(4,0,4,0);
+    connectionLayout->addWidget(sessionNote);
+
     auto* advanced = new QWidget;
     advanced->setObjectName("supportPanel");
-    advanced->setProperty("cafePage",true);
     auto* advancedLayout = new QVBoxLayout(advanced);
-    advancedLayout->setContentsMargins(26,26,26,24);
-    advancedLayout->setSpacing(12);
-    auto* supportTitle = new QLabel("Support & diagnostics",advanced);
-    supportTitle->setProperty("heading",true);
-    advancedLayout->addWidget(supportTitle);
-    m_appLock = new QLabel(advanced);
-    m_appIdleLogo = new QLabel(advanced);
-    m_appLastSeen = new QLabel(advanced);
-    m_appSocket = new QLabel(advanced);
-    for (auto* label : {m_appLock,m_appIdleLogo,m_appLastSeen,m_appSocket}) {
-        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        label->setWordWrap(true);
-    }
-    auto* appForm = new QFormLayout;
-    ConfigureForm(appForm);
-    appForm->addRow("Application access:",m_appLock);
-    appForm->addRow("Idle logo:",m_appIdleLogo);
-    appForm->addRow("Last activity:",m_appLastSeen);
-    appForm->addRow("Media socket:",m_appSocket);
-    advancedLayout->addLayout(appForm);
+    advancedLayout->setContentsMargins(0,14,0,16);
+    advancedLayout->setSpacing(14);
+    auto* healthBox = new QGroupBox("Health",advanced);
+    auto* healthLayout = new QVBoxLayout(healthBox);
     auto* healthForm = new QFormLayout;
     ConfigureForm(healthForm);
-    healthForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     const QList<QPair<QString,QString>> checks{
         {"service","Barista service:"}, {"networkManagerRunning","NetworkManager:"},
         {"polkitRunning","Authorization service:"}, {"engineInstalled","Radio engine:"},
@@ -867,48 +1083,70 @@ Window::Window(bool smokeTest)
         {"tools","Required tools:"}
     };
     for (const auto& [key,label] : checks) {
-        auto* value = new QLabel("Checking…",advanced);
+        auto* value = new QLabel("Checking…",healthBox);
         value->setWordWrap(true);
-        value->setMinimumWidth(120);
+        value->setMinimumWidth(100);
         value->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_health.insert(key,value);
         healthForm->addRow(label,value);
     }
-    advancedLayout->addLayout(healthForm);
+    healthLayout->addLayout(healthForm);
+    healthLayout->addSpacing(6);
     auto* serviceIntegration = FormHint("Configured service integration: " + barista::ServiceIntegrationName() +
-        "\nService startup command: " + barista::ServiceRecoveryCommand(), advanced);
+        "\nService startup command: " + barista::ServiceRecoveryCommand(), healthBox);
     serviceIntegration->setObjectName("serviceIntegration");
     serviceIntegration->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    advancedLayout->addWidget(serviceIntegration);
-    auto* maintenance = new QDialogButtonBox(Qt::Horizontal,advanced);
-    auto* refresh = maintenance->addButton("Check again",QDialogButtonBox::ActionRole);
+    healthLayout->addWidget(serviceIntegration);
+    auto* maintenance = new QHBoxLayout;
+    maintenance->setSpacing(8);
+    auto* refresh = new QPushButton(UiIcon(UiSymbol::Refresh,ink),"Check again",healthBox);
     refresh->setObjectName("refreshButton");
-    m_prepare = maintenance->addButton("Prepare system…",QDialogButtonBox::ActionRole);
+    m_prepare = new QPushButton("Prepare system…",healthBox);
     m_prepare->setObjectName("prepareButton");
-    advancedLayout->addWidget(maintenance);
+    maintenance->addWidget(refresh,1);
+    maintenance->addWidget(m_prepare,1);
+    healthLayout->addLayout(maintenance);
+    advancedLayout->addWidget(healthBox);
     connect(refresh,&QPushButton::clicked,this,[this] {
-        m_operationError.clear(); m_message->hide(); m_client.Retry(); RefreshDiagnostics();
+        m_operationError.clear(); HideMessage(); m_client.Retry(); RefreshDiagnostics();
     });
     connect(m_prepare,&QPushButton::clicked,this,[this] {
         if (QMessageBox::question(this,"Prepare system?",
             barista::SystemPreparationDescription() + " No packages will be installed and no GamePad session will start.",
             QMessageBox::Ok | QMessageBox::Cancel,QMessageBox::Cancel) != QMessageBox::Ok) return;
-        m_message->hide();
+        HideMessage();
         m_client.Prepare();
     });
-    auto* connectorForm = new QFormLayout;
-    ConfigureForm(connectorForm);
-    m_endpoint = new QLineEdit(advanced);
+    auto* appBox = new QGroupBox("Connected application",advanced);
+    auto* appBoxLayout = new QVBoxLayout(appBox);
+    m_appLock = new QLabel(appBox);
+    m_appIdleLogo = new QLabel(appBox);
+    m_appLastSeen = new QLabel(appBox);
+    m_appSocket = new QLabel(appBox);
+    for (auto* label : {m_appLock,m_appIdleLogo,m_appLastSeen,m_appSocket}) {
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        label->setWordWrap(true);
+    }
+    auto* appForm = new QFormLayout;
+    ConfigureForm(appForm);
+    appForm->addRow("Access:",m_appLock);
+    appForm->addRow("Idle logo:",m_appIdleLogo);
+    appForm->addRow("Last activity:",m_appLastSeen);
+    appForm->addRow("Media socket:",m_appSocket);
+    appBoxLayout->addLayout(appForm);
+    m_endpoint = new QLineEdit(appBox);
     m_endpoint->setReadOnly(true);
     m_endpoint->setObjectName("mediaEndpoint");
     m_endpoint->setPlaceholderText("Available while Screen + controller is running");
-    connectorForm->addRow("App socket:",m_endpoint);
-    m_copy = new QPushButton("Copy AppHook launch prefix",advanced);
-    connectorForm->addRow(QString(),m_copy);
-    advancedLayout->addLayout(connectorForm);
+    m_endpoint->setAccessibleName("App socket");
+    appBoxLayout->addWidget(m_endpoint);
+    m_copy = new QPushButton(UiIcon(UiSymbol::Copy,ink),"Copy AppHook launch prefix",appBox);
+    appBoxLayout->addWidget(m_copy);
+    advancedLayout->addWidget(appBox);
 
     auto* support = new QGroupBox("Support logs",advanced);
     auto* supportLayout = new QVBoxLayout(support);
+    supportLayout->setSpacing(8);
     supportLayout->addWidget(FormHint(
         "These logs contain coded session events and system details that are safe to share. Network addresses, pairing codes, credentials and raw Wi-Fi-helper output are excluded.", support));
     m_supportId = new QLabel("Support ID: not available",support);
@@ -918,26 +1156,98 @@ Window::Window(bool smokeTest)
     m_logFiles = new QComboBox(support);
     m_logFiles->setObjectName("supportLogFiles");
     m_logFiles->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_logFiles->setMinimumContentsLength(20);
+    m_logFiles->setMinimumContentsLength(16);
     supportLayout->addWidget(m_logFiles);
-    m_includeLog = new QCheckBox("Include selected session log when copying or saving",support);
+    m_includeLog = new QCheckBox("Include the selected session log",support);
     m_includeLog->setObjectName("includeSessionLog");
     m_includeLog->setChecked(true);
     m_includeLog->setEnabled(false);
     supportLayout->addWidget(m_includeLog);
-    auto* supportButtons = new QDialogButtonBox(Qt::Vertical,support);
-    m_viewLog = supportButtons->addButton("View log",QDialogButtonBox::ActionRole);
-    m_viewLog->setObjectName("viewLogButton");
-    m_openLogs = supportButtons->addButton("Open log folder",QDialogButtonBox::ActionRole);
-    m_openLogs->setObjectName("openLogsButton");
-    m_copyDiagnostics = supportButtons->addButton("Copy support report",QDialogButtonBox::ActionRole);
+    auto* supportButtons = new QGridLayout;
+    supportButtons->setSpacing(8);
+    m_copyDiagnostics = new QPushButton(UiIcon(UiSymbol::Copy,ink),"Copy report",support);
     m_copyDiagnostics->setObjectName("copyDiagnosticsButton");
-    m_saveDiagnostics = supportButtons->addButton("Save support report…",QDialogButtonBox::ActionRole);
+    m_saveDiagnostics = new QPushButton("Save report…",support);
     m_saveDiagnostics->setObjectName("saveDiagnosticsButton");
-    auto* refreshLogs = supportButtons->addButton("Refresh",QDialogButtonBox::ActionRole);
+    m_viewLog = new QPushButton("View log",support);
+    m_viewLog->setObjectName("viewLogButton");
+    m_openLogs = new QPushButton("Open log folder",support);
+    m_openLogs->setObjectName("openLogsButton");
+    auto* refreshLogs = new QPushButton(UiIcon(UiSymbol::Refresh,ink),"Refresh",support);
     refreshLogs->setObjectName("refreshLogsButton");
-    supportLayout->addWidget(supportButtons);
+    supportButtons->addWidget(m_copyDiagnostics,0,0);
+    supportButtons->addWidget(m_saveDiagnostics,0,1);
+    supportButtons->addWidget(m_viewLog,1,0);
+    supportButtons->addWidget(m_openLogs,1,1);
+    supportButtons->addWidget(refreshLogs,2,0);
+    supportLayout->addLayout(supportButtons);
+#ifdef Q_OS_WIN
+    auto* windowsBox = new QGroupBox("Windows backend",advanced);
+    auto* windowsLayout = new QVBoxLayout(windowsBox);
+    windowsLayout->setSpacing(8);
+    auto* checkGuest = new QPushButton("Check Linux backend", windowsBox);
+    auto* prepareGuest = new QPushButton("Set up Windows hypervisor…", windowsBox);
+    auto* usbSetup = new QPushButton("Set up USB support…", windowsBox);
+    for (auto* button : {checkGuest, prepareGuest, usbSetup}) windowsLayout->addWidget(button);
+    const QString usbScript = QCoreApplication::applicationDirPath() + "/../runtime/usb/setup-usb.ps1";
+    usbSetup->setVisible(QFileInfo::exists(usbScript));
+    auto* guestResult = new QLabel(windowsBox);
+    guestResult->setWordWrap(true);
+    windowsLayout->addWidget(guestResult);
+    auto* probe = new QProcess(this);
+    auto setActionsEnabled = [checkGuest, prepareGuest, usbSetup](bool enabled) {
+        checkGuest->setEnabled(enabled);
+        prepareGuest->setEnabled(enabled);
+        usbSetup->setEnabled(enabled);
+    };
+    auto runGuestAction = [setActionsEnabled, guestResult, probe](const QString& action, const QString& text) {
+        setActionsEnabled(false);
+        guestResult->setText(text);
+        probe->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe", {action});
+    };
+    connect(usbSetup, &QPushButton::clicked, this, [this, setActionsEnabled, usbScript, probe, guestResult] {
+        if (QMessageBox::question(this, "Set up USB support",
+            "Install usbipd-win for USB Wi-Fi adapters? Windows may request administrator access.") != QMessageBox::Yes)
+            return;
+        setActionsEnabled(false);
+        guestResult->setText("Checking USB support…");
+        probe->start(qEnvironmentVariable("SystemRoot") + "/System32/WindowsPowerShell/v1.0/powershell.exe",
+            {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", usbScript});
+    });
+    connect(checkGuest, &QPushButton::clicked, this, [runGuestAction] {
+        runGuestAction("--check-guest", "Starting the Linux backend for an offline status check…");
+    });
+    connect(prepareGuest, &QPushButton::clicked, this, [this, runGuestAction] {
+        if (QMessageBox::question(this, "Set up Windows hypervisor",
+            "Enable Windows Hypervisor Platform if needed? Windows may request administrator access. "
+            "You can restart later if setup requires it.") == QMessageBox::Yes)
+            runGuestAction("--prepare", "Checking Windows Hypervisor Platform…");
+    });
+    connect(probe, &QProcess::errorOccurred, this, [setActionsEnabled, guestResult, probe](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            setActionsEnabled(true);
+            guestResult->setText(probe->errorString());
+        }
+    });
+    connect(probe, &QProcess::finished, this, [setActionsEnabled, guestResult, probe](int code, QProcess::ExitStatus exit) {
+        setActionsEnabled(true);
+        const auto output = probe->readAllStandardOutput().trimmed();
+        const auto status = QJsonDocument::fromJson(output).object();
+        QString errors = QString::fromUtf8(probe->readAllStandardError()).trimmed();
+        if (exit == QProcess::NormalExit &&
+            ((code == 0 && probe->arguments().contains("--prepare")) ||
+             ((code == 0 || code == 3010) && probe->arguments().contains("-File"))))
+            guestResult->setText(QString::fromUtf8(output));
+        else if (exit == QProcess::NormalExit && code == 0 && status.contains("phase"))
+            guestResult->setText(QString("Linux service %1 · %2 during the check. The test guest has shut down.").arg(
+                status.value("serviceVersion").toString(), status.value("phase").toString()));
+        else guestResult->setText(errors.isEmpty() ? QStringLiteral("Guest status check failed.") : errors);
+    });
+#endif
     advancedLayout->addWidget(support);
+#ifdef Q_OS_WIN
+    advancedLayout->addWidget(windowsBox);
+#endif
     m_viewLog->setEnabled(false);
     m_openLogs->setEnabled(false);
     m_copyDiagnostics->setEnabled(false);
@@ -949,15 +1259,14 @@ Window::Window(bool smokeTest)
     connect(m_copyDiagnostics,&QPushButton::clicked,this,[this] {
         QString error;
         const QString report = SupportExport(error);
-        if (!error.isEmpty()) { m_message->setText(error); m_message->show(); return; }
+        if (!error.isEmpty()) { ShowMessage(error); return; }
         QApplication::clipboard()->setText(report);
-        m_message->setText("Support report copied. You can paste it into a bug report.");
-        m_message->show();
+        ShowMessage("Support report copied. You can paste it into a bug report.");
     });
     connect(m_saveDiagnostics,&QPushButton::clicked,this,[this] {
         QString error;
         const QString report = SupportExport(error);
-        if (!error.isEmpty()) { m_message->setText(error); m_message->show(); return; }
+        if (!error.isEmpty()) { ShowMessage(error); return; }
         const QString suggested = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) +
             "/barista-support-" + QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss") + ".txt";
         const QString path = QFileDialog::getSaveFileName(this,"Save Barista support report",suggested,"Text files (*.txt)");
@@ -969,7 +1278,7 @@ Window::Window(bool smokeTest)
             QMessageBox::warning(this,"Could not save report",output.errorString());
             return;
         }
-        m_message->setText("Support report saved to " + path); m_message->show();
+        ShowMessage("Support report saved to " + path);
     });
     connect(refreshLogs,&QPushButton::clicked,this,&Window::RefreshDiagnostics);
     m_details = new QLabel(advanced);
@@ -977,71 +1286,97 @@ Window::Window(bool smokeTest)
     m_details->setWordWrap(true);
     m_details->setTextFormat(Qt::PlainText);
     m_details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_details->setProperty("hint",true);
+    m_details->setContentsMargins(4,0,4,0);
     advancedLayout->addWidget(m_details);
-
-    m_copy->setIcon(CafeIcon(CafeSymbol::Copy));
-    m_viewLog->setIcon(CafeIcon(CafeSymbol::Info));
-    m_openLogs->setIcon(CafeIcon(CafeSymbol::Folder));
-    m_copyDiagnostics->setIcon(CafeIcon(CafeSymbol::Copy));
-    m_saveDiagnostics->setIcon(CafeIcon(CafeSymbol::Save));
-    refresh->setIcon(CafeIcon(CafeSymbol::Refresh));
-    refreshLogs->setIcon(CafeIcon(CafeSymbol::Refresh));
     advancedLayout->addStretch();
     connectionLayout->addStretch();
+
     m_settingsTabs = new QTabWidget(m_tabs);
     m_settingsTabs->setObjectName("settingsTabs");
     m_settingsTabs->setDocumentMode(true);
     m_settingsTabs->tabBar()->setExpanding(true);
-    auto* connectionScroll = new QScrollArea(m_settingsTabs);
-    connectionScroll->setWidgetResizable(true);
-    connectionScroll->setWidget(connectionPage);
-    auto* settingsScroll = new QScrollArea(m_settingsTabs);
-    settingsScroll->setWidgetResizable(true);
-    settingsScroll->setWidget(settingsPage);
-    m_settingsTabs->addTab(settingsScroll,"General");
-    m_settingsTabs->addTab(connectionScroll,"Session info");
-    auto* supportScroll = new QScrollArea(m_settingsTabs);
-    supportScroll->setWidgetResizable(true);
-    supportScroll->setWidget(advanced);
-    m_settingsTabs->addTab(supportScroll,"Support");
-    m_tabs->addTab(m_settingsTabs,"Settings");
+    m_settingsTabs->tabBar()->setDrawBase(false);
+    auto* settingsWrap = new QWidget(m_tabs);
+    settingsWrap->setObjectName("settingsWrap");
+    settingsWrap->setProperty("page",true);
+    auto* settingsWrapLayout = new QVBoxLayout(settingsWrap);
+    settingsWrapLayout->setContentsMargins(20,2,20,0);
+    settingsWrapLayout->addWidget(m_settingsTabs);
+    m_settingsTabs->addTab(scrollPage(m_settingsTabs,settingsPage),"General");
+    m_settingsTabs->addTab(scrollPage(m_settingsTabs,connectionPage),"Session");
+    m_settingsTabs->addTab(scrollPage(m_settingsTabs,advanced),"Support");
+    m_tabs->addTab(settingsWrap,"Settings");
 
-    auto* about = new QWidget(m_tabs);
+    auto* about = new QWidget;
     about->setObjectName("aboutPage");
-    about->setProperty("cafePage",true);
     auto* aboutLayout = new QVBoxLayout(about);
-    aboutLayout->setContentsMargins(45,35,45,35);
-    aboutLayout->addStretch();
-    auto* aboutLogo = new QLabel(about);
-    aboutLogo->setPixmap(QPixmap(":/barista/barista-logo.png").scaled(140,155,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-    aboutLogo->setAlignment(Qt::AlignCenter);
-    aboutLayout->addWidget(aboutLogo);
-    auto* aboutTitle = new QLabel("Barista",about);
+    aboutLayout->setContentsMargins(0,14,0,16);
+    aboutLayout->setSpacing(14);
+    auto* aboutCard = Card(about);
+    auto* aboutCardLayout = new QVBoxLayout(aboutCard);
+    aboutCardLayout->setContentsMargins(22,22,22,22);
+    aboutCardLayout->setSpacing(8);
+    auto* aboutHeader = new QHBoxLayout;
+    aboutHeader->setSpacing(14);
+    auto* aboutLogo = new QLabel(aboutCard);
+    aboutLogo->setPixmap(QPixmap(":/barista/barista-logo.png").scaled(112,112,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    aboutLogo->setScaledContents(true);
+    aboutLogo->setFixedSize(56,56);
+    aboutHeader->addWidget(aboutLogo);
+    auto* aboutText = new QVBoxLayout;
+    aboutText->setSpacing(2);
+    auto* aboutTitle = new QLabel("Barista",aboutCard);
     aboutTitle->setProperty("heading",true);
-    aboutTitle->setAlignment(Qt::AlignCenter);
-    aboutLayout->addWidget(aboutTitle);
-    auto* aboutVersion = FormHint("Version " + qApp->applicationVersion(),about);
+    aboutText->addWidget(aboutTitle);
+    auto* aboutVersion = FormHint("Version " + qApp->applicationVersion(),aboutCard);
     if (qApp->applicationVersion().endsWith(".0"))
         aboutVersion->setText(aboutVersion->text() + " · Local development build");
-    aboutVersion->setAlignment(Qt::AlignCenter);
-    aboutLayout->addWidget(aboutVersion);
+    aboutText->addWidget(aboutVersion);
+    aboutHeader->addLayout(aboutText,1);
+    aboutCardLayout->addLayout(aboutHeader);
+    auto* aboutCopy = new QLabel("Your Wii U GamePad as a wireless screen, controller and speaker for your PC. "
+        "Barista handles pairing and the GamePad Wi-Fi connection.\n\nNot affiliated with Nintendo.",aboutCard);
+    aboutCopy->setWordWrap(true);
+    aboutCopy->setStyleSheet("color: #3d4842;");
+    aboutCardLayout->addSpacing(6);
+    aboutCardLayout->addWidget(aboutCopy);
+    aboutLayout->addWidget(aboutCard);
+    auto* updatesCard = Card(about);
+    auto* updatesLayout = new QVBoxLayout(updatesCard);
+    updatesLayout->setContentsMargins(18,16,18,18);
+    updatesLayout->setSpacing(8);
+    updatesLayout->addWidget(SectionLabel("Updates",updatesCard));
     auto* updates = new UpdateChecker(this);
+#ifdef Q_OS_WIN
+    m_windowsUpdates = new WindowsUpdatePanel(updates, smokeTest, updatesCard);
+    m_updateStatus = m_windowsUpdates->Status();
+    updatesLayout->addWidget(m_windowsUpdates);
+    if (!smokeTest)
+        connect(m_windowsUpdates, &WindowsUpdatePanel::CheckServiceIdle, &m_client, &ControlClient::CheckUpdateIdle);
+    connect(&m_client, &ControlClient::UpdateIdleChecked, m_windowsUpdates, &WindowsUpdatePanel::ServiceIdleChecked);
+    connect(m_windowsUpdates, &WindowsUpdatePanel::InstallerLaunched, this, [this] {
+        m_quitting = true;
+        QApplication::quit();
+    });
+#else
     const QString channel = UpdateChecker::Channel();
-    m_updateStatus = FormHint(channel.isEmpty() ? "Updates: repository setup required" : "Updates: " + channel,about);
+    m_updateStatus = FormHint(channel.isEmpty() ? "Updates: repository setup required" : "Updates: " + channel,updatesCard);
     m_updateStatus->setObjectName("updateStatus");
-    m_updateStatus->setAlignment(Qt::AlignCenter);
-    aboutLayout->addWidget(m_updateStatus);
-    auto* automaticUpdates = new QCheckBox("Check for updates daily",about);
+    updatesLayout->addWidget(m_updateStatus);
+    auto* automaticUpdates = new QCheckBox("Check for updates daily",updatesCard);
     automaticUpdates->setObjectName("automaticUpdates");
     automaticUpdates->setChecked(smokeTest || QSettings().value("updates/enabled",true).toBool());
-    aboutLayout->addWidget(automaticUpdates);
+    updatesLayout->addWidget(automaticUpdates);
     auto* updateButtons = new QHBoxLayout;
-    auto* checkUpdates = new QPushButton("Check for updates",about);
+    updateButtons->setSpacing(8);
+    auto* checkUpdates = new QPushButton("Check now",updatesCard);
     checkUpdates->setObjectName("checkUpdates");
-    auto* updateHelp = new QPushButton("Update setup and instructions",about);
-    updateButtons->addWidget(checkUpdates);
-    updateButtons->addWidget(updateHelp);
-    aboutLayout->addLayout(updateButtons);
+    auto* updateHelp = new QPushButton("Update setup",updatesCard);
+    updateHelp->setToolTip("Open the update setup and instructions");
+    updateButtons->addWidget(checkUpdates,1);
+    updateButtons->addWidget(updateHelp,1);
+    updatesLayout->addLayout(updateButtons);
     connect(automaticUpdates,&QCheckBox::toggled,this,[smokeTest](bool enabled) {
         if (!smokeTest) QSettings().setValue("updates/enabled",enabled);
     });
@@ -1049,29 +1384,57 @@ Window::Window(bool smokeTest)
     connect(updateHelp,&QPushButton::clicked,this,[] {
         QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/blob/main/docs/updates.md"));
     });
+#endif
+    aboutLayout->addWidget(updatesCard);
+    aboutLayout->addStretch();
+    m_settingsTabs->addTab(scrollPage(m_settingsTabs,about),"About");
     connect(updates,&UpdateChecker::Status,this,[this](const QString& text) {
         if (!m_restartRequired) m_updateStatus->setText(text);
     });
-    auto* updateNotice = new QWidget(root);
-    auto* noticeLayout = new QHBoxLayout(updateNotice);
-    auto* noticeText = new QLabel(updateNotice);
-    noticeText->setWordWrap(true);
+    auto* updateNotice = new QFrame(homeContent);
+    updateNotice->setObjectName("updateNotice");
+    updateNotice->setProperty("notice","info");
+    auto* noticeRow = new QVBoxLayout(updateNotice);
+    noticeRow->setContentsMargins(14,12,14,12);
+    noticeRow->setSpacing(8);
+    auto* noticeTextLabel = new QLabel(updateNotice);
+    noticeTextLabel->setWordWrap(true);
+    noticeRow->addWidget(noticeTextLabel);
+    auto* noticeButtons = new QHBoxLayout;
+    noticeButtons->setSpacing(8);
+#ifdef Q_OS_WIN
+    auto* notesButton = new QPushButton("View update",updateNotice);
+    notesButton->setObjectName("viewUpdate");
+    connect(notesButton,&QPushButton::clicked,this,[this,about] {
+        m_tabs->setCurrentIndex(2);
+        for (int i = 0; i < m_settingsTabs->count(); ++i)
+            if (auto* scroll = qobject_cast<QScrollArea*>(m_settingsTabs->widget(i)); scroll && scroll->widget() == about)
+                m_settingsTabs->setCurrentIndex(i);
+    });
+    connect(updates,&UpdateChecker::AvailabilityCleared,updateNotice,&QWidget::hide);
+#else
     auto* notesButton = new QPushButton("View changes",updateNotice);
+    connect(notesButton,&QPushButton::clicked,this,[notesButton] {
+        QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/releases/tag/build-" + notesButton->property("version").toString()));
+    });
+#endif
     auto* dismissButton = new QPushButton("Dismiss",updateNotice);
-    noticeLayout->addWidget(noticeText,1);
-    noticeLayout->addWidget(notesButton);
-    noticeLayout->addWidget(dismissButton);
-    homeLayout->insertWidget(1,updateNotice);
+    noticeButtons->addWidget(notesButton);
+    noticeButtons->addWidget(dismissButton);
+    noticeButtons->addStretch();
+    noticeRow->addLayout(noticeButtons);
+    content->insertWidget(0,updateNotice);
     updateNotice->hide();
-    connect(updates,&UpdateChecker::UpdateAvailable,this,[noticeText,updateNotice,notesButton,dismissButton](const QString& version) {
+    connect(updates,&UpdateChecker::UpdateAvailable,this,[noticeTextLabel,updateNotice,notesButton,dismissButton](const QString& version) {
         if (QSettings().value("updates/dismissed").toString() == version) return;
-        noticeText->setText("Barista " + version + " is available. Use your system updater to install it.");
+#ifdef Q_OS_WIN
+        noticeTextLabel->setText("Barista " + version + " is available.");
+#else
+        noticeTextLabel->setText("Barista " + version + " is available. Use your system updater to install it.");
+#endif
         notesButton->setProperty("version",version);
         dismissButton->setProperty("version",version);
         updateNotice->show();
-    });
-    connect(notesButton,&QPushButton::clicked,this,[notesButton] {
-        QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/releases/tag/build-" + notesButton->property("version").toString()));
     });
     connect(dismissButton,&QPushButton::clicked,this,[dismissButton,updateNotice] {
         QSettings().setValue("updates/dismissed",dismissButton->property("version"));
@@ -1089,27 +1452,24 @@ Window::Window(bool smokeTest)
         });
         updateTimer->start(60000);
     }
-    auto* aboutCopy = FormHint("A new home for your Wii U GamePad.\n\nConnect a real GamePad to your Linux desktop for screen, audio, and controller input. Barista handles pairing and the dedicated Wi-Fi connection.\n\nNot affiliated with Nintendo.",about);
-    aboutCopy->setAlignment(Qt::AlignCenter);
-    aboutLayout->addWidget(aboutCopy);
-    aboutLayout->addStretch();
-    m_settingsTabs->addTab(about,"About");
+    rootLayout->addWidget(navigation);
     setCentralWidget(root);
 
     auto describe = [this] {
         m_description->setText(Mode() == barista::api::SessionMode::Real
-            ? "Video, audio, and controls for supported apps."
+            ? "Works with apps that use AppHook, such as the Barista Cemu and Azahar forks."
             : Mode() == barista::api::SessionMode::Desktop
                 ? "Mirror a monitor or application and navigate your desktop with the GamePad."
                 : Mode() == barista::api::SessionMode::GameMirroring
-                    ? "Mirror a Steam game or other PC game and use the GamePad as a standard controller. No game integration needed. Audio, touch, motion, and rumble are unavailable."
-                : "PC controller input. Touch, motion, and rumble are unavailable.");
+                    ? "Mirror a Steam game or other PC game and use the GamePad as a standard controller. No game integration needed. Audio, touch, motion and rumble are unavailable."
+                : "PC controller input. Touch, motion and rumble are unavailable.");
         m_desktopPanel->setVisible(barista::api::IsMirroringMode(Mode()));
         m_desktopControlsHint->setVisible(Mode() == barista::api::SessionMode::Desktop);
         m_desktopKeyboard->setVisible(Mode() == barista::api::SessionMode::Desktop);
     };
     connect(m_mode,qOverload<int>(&QComboBox::currentIndexChanged),this,[describe](int) { describe(); });
     connect(m_interface,&QComboBox::currentTextChanged,this,[this] {
+        RebuildAdapterChoices();
         ApplyStatus(m_lastStatus);
     });
     describe();
@@ -1117,6 +1477,9 @@ Window::Window(bool smokeTest)
     connect(m_start,&QPushButton::clicked,this,[this] {
         CheckInstalledVersion();
         if (m_restartRequired) return;
+#ifdef Q_OS_WIN
+        if (NeedsInitialPairing()) { OpenPairing(); return; }
+#endif
         ShowWindow();
         const QString interface = InterfaceName(m_interface);
         if (!ConfirmWifi(false,interface)) return;
@@ -1126,7 +1489,7 @@ Window::Window(bool smokeTest)
         settings.setValue("mode",QString::fromLatin1(barista::api::SessionModeName(Mode())));
         const QString country = m_country->text().trimmed().toUpper();
         settings.setValue("regulatoryCountry",country);
-        m_message->hide();
+        HideMessage();
         ShowConnectionProgress();
         m_client.Start({interface.toStdString(), Mode(), country.toStdString()});
     });
@@ -1141,24 +1504,26 @@ Window::Window(bool smokeTest)
         settings.setValue("pairInterface",interface);
         const QString country = m_country->text().trimmed().toUpper();
         settings.setValue("regulatoryCountry",country);
-        m_message->hide();
+        HideMessage();
         const auto code = barista::api::ParsePairCode(m_code->text().toStdString());
         if (!code) return;
         m_pairingRequested = true;
         m_client.Pair({{interface.toStdString(), Mode(), country.toStdString()}, *code});
+        ApplyStatus(m_lastStatus);
     });
-    connect(m_copy,&QPushButton::clicked,this,[this] {
+    auto copyPrefix = [this] {
         QApplication::clipboard()->setText("env BARISTA_MUG_SOCKET=" + m_endpoint->text() + " ");
-        m_message->setText("Copied the AppHook launch prefix. Run the client as your normal user.");
-        m_message->show();
-    });
+        ShowMessage("Copied the AppHook launch prefix. Run the client as your normal user.");
+    };
+    connect(m_copy,&QPushButton::clicked,this,copyPrefix);
+    connect(m_homeCopy,&QPushButton::clicked,this,copyPrefix);
 
     m_tray = new QSystemTrayIcon(QIcon(":/barista/barista-logo.png"),this);
     auto* trayMenu = new QMenu(this);
     trayMenu->addAction("Open Barista",this,&Window::ShowWindow);
     trayMenu->addSeparator();
-    m_trayStart = trayMenu->addAction("Start",m_start,&QPushButton::click);
-    m_trayStop = trayMenu->addAction("Stop",m_stop,&QPushButton::click);
+    m_trayStart = trayMenu->addAction("Connect GamePad",m_start,&QPushButton::click);
+    m_trayStop = trayMenu->addAction("Disconnect GamePad",m_stop,&QPushButton::click);
     trayMenu->addSeparator();
     trayMenu->addAction("Quit Barista",this,&Window::Quit);
     m_tray->setContextMenu(trayMenu);
@@ -1169,7 +1534,13 @@ Window::Window(bool smokeTest)
     if (!smokeTest) m_tray->show();
 
     connect(&m_client,&ControlClient::Status,this,&Window::ApplyStatus);
-    connect(&m_client,&ControlClient::GamePads,this,&Window::ApplyGamePads);
+    connect(&m_client,&ControlClient::GamePads,this,[this](const auto& pads) {
+#ifdef Q_OS_WIN
+        m_confirmedEmptyPads = pads.empty();
+#endif
+        ApplyGamePads(pads);
+        ApplyStatus(m_lastStatus);
+    });
     connect(&m_client,&ControlClient::Diagnostics,this,
         [this](const QString& report,const QString& directory,const QStringList& files,const QString& sessionId) {
             const QString selected = m_logFiles->currentText();
@@ -1192,25 +1563,36 @@ Window::Window(bool smokeTest)
     connect(&m_client,&ControlClient::Error,this,[this](const QString& error) {
         m_pairingRequested = false;
         m_connectionRequested = false;
-        m_waitingDialog->hide();
         if (!isVisible()) ShowWindow();
+#ifdef Q_OS_WIN
+        m_operationError = error;
+#else
         const QString code = QString::fromLatin1(barista::api::ClassifyDiagnosticMessage(error.toStdString()));
         const auto advice = barista::api::AdviceForDiagnostic(code.toStdString());
         m_operationError = error + "\n\nCode: " + code + "\nTry this: " +
             QString::fromUtf8(advice.action.data(),static_cast<qsizetype>(advice.action.size()));
-        m_message->setText("That didn't complete. Open Settings → Support for details.");
-        m_message->show();
+#endif
+        // The failure is shown on the connection step it belongs to.
         RefreshDiagnostics();
         ApplyStatus(m_lastStatus);
     });
+#ifdef Q_OS_WIN
+    connect(&m_client, &ControlClient::RadioSetupProgress, this, [this](const QString& stage) {
+        m_radioSetupProgress = stage;
+        ApplyStatus(m_lastStatus);
+    });
+#endif
     connect(&m_client,&ControlClient::Pending,this,[this](bool pending) {
         m_pending = pending;
+#ifdef Q_OS_WIN
+        m_radioSetupProgress.clear();
+#endif
         if (pending) m_operationError.clear();
         ApplyStatus(m_lastStatus);
     });
     connect(&m_client,&ControlClient::Stopped,this,[this](bool) {
         m_connectionRequested = false;
-        m_waitingDialog->hide();
+        ApplyStatus(m_lastStatus);
         if (m_quitting) QApplication::quit();
     });
     connect(m_mode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int) { ApplyStatus(m_lastStatus); });
@@ -1220,6 +1602,8 @@ Window::Window(bool smokeTest)
     connect(m_settingsTabs,&QTabWidget::currentChanged,this,[this](int index) {
         if (!m_smokeTest && index == 2) RefreshDiagnostics();
     });
+    RebuildAdapterChoices();
+    m_tabs->setFocus();
     barista::api::SessionStatus initialStatus;
     initialStatus.activating = !smokeTest;
     ApplyStatus(initialStatus);
@@ -1234,7 +1618,89 @@ Window::Window(bool smokeTest)
     }
 }
 
+void Window::ShowMessage(const QString& text)
+{
+    m_message->setText(text);
+    m_messageFrame->show();
+}
+
+void Window::HideMessage()
+{
+    m_messageFrame->hide();
+}
+
+void Window::SetNode(int index, NodeState state, const QString& title, const QString& detail)
+{
+    auto& node = m_nodes[static_cast<size_t>(index)];
+    if (!title.isNull()) node.title->setText(title);
+    if (!detail.isNull()) node.detail->setText(detail);
+    const char* name = state == NodeState::Lit ? "lit" : state == NodeState::Active ? "active" :
+        state == NodeState::Error ? "error" : "idle";
+    const auto symbol = static_cast<UiSymbol>(node.dot->property("symbol").toInt());
+    const QColor iconColor = state == NodeState::Lit ? QColor("#ffffff") : state == NodeState::Active ? QColor("#0a6fb3") :
+        state == NodeState::Error ? QColor("#8a5300") : QColor("#7b867f");
+    if (node.dot->property("state").toString() != name) {
+        node.dot->setProperty("state",name);
+        node.dot->setPixmap(UiPixmap(state == NodeState::Error ? UiSymbol::Alert : symbol,iconColor,18,2.0));
+        Repolish(node.dot);
+    }
+    const bool active = state == NodeState::Active;
+    if (node.detail->property("active").toBool() != active) {
+        node.detail->setProperty("active",active);
+        Repolish(node.detail);
+    }
+    static_cast<PairingProgressLabel*>(node.detail)->SetBreathing(active);
+}
+
+void Window::PlaceNotice(int index)
+{
+    auto* column = m_nodes[static_cast<size_t>(index)].column;
+    if (column->indexOf(m_notice) >= 0) return;
+    for (auto& node : m_nodes) node.column->removeWidget(m_notice);
+    column->addWidget(m_notice);
+}
+
+void Window::RebuildAdapterChoices()
+{
+    while (auto* item = m_adapterChoicesLayout->takeAt(0)) {
+        if (auto* widget = item->widget()) { widget->hide(); widget->deleteLater(); }
+        delete item;
+    }
+    const QString selected = InterfaceName(m_interface);
+    if (m_availableInterfaces.isEmpty()) {
+        m_adapterChoicesLayout->addWidget(FormHint("No Wi-Fi adapters found. Plug one in, then refresh.",m_adapterChoices));
+        auto* refresh = new QPushButton(UiIcon(UiSymbol::Refresh,QColor("#17212b")),"Refresh",m_adapterChoices);
+        connect(refresh,&QPushButton::clicked,this,&Window::RefreshAdapters);
+        m_adapterChoicesLayout->addWidget(refresh);
+        return;
+    }
+    for (const auto& name : m_availableInterfaces) {
+        auto* choice = new QPushButton(AdapterLabel(name),m_adapterChoices);
+        choice->setProperty("choice",true);
+        choice->setCheckable(true);
+        choice->setChecked(name == selected);
+        connect(choice,&QPushButton::clicked,this,[this,name] {
+            m_adapterPickerOpen = false;
+            const int index = m_interface->findData(name);
+            if (index >= 0) m_interface->setCurrentIndex(index);
+            RebuildAdapterChoices();
+            ApplyStatus(m_lastStatus);
+        });
+        m_adapterChoicesLayout->addWidget(choice);
+    }
+    auto* settings = new QPushButton("Adapter settings",m_adapterChoices);
+    settings->setProperty("link",true);
+    connect(settings,&QPushButton::clicked,this,[this] { m_tabs->setCurrentIndex(2); m_settingsTabs->setCurrentIndex(0); });
+    m_adapterChoicesLayout->addWidget(settings,0,Qt::AlignLeft);
+}
+
+
 void Window::ShowWindow() { showNormal(); raise(); activateWindow(); }
+void Window::OpenSupportSettings()
+{
+    m_tabs->setCurrentIndex(2);
+    m_settingsTabs->setCurrentIndex(2);
+}
 void Window::CheckInstalledVersion()
 {
     QFile info(QStringLiteral(BARISTA_BUILD_INFO_PATH));
@@ -1245,14 +1711,18 @@ void Window::CheckInstalledVersion()
                 m_restartRequired = true;
         }
     }
+#ifndef Q_OS_WIN
     if (!m_lastStatus.serviceVersion.empty() &&
         QString::fromStdString(m_lastStatus.serviceVersion) != qApp->applicationVersion())
         m_restartRequired = true;
+#else
+    if (m_lastStatus.available && m_lastStatus.apiVersion != barista::api::ApiVersion)
+        m_restartRequired = true;
+#endif
     if (m_restartRequired) {
         const QString message = "Restart Barista to finish updating. New sessions are paused until you restart.";
         m_updateStatus->setText(message);
-        m_message->setText(message);
-        m_message->show();
+        ShowMessage(message);
         m_start->setEnabled(false);
         m_pair->setEnabled(false);
         m_trayStart->setEnabled(false);
@@ -1264,8 +1734,6 @@ void Window::OpenPairing()
     if (m_restartRequired) return;
     ShowWindow();
     m_tabs->setCurrentIndex(1);
-    m_pairDialog->show();
-    m_pairDialog->raise();
     m_pair->setFocus();
 }
 
@@ -1289,11 +1757,11 @@ void Window::CancelPairing()
 void Window::InitializePairingPattern()
 {
     const auto pattern = NewPairingPattern(*QRandomGenerator::global());
-    const QStringList shapes{"♠","♥","♦","♣"};
     const QStringList names{"Spade","Heart","Diamond","Club"};
     QString code;
     for (size_t i = 0; i < pattern.size(); ++i) {
-        m_pairSymbolLabels[i]->setText(shapes[pattern[i]]);
+        m_pairSymbolLabels[i]->setPixmap(PairSymbolPixmap(pattern[i],QColor("#ffffff"),40,2.0));
+        m_pairSymbolLabels[i]->setProperty("symbol",names[pattern[i]]);
         m_pairSymbolLabels[i]->setAccessibleName(QString("Pairing symbol %1: %2").arg(i + 1).arg(names[pattern[i]]));
         code += QString::number(pattern[i]);
     }
@@ -1316,7 +1784,7 @@ void Window::RunInBackground()
         }
     } else {
         showMinimized();
-        m_message->setText("Barista is running in the background. Use Quit Barista in the sidebar or tray to stop and exit."); m_message->show();
+        ShowMessage("Barista is running in the background. Use the power button or the tray menu to quit.");
     }
 }
 void Window::Quit()
@@ -1336,9 +1804,16 @@ void Window::Quit()
 bool Window::ConfirmWifi(bool pairing, const QString& interface)
 {
     RefreshAdapters();
-    if (!barista::api::ValidInterfaceName(interface.toStdString()) || !m_availableInterfaces.contains(interface)) {
-        m_message->setText("Choose an available Wi-Fi adapter in Settings → General first."); m_message->show(); return false;
+    if (!ValidAdapterId(interface) || !m_availableInterfaces.contains(interface)) {
+        ShowMessage("Choose an available Wi-Fi adapter on Home or in Settings → General first."); return false;
     }
+#ifdef Q_OS_WIN
+    QMessageBox warning(QMessageBox::Question, pairing ? "Pair your GamePad?" : "Start Barista?",
+        QString("Use %1 for this GamePad session?").arg(AdapterLabel(interface)), QMessageBox::NoButton, this);
+    QString information = "Barista temporarily shares the selected disconnected USB Wi-Fi adapter through usbipd-win. "
+        "The session releases its temporary share when it ends. Other computers permitted by your usbipd-win firewall settings may access the adapter while shared.";
+    if (pairing) information += " Pairing can replace the GamePad’s saved Wii U connection.";
+#else
     QMessageBox warning(QMessageBox::Warning, pairing ? "Pair your GamePad?" : "Start Barista?",
         QString("Barista will take over Wi-Fi adapter %1 for your GamePad. Internet access through this adapter will be interrupted. Use Ethernet or another Wi-Fi adapter to stay online.")
             .arg(interface), QMessageBox::NoButton, this);
@@ -1347,9 +1822,14 @@ bool Window::ConfirmWifi(bool pairing, const QString& interface)
         : (barista::ServiceIntegrationName() == "systemd"
             ? "Stop releases the adapter; you may need to reconnect to your Wi-Fi network. Barista starts NetworkManager and loads controller support if needed. Your desktop may ask for permission."
             : "Stop releases the adapter; you may need to reconnect to your Wi-Fi network. NetworkManager must already be enabled. Barista loads controller support if needed. Your desktop may ask for permission.");
+#endif
     const QString country = m_country->text().trimmed().toUpper();
     if (!country.isEmpty())
         information += QString(" If the system is using the world regulatory domain, Barista will temporarily apply %1 system-wide and restore the prior setting when this session stops. Confirm %1 matches your physical location.").arg(country);
+#ifdef BARISTA_LINUX_CONTROL
+    const QString subnetWarning = barista::GamePadSubnetWarning(interface.toStdString());
+    if (!subnetWarning.isEmpty()) information += "\n\n" + subnetWarning;
+#endif
     warning.setInformativeText(information);
     auto* proceed = warning.addButton(pairing ? "Pair GamePad" : "Start",QMessageBox::AcceptRole);
     auto* cancel = warning.addButton(QMessageBox::Cancel);
@@ -1365,32 +1845,74 @@ barista::api::SessionMode Window::Mode() const
 }
 void Window::RefreshSavedGamePads()
 {
+#ifdef Q_OS_WIN
+    m_confirmedEmptyPads = false;
+#endif
     ApplyGamePads({});
+    ApplyStatus(m_lastStatus);
     if (!m_smokeTest) m_client.RefreshGamePads();
 }
+#ifdef Q_OS_WIN
+bool Window::NeedsInitialPairing() const
+{
+    return m_confirmedEmptyPads && m_lastStatus.needsPairing && m_lastStatus.available &&
+        !m_lastStatus.running && !m_lastStatus.busy && !m_pending &&
+        m_lastStatus.phase == barista::api::SessionPhase::Idle;
+}
+#endif
 void Window::RefreshDiagnostics()
 {
     if (!m_smokeTest) m_client.RefreshDiagnostics();
 }
 
+QStringList Window::DiscoverAdapterNames()
+{
+#ifdef Q_OS_WIN
+    const auto inventory = barista::windows::DiscoverRadios();
+    m_windowsAdapterLabels.clear();
+    for (auto it = inventory.radios.cbegin(); it != inventory.radios.cend(); ++it)
+        m_windowsAdapterLabels.insert(it.key(), it.value().Label());
+    return m_windowsAdapterLabels.keys();
+#else
+    QStringList names;
+    for (const auto& adapter : QNetworkInterface::allInterfaces())
+        if (IsWifiInterface(adapter)) names.push_back(adapter.name());
+    return names;
+#endif
+}
+
+QString Window::AdapterLabel(const QString& name) const
+{
+#ifdef Q_OS_WIN
+    return m_windowsAdapterLabels.value(name, name);
+#else
+    return LinuxAdapterLabel(name);
+#endif
+}
+
 void Window::RefreshAdapters()
 {
     if (m_lastStatus.running || m_lastStatus.busy || m_pending) return;
-    QStringList interfaces;
-    if (m_smokeTest) interfaces = m_availableInterfaces;
-    else for (const auto& interface : QNetworkInterface::allInterfaces())
-        if (IsWifiInterface(interface)) interfaces.push_back(interface.name());
-    ApplyAdapters(interfaces);
+    ApplyAdapters(m_smokeTest ? m_availableInterfaces : DiscoverAdapterNames());
 }
 
 void Window::ApplyAdapters(const QStringList& interfaces)
 {
     QStringList available;
     for (const auto& interface : interfaces)
-        if (barista::api::ValidInterfaceName(interface.toStdString())) available.push_back(interface);
+        if (ValidAdapterId(interface)) available.push_back(interface);
     available.removeDuplicates();
     available.sort();
-    if (available == m_availableInterfaces) return;
+    if (available == m_availableInterfaces) {
+#ifdef Q_OS_WIN
+        for (const auto& name : available) {
+            const int index = m_interface->findData(name);
+            if (index >= 0 && m_interface->itemText(index) != AdapterLabel(name))
+                m_interface->setItemText(index, AdapterLabel(name));
+        }
+#endif
+        return;
+    }
     const QString selected = InterfaceName(m_interface);
     m_availableInterfaces = available;
     {
@@ -1398,12 +1920,13 @@ void Window::ApplyAdapters(const QStringList& interfaces)
         m_interface->clear();
         for (const auto& interface : available)
             m_interface->addItem(AdapterLabel(interface),interface);
-        if (barista::api::ValidInterfaceName(selected.toStdString())) {
+        if (ValidAdapterId(selected)) {
             if (!available.contains(selected)) m_interface->addItem(selected + " (unavailable)",selected);
             m_interface->setCurrentIndex(m_interface->findData(selected));
         }
         if (!m_interface->count()) m_interface->addItem("No Wi-Fi adapters found");
     }
+    RebuildAdapterChoices();
     ApplyStatus(m_lastStatus);
 }
 
@@ -1439,21 +1962,28 @@ void Window::ApplyGamePads(const std::vector<barista::api::GamePad>& gamePads)
 {
     const QString selected = m_savedGamePads->currentItem()
         ? m_savedGamePads->currentItem()->data(Qt::UserRole).toString() : QString();
+#ifdef Q_OS_WIN
+    // The Windows service persists its own per-account list across guest boots.
+    QMap<QString,QString> records;
+#else
     auto records = m_smokeTest ? QMap<QString,QString>{} : LoadSavedGamePadsCache();
+#endif
     for (const auto& gamePad : gamePads)
         records.insert(QString::fromStdString(gamePad.mac), QString::fromStdString(gamePad.name));
+#ifndef Q_OS_WIN
     if (!m_smokeTest) SaveSavedGamePadsCache(records);
+#endif
     m_savedGamePads->clear();
     for (auto it = records.cbegin(); it != records.cend(); ++it) {
         const QString name = it.value().isEmpty() ? "Wii U GamePad" : it.value();
-        auto* item = new QListWidgetItem(CafeIcon(CafeSymbol::GamePad),name + "\nWii U GamePad · Saved pairing",m_savedGamePads);
-        item->setSizeHint(QSize(0,78));
+        auto* item = new QListWidgetItem(UiIcon(UiSymbol::GamePad,QColor("#3d4842")),name + "\nWii U GamePad · saved pairing",m_savedGamePads);
+        item->setSizeHint(QSize(0,64));
         item->setData(Qt::UserRole,it.key());
         item->setData(Qt::UserRole + 1,name);
         if (it.key() == selected) m_savedGamePads->setCurrentItem(item);
     }
     if (!m_savedGamePads->currentItem() && m_savedGamePads->count()) m_savedGamePads->setCurrentRow(0);
-    m_savedGamePads->setFixedHeight(std::clamp(m_savedGamePads->count() * 90 + 12,100,290));
+    m_savedGamePads->setFixedHeight(std::clamp(m_savedGamePads->count() * 72 + 8,80,300));
     m_savedGamePads->setVisible(m_savedGamePads->count() > 0);
     m_noGamePads->setVisible(m_savedGamePads->count() == 0);
     UpdateHomeDevice();
@@ -1463,19 +1993,19 @@ void Window::UpdateHomeDevice()
 {
     const int count = m_savedGamePads->count();
     m_deviceTitle->setText(count == 1 ? m_savedGamePads->item(0)->data(Qt::UserRole + 1).toString() : "Wii U GamePad");
-    m_homeDeviceDetail->setText(m_lastStatus.gamePadConnected ? "Wii U GamePad · Connected" :
+    m_homeDeviceDetail->setText(m_lastStatus.gamePadConnected ? "Connected" :
         m_lastStatus.running ? "Turn on your paired GamePad and keep it nearby." :
-        count == 0 ? "No saved GamePads listed. Add one from the GamePads page." :
-        QString("%1 saved pairing%2 · Ready to reconnect").arg(count).arg(count == 1 ? "" : "s"));
+        count == 0 ? "No saved GamePads yet. Pair one under GamePads." :
+        count == 1 ? QString("Saved · ready to reconnect") :
+        QString("%1 saved GamePads · ready to reconnect").arg(count));
 }
 void Window::ShowConnectionProgress()
 {
     // Pending(false) may arrive before the first updated service status.
     // Retain the user's request across that stale idle snapshot.
     m_connectionRequested = true;
+    m_tabs->setCurrentIndex(0);
     ApplyStatus(m_lastStatus);
-    m_waitingDialog->show();
-    m_waitingDialog->raise();
 }
 
 void Window::ApplyStatus(const barista::api::SessionStatus& status)
@@ -1483,6 +2013,11 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     const auto previousPhase = m_lastStatus.phase;
     const bool previousRunning = m_lastStatus.running;
     m_lastStatus = status;
+    if (status.running && status.mode && Mode() != *status.mode) {
+        // Show the mode the running session actually uses, e.g. after reopening Barista.
+        const int index = m_mode->findData(QString::fromLatin1(barista::api::SessionModeName(*status.mode)));
+        if (index >= 0) { m_mode->setCurrentIndex(index); return; }
+    }
     CheckInstalledVersion();
     const bool available = status.available;
     const bool running = status.running;
@@ -1497,88 +2032,192 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         phase == barista::api::SessionPhase::Stopping ||
         (phase == barista::api::SessionPhase::Idle && previousPhase != barista::api::SessionPhase::Idle)))
         m_pairingRequested = false;
+#ifdef Q_OS_WIN
+    m_windowsUpdates->SetSessionBusy(running || busy || status.activating || m_connectionRequested || m_pairingRequested);
+#endif
     UpdateHomeDevice();
     const QString phaseText = QString::fromLatin1(barista::api::SessionPhaseName(phase));
     if (previousRunning && !running) RefreshDiagnostics();
     if (m_pairingRequested && phase == barista::api::SessionPhase::Runtime && connected) {
         RefreshSavedGamePads();
         m_pairingRequested = false;
-        m_pairDialog->hide();
         m_tabs->setCurrentIndex(0);
-        m_message->setText("GamePad paired successfully. A session is now running.");
-        m_message->show();
-        QTimer::singleShot(6000,this,[this] {
-            if (m_message->text() == "GamePad paired successfully. A session is now running.")
-                m_message->hide();
+        const QString paired = "GamePad paired. A session is now running.";
+        ShowMessage(paired);
+        QTimer::singleShot(6000,this,[this,paired] {
+            if (m_message->text() == paired) HideMessage();
         });
     }
     const bool activating = status.activating;
-    Tone sessionTone = Tone::Neutral;
-    QString sessionText;
-    QString hint;
+#ifdef Q_OS_WIN
+    const QString setupStage = m_radioSetupProgress.isEmpty() ? QStringLiteral("Preparing the Windows backend…") : m_radioSetupProgress;
+#else
+    const QString setupStage = QStringLiteral("Waiting for permission…");
+#endif
+    const auto error = m_operationError.isEmpty()
+        ? status.error ? QString::fromStdString(status.error->message) : QString()
+        : m_operationError;
+    const bool hasError = !error.isEmpty() && !activating;
+
+    // Header pill and the plain-language hint under the connection path.
+    QString pill, hint;
+    Tone tone = Tone::Neutral;
+    bool serviceDown = false;
     if (activating) {
-        sessionText = "● Starting service"; sessionTone = Tone::Warning;
+        pill = "Starting"; tone = Tone::Warning;
         hint = "Starting Barista in the background…";
+    } else if (!available && status.error && status.error->diagnosticCode == "WINDOWS_RADIO_SESSION_UNAVAILABLE") {
+        pill = "Unavailable"; tone = Tone::Bad; serviceDown = true;
+        hint = QString::fromStdString(status.error->message);
     } else if (!available) {
-        sessionText = "● Service unavailable"; sessionTone = Tone::Bad;
-        hint = "Automatic startup did not complete. Open Settings → Support to retry.";
+        pill = "Unavailable"; tone = Tone::Bad; serviceDown = true;
+        hint = "Automatic startup did not complete.";
     } else if (phase == barista::api::SessionPhase::Stopping) {
-        sessionText = "● Stopping"; sessionTone = Tone::Warning;
+        pill = "Stopping"; tone = Tone::Warning;
         hint = "Releasing the Wi-Fi adapter…";
     } else if (busy) {
-        sessionText = "● Preparing"; sessionTone = Tone::Warning;
+        pill = "Preparing"; tone = Tone::Warning;
+#ifdef Q_OS_WIN
+        hint = setupStage;
+#else
         hint = "Complete any permission prompt, then allow a moment for setup.";
+#endif
     } else if (running && !owned) {
-        sessionText = "● GamePad in use"; sessionTone = Tone::Warning;
+        pill = "In use"; tone = Tone::Warning;
         hint = "Another Barista window owns the current session.";
     } else if (connected) {
-        sessionText = "● GamePad connected"; sessionTone = Tone::Good;
+        pill = "Connected"; tone = Tone::Good;
         hint = "Connected. Start your supported app when you are ready.";
     } else if (running) {
-        sessionText = "● GamePad not connected"; sessionTone = Tone::Bad;
+        pill = "Waiting"; tone = Tone::Warning;
         hint = "Turn on your paired GamePad and keep it nearby.";
+    } else if (hasError) {
+        pill = "Needs attention"; tone = Tone::Warning;
     } else {
-        sessionText = "● Ready";
-        hint = "Start a session to connect your paired GamePad. For a new device, open GamePads.";
+        pill = "Ready";
+        hint = "Turn on your GamePad, then connect. New GamePad? Pair it under GamePads.";
     }
-    m_status->setText(sessionText);
-    SetTone(m_status,sessionTone,true);
-    m_homeStatus->setText(sessionText);
-    SetTone(m_homeStatus,sessionTone,true);
-    m_hint->setText(hint);
-    SetTone(m_hint,sessionTone);
-    m_hint->show();
+    m_status->setText(pill);
+    m_status->setAccessibleName("Session status: " + pill);
+    const char* toneName = tone == Tone::Good ? "good" : tone == Tone::Warning ? "warning" : tone == Tone::Bad ? "bad" : "neutral";
+    if (m_status->property("tone").toString() != toneName) {
+        m_status->setProperty("tone",toneName);
+        Repolish(m_status);
+    }
+
     const bool startingConnection = m_connectionRequested || activating || busy ||
         phase == barista::api::SessionPhase::Starting ||
         phase == barista::api::SessionPhase::Preparing;
-    QString waitingStage = "Waiting for your GamePad";
-    if (activating) {
-        waitingStage = "Starting Barista service…";
-    } else if (busy && phase == barista::api::SessionPhase::Idle) {
-        waitingStage = "Waiting for permission…";
-    } else if (startingConnection) {
-        switch (status.pairingStep)
-        {
-        case barista::api::PairingStep::CheckingAdapter: waitingStage = "Checking adapter…"; break;
-        case barista::api::PairingStep::SettingUpAdapter: waitingStage = "Setting up adapter…"; break;
-        case barista::api::PairingStep::CreatingNetwork: waitingStage = "Creating network…"; break;
-        case barista::api::PairingStep::None: waitingStage = "Starting connection…"; break;
-        }
-    }
-    m_waitingStatus->setText(waitingStage);
-    static_cast<PairingProgressLabel*>(m_waitingStatus)->SetBreathing(startingConnection);
-    m_waitingAdapter->setText("GamePad Wi-Fi adapter\n" + InterfaceName(m_interface));
-    if (connected || (!running && !busy && !startingConnection) ||
-        phase == barista::api::SessionPhase::Failed)
-        m_waitingDialog->hide();
-
     const auto sessionMode = status.mode.value_or(barista::api::SessionMode::Real);
     const auto ifaceName = QString::fromStdString(status.interfaceName);
-    m_gamepadPhase->setText(running ? phaseText : "Idle");
-    m_gamepadMode->setText(sessionMode == barista::api::SessionMode::Controller ? "Controller only" :
+    const QString selectedInterface = InterfaceName(m_interface);
+    const QString sessionInterface = ifaceName.isEmpty() ? selectedInterface : ifaceName;
+    const std::string country = m_country->text().trimmed().toUpper().toStdString();
+    const bool validCountry = country.empty() || barista::api::ValidRegulatoryCountry(country);
+    const bool validAdapter = m_availableInterfaces.contains(selectedInterface);
+    const bool supported = Mode() == barista::api::SessionMode::Real || status.capabilities.controller ||
+        status.capabilities.controllerSetup;
+
+    // ---- Connection path ----
+    SetNode(0, serviceDown ? NodeState::Error : activating ? NodeState::Active :
+        available ? NodeState::Lit : NodeState::Idle, "This PC",
+        activating ? "Starting Barista service…" : available ? "Barista service running" : "Barista service unavailable");
+    NodeState adapterState = NodeState::Idle;
+    QString adapterDetail;
+    const QString countryText = country.empty() ? QString() : " · " + QString::fromStdString(country);
+    if (running && phase != barista::api::SessionPhase::Starting && phase != barista::api::SessionPhase::Preparing) {
+        adapterState = NodeState::Lit;
+        adapterDetail = "GamePad network up" + countryText;
+    } else if (startingConnection && available) {
+        adapterState = NodeState::Active;
+        switch (status.pairingStep)
+        {
+        case barista::api::PairingStep::CheckingAdapter: adapterDetail = "Checking adapter…"; break;
+        case barista::api::PairingStep::SettingUpAdapter: adapterDetail = "Setting up adapter…"; break;
+        case barista::api::PairingStep::CreatingNetwork: adapterDetail = "Creating network…"; break;
+        case barista::api::PairingStep::None:
+            adapterDetail = activating ? QStringLiteral("Waiting for the service…") :
+                busy && phase == barista::api::SessionPhase::Idle ? setupStage : QStringLiteral("Starting connection…");
+            break;
+        }
+    } else if (!validAdapter) {
+        adapterDetail = ValidAdapterId(selectedInterface) ? "Saved adapter is unavailable" : "No adapter selected";
+    } else {
+        adapterDetail = AdapterLabel(selectedInterface) + countryText;
+    }
+    const QString adapterTitle = "Wi-Fi adapter";
+    const bool canPickAdapter = !running && !busy && available;
+    if (!canPickAdapter) m_adapterPickerOpen = false;
+    m_adapterNode->setEnabled(canPickAdapter);
+    m_adapterNode->findChild<QLabel*>("adapterChevron")->setVisible(canPickAdapter);
+    m_adapterChoices->setVisible(m_adapterPickerOpen);
+    m_adapterNode->setProperty("expanded",m_adapterPickerOpen);
+    NodeState padState = connected ? NodeState::Lit :
+        (running && !startingConnection) ? NodeState::Active : NodeState::Idle;
+    if (startingConnection && running && phase == barista::api::SessionPhase::Runtime) padState = NodeState::Active;
+
+    // Problems are shown on the step they belong to, with the fix beside them.
+    int noticeNode = -1;
+    QString noticeText, fixText, fixAction;
+    const bool adapterProblem = available && !running && !busy && !validAdapter;
+    const bool countryProblem = available && !running && !busy && !validCountry;
+    if (hasError) {
+        const QString code = status.error && !status.error->diagnosticCode.empty()
+            ? QString::fromStdString(status.error->diagnosticCode)
+            : QString::fromLatin1(barista::api::ClassifyDiagnosticMessage(error.toStdString()));
+        const bool radioCode = code.contains("ADAPTER") || code.startsWith("AP_") || code.contains("REGULATORY") ||
+            code.contains("INTERFACE") || code.contains("RADIO") || code.contains("WIFI");
+        noticeNode = !available ? 0 : radioCode ? 1 : 2;
+        noticeText = status.error && !status.error->action.empty()
+            ? QString::fromStdString(status.error->message) + "\n" + QString::fromStdString(status.error->action)
+            : error.section("\n\n",0,0);
+        if (code == "AP_REGULATORY_BLOCKED") { fixText = "Check country"; fixAction = "settings"; }
+        else if (radioCode && canPickAdapter) { fixText = "Choose adapter"; fixAction = "adapter"; }
+    } else if (serviceDown) {
+        noticeNode = 0;
+        noticeText = hint;
+        fixText = "Check again"; fixAction = "service";
+    } else if (adapterProblem) {
+        noticeNode = 1;
+        noticeText = m_availableInterfaces.isEmpty()
+            ? "No Wi-Fi adapter found. Plug in your GamePad adapter, then choose it here."
+            : "Choose an available Wi-Fi adapter for your GamePad.";
+        if (!m_adapterPickerOpen) { fixText = "Choose adapter"; fixAction = "adapter"; }
+    } else if (countryProblem) {
+        noticeNode = 1;
+        noticeText = "Check your country code. It needs two letters, like US or GB.";
+        fixText = "Open Settings"; fixAction = "settings";
+    }
+    if (noticeNode == 1 && adapterState == NodeState::Idle) adapterState = NodeState::Error;
+    if (noticeNode == 2 && padState == NodeState::Idle) padState = NodeState::Error;
+    SetNode(1, adapterState, adapterTitle, adapterDetail);
+    SetNode(2, padState, QString(), QString());
+    m_nodes[0].line->setProperty("lit", adapterState == NodeState::Lit);
+    m_nodes[1].line->setProperty("lit", padState == NodeState::Lit);
+    for (int i = 0; i < 2; ++i) Repolish(m_nodes[static_cast<size_t>(i)].line);
+    if (noticeNode >= 0) PlaceNotice(noticeNode);
+    m_notice->setVisible(noticeNode >= 0);
+    m_noticeText->setText(noticeText);
+    m_noticeFix->setText(fixText);
+    m_noticeFix->setProperty("action",fixAction);
+    m_noticeFix->setVisible(!fixText.isEmpty() && !(fixAction == "adapter" && m_adapterPickerOpen));
+    m_errorRetry->setProperty("fix",fixText.isEmpty());
+    Repolish(m_errorRetry);
+    const bool hintRepeatsNotice = (noticeNode >= 0 && hint == noticeText) || hint == m_homeDeviceDetail->text();
+    m_hint->setText(hint);
+    m_hint->setVisible(!hint.isEmpty() && !hintRepeatsNotice && !connected);
+
+    // ---- Live session ----
+    const bool live = running && connected;
+    m_pathCard->setVisible(!live);
+    m_sessionPanel->setVisible(live);
+    const QString modeName = sessionMode == barista::api::SessionMode::Controller ? "Controller only" :
         sessionMode == barista::api::SessionMode::Desktop ? "Desktop" :
-        sessionMode == barista::api::SessionMode::GameMirroring ? "Game mirroring" : "Screen + controller");
-    m_gamepadIface->setText(ifaceName.isEmpty() ? InterfaceName(m_interface) : ifaceName);
+        sessionMode == barista::api::SessionMode::GameMirroring ? "Game mirroring" : "Screen + controller";
+    m_sessionSummary->setText(QString("%1 · %2").arg(modeName, sessionInterface));
+    m_gamepadPhase->setText(running ? phaseText : "Idle");
+    m_gamepadMode->setText(modeName);
+    m_gamepadIface->setText(sessionInterface);
     if (status.batteryPercent)
         m_gamepadBattery->setText(QString("%1%").arg(*status.batteryPercent));
     else
@@ -1586,16 +2225,16 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     m_gamepadBattery->setVisible(status.batteryPercent.has_value());
     m_gamepadBattery->setAccessibleName("GamePad battery");
     if (connected) {
-        m_gamepadState->setText("● Connected (5 GHz GamePad Wi-Fi)");
+        m_gamepadState->setText("Connected (5 GHz GamePad Wi-Fi)");
         SetTone(m_gamepadState, Tone::Good, true);
     } else if (running) {
-        m_gamepadState->setText("● Waiting for GamePad (searching…)");
-        SetTone(m_gamepadState, Tone::Bad, true);
+        m_gamepadState->setText("Waiting for GamePad (searching…)");
+        SetTone(m_gamepadState, Tone::Warning, true);
     } else if (phase == barista::api::SessionPhase::Pairing) {
-        m_gamepadState->setText("● Pairing mode active");
+        m_gamepadState->setText("Pairing mode active");
         SetTone(m_gamepadState, Tone::Warning, true);
     } else {
-        m_gamepadState->setText("● Session not started");
+        m_gamepadState->setText("Session not started");
         SetTone(m_gamepadState, Tone::Neutral, false);
     }
 
@@ -1639,12 +2278,11 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         if (source == m_appLogoSource) return;
         m_appLogoSource = source;
         const QPixmap logo = source.isEmpty() ? QPixmap{} : AppLogoPreview(source);
+        m_appLogo->setText({});
         if (logo.isNull()) {
-            m_appLogo->setText({});
-            m_appLogo->setPixmap(CafeIcon(CafeSymbol::GamePad,QColor("#8b705a")).pixmap(30,30));
+            m_appLogo->setPixmap(UiPixmap(UiSymbol::GamePad,QColor("#3d4842"),28,2.0));
             return;
         }
-        m_appLogo->setText({});
         m_appLogo->setPixmap(logo.scaled(m_appLogo->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
     };
     updateAppLogo();
@@ -1667,8 +2305,8 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         m_appSocket->setText("Internal controller bridge");
     } else if (appConnected) {
         m_appName->setText(appName.isEmpty() ? "Connected application" : appName);
-        m_appName->setToolTip(QString("Process ID: %1").arg(appPid));
-        SetTone(m_appName, Tone::Good, true);
+        m_appName->setToolTip(appPid > 0 ? QString("Process ID: %1").arg(appPid) : QString{});
+        m_appName->setStyleSheet({});
         m_appLock->setText(QString("Locked by %1").arg(appName.isEmpty() ? "active app" : appName));
         SetTone(m_appLock, Tone::Good, false);
         if (m_appIdleLogo) {
@@ -1679,8 +2317,8 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         m_appLastSeen->setText(diff == 0 ? "Active just now" : QString("%1s ago").arg(diff));
         m_appSocket->setText(mediaEndpoint.isEmpty() ? "Active" : mediaEndpoint);
     } else {
-        m_appName->setText("No application connected");
-        SetTone(m_appName, Tone::Warning, false);
+        m_appName->setText("Waiting for an app");
+        m_appName->setStyleSheet({});
         m_appLock->setText("Unlocked");
         SetTone(m_appLock, Tone::Neutral, false);
         if (m_appIdleLogo) {
@@ -1690,29 +2328,45 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         m_appSocket->setText(mediaEndpoint.isEmpty() ? "Listening" : mediaEndpoint);
     }
     m_appSummary->setText(!running ? "Connect your GamePad to get started." :
-        sessionMode == barista::api::SessionMode::Controller ? "Ready for PC games. Barista stays on the screen." :
-        barista::api::IsMirroringMode(sessionMode) ? "Share a monitor or application in Settings → General." :
-        appConnected ? "Screen, audio, and controls connected." : "Open a supported app on your computer.");
+        appConnected ? "Screen, audio and controls connected." :
+        "Open a supported app. The GamePad shows the Barista screen until then.");
     if (!appConnected) m_appName->setToolTip({});
+    const bool appMode = sessionMode == barista::api::SessionMode::Real;
+    m_appCard->setVisible(appMode);
+    m_homeCopy->setVisible(appMode && !appConnected);
+    m_controllerNote->setVisible(!appMode);
+    m_controllerNote->setText(sessionMode == barista::api::SessionMode::Controller
+        ? "Your GamePad is a standard PC controller. Nothing is streamed to its screen."
+        : "Choose what the GamePad shows below.");
+
+    // ---- Actions ----
     m_start->setVisible(!running);
+#ifdef Q_OS_WIN
+    const bool pairFirst = NeedsInitialPairing();
+    m_start->setText(pairFirst ? "Pair a GamePad" : "Connect GamePad");
+    m_trayStart->setText(pairFirst ? "Pair a GamePad" : "Connect GamePad");
+#endif
     m_stop->setVisible(running);
-    const bool supported = Mode() == barista::api::SessionMode::Real || status.capabilities.controller ||
-        status.capabilities.controllerSetup;
-    const std::string country = m_country->text().trimmed().toUpper().toStdString();
-    const bool validCountry = country.empty() || barista::api::ValidRegulatoryCountry(country);
-    const bool validAdapter = m_availableInterfaces.contains(InterfaceName(m_interface));
     m_start->setEnabled(!m_restartRequired && available && !running && !busy && supported && validCountry && validAdapter);
     m_pair->setEnabled(!m_restartRequired && available && !running && !busy && supported &&
         barista::api::ParsePairCode(m_code->text().toStdString()).has_value() &&
         validCountry && validAdapter);
     m_stop->setEnabled(available && running && !busy && owned && phase != barista::api::SessionPhase::Stopping);
-    m_waitingStop->setEnabled(m_stop->isEnabled());
+    m_stop->setText(startingConnection && !connected ? "Cancel" : "Disconnect GamePad");
+#ifdef Q_OS_WIN
+    const bool canEditPair = false;
+    m_renamePair->setToolTip("Renaming saved GamePads is unavailable in the Windows backend.");
+    m_removePair->setToolTip("Removing saved GamePads is unavailable in the Windows backend.");
+#else
     const bool canEditPair = available && !running && !busy && m_savedGamePads->currentItem();
+#endif
     m_renamePair->setEnabled(canEditPair);
     m_removePair->setEnabled(canEditPair);
+    m_renamePair->setVisible(m_savedGamePads->count() > 0);
+    m_removePair->setVisible(m_savedGamePads->count() > 0);
     m_trayStart->setEnabled(m_start->isEnabled());
     m_trayStop->setEnabled(m_stop->isEnabled());
-    m_tray->setToolTip("Barista — " + m_status->text());
+    m_tray->setToolTip("Barista — " + pill);
     m_prepare->setEnabled(available && !running && !busy && status.capabilities.systemPreparation);
     m_health["service"]->setText(available ? "Ready" : activating ? "Starting…" : "Not available");
     SetTone(m_health["service"],available ? Tone::Good : activating ? Tone::Warning : Tone::Bad);
@@ -1725,17 +2379,17 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     };
     for (const auto& [key,ready] : healthChecks) {
         QString text = "Not checked";
-        Tone tone = Tone::Neutral;
+        Tone checkTone = Tone::Neutral;
         if (available) {
-            if (QString(key) == "networkManagerRunning") { text = ready ? "Running" : "Will start when needed"; tone = ready ? Tone::Good : Tone::Warning; }
-            else if (QString(key) == "polkitRunning") { text = ready ? "Running" : "Not available"; tone = ready ? Tone::Good : Tone::Bad; }
+            if (QString(key) == "networkManagerRunning") { text = ready ? "Running" : "Will start when needed"; checkTone = ready ? Tone::Good : Tone::Warning; }
+            else if (QString(key) == "polkitRunning") { text = ready ? "Running" : "Not available"; checkTone = ready ? Tone::Good : Tone::Bad; }
             else if (QString(key) == "controllerSupported") {
                 text = ready ? "Ready" : status.capabilities.controllerSetup ? "Can prepare" : "Unavailable";
-                tone = ready ? Tone::Good : status.capabilities.controllerSetup ? Tone::Warning : Tone::Bad;
-            } else { text = ready ? "Installed" : "Not available"; tone = ready ? Tone::Good : Tone::Bad; }
+                checkTone = ready ? Tone::Good : status.capabilities.controllerSetup ? Tone::Warning : Tone::Bad;
+            } else { text = ready ? "Installed" : "Not available"; checkTone = ready ? Tone::Good : Tone::Bad; }
         }
         m_health[key]->setText(text);
-        SetTone(m_health[key],tone);
+        SetTone(m_health[key],checkTone);
     }
     QStringList missing;
     for (const auto& tool : status.health.missingTools)
@@ -1744,8 +2398,9 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     SetTone(m_health["tools"],!available ? Tone::Neutral : missing.isEmpty() ? Tone::Good : Tone::Bad);
     m_interface->setEnabled(!running && !busy);
     m_mode->setEnabled(!running && !busy);
-    m_desktopMode->setEnabled(!running && !busy);
-    m_gameMirroringMode->setEnabled(!running && !busy);
+    const bool modeLocked = running || busy;
+    for (auto* option : {m_screenMode,m_controllerMode,m_desktopMode,m_gameMirroringMode}) option->setEnabled(!modeLocked);
+    m_modeHint->setText(modeLocked ? "Disconnect to change mode" : QString());
     const bool desktopOwned = running && owned && barista::api::IsMirroringMode(sessionMode);
     m_desktopChoose->setEnabled(desktopOwned && connected && !busy);
     m_desktopStop->setEnabled(desktopOwned && m_desktop->Requested());
@@ -1755,14 +2410,14 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         const bool portalSharing = DesktopUsesPortal(QGuiApplication::platformName(), qEnvironmentVariable("XDG_SESSION_TYPE"));
         m_desktopStatus->setText(desktopOwned
             ? portalSharing ? "Turn on your GamePad. The sharing picker opens when it connects." : "Waiting for your GamePad."
-            : "Connect in Desktop or Game mirroring mode to start sharing.");
+            : "Sharing starts when you connect in this mode.");
         if (!desktopOwned) m_desktopAttempted = false;
     } else if (!m_smokeTest && !m_desktopAttempted) {
         StartDesktopSharing();
     }
-    m_screenMode->setEnabled(!running && !busy);
-    m_controllerMode->setEnabled(!running && !busy);
     m_country->setEnabled(!running && !busy);
+
+    // ---- Pairing ----
     const bool pairingError = status.error.has_value() || !m_operationError.isEmpty() ||
         phase == barista::api::SessionPhase::Failed;
     const bool preparing = available && (busy || (!pairingError &&
@@ -1770,11 +2425,11 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         (m_pairingRequested && phase == barista::api::SessionPhase::Idle))));
     const bool pairNow = available && running && owned && !preparing && !pairingError &&
         phase == barista::api::SessionPhase::Pairing;
-    m_pairTitle->setText(pairNow ? "Pair now" : "Pair a GamePad");
+    m_pairTitle->setText(pairNow ? "Press SYNC on your GamePad" : "Pair a GamePad");
     m_pairInstructions->setText(pairNow
-        ? "Press the SYNC button on your GamePad.\nEnter these symbols from left to right."
-        : preparing ? "Keep your GamePad nearby.\nWait for the symbols to appear."
-        : "1. Turn on your GamePad and keep it nearby.\n2. Select Pair below to get started.");
+        ? "Then enter these symbols on its screen, from left to right."
+        : preparing ? "Keep your GamePad nearby. The symbols appear in a moment."
+        : "Turn on your GamePad and keep it nearby, then start pairing. This can replace its pairing with a Wii U.");
     QString stage;
     Tone stageTone = Tone::Neutral;
     if (!available) {
@@ -1788,7 +2443,7 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
         case barista::api::PairingStep::CreatingNetwork: stage = "Creating network…"; break;
         case barista::api::PairingStep::None:
             stage = phase == barista::api::SessionPhase::Idle
-                ? "Waiting for permission…" : "Starting pairing…";
+                ? setupStage : QStringLiteral("Starting pairing…");
             break;
         }
     } else if (pairingError) {
@@ -1797,13 +2452,13 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
             : "Pairing couldn't start. Try again.\nSee Settings → Support for help.";
         stageTone = Tone::Bad;
     } else if (running && !pairNow) {
-        stage = "End the current session on Home before pairing.";
+        stage = "Disconnect the current session on Home before pairing.";
         stageTone = Tone::Warning;
     } else if (!supported) {
-        stage = "Select Screen + controller in Settings → General.";
+        stage = "Choose Screen + controller on Home.";
         stageTone = Tone::Warning;
     } else if (!validAdapter) {
-        stage = "Choose an available Wi-Fi adapter in Settings → General.";
+        stage = "Choose an available Wi-Fi adapter on Home or in Settings.";
     } else if (!validCountry) {
         stage = "Check your country code in Settings → General.";
         stageTone = Tone::Warning;
@@ -1815,11 +2470,14 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     static_cast<PairingProgressLabel*>(m_pairStage)->SetBreathing(preparing);
     m_pair->setEnabled(m_pair->isEnabled() && !preparing);
     m_pair->setText(preparing ? "Starting…" : pairNow ? "Pairing…" : "Pair");
+    const bool pairingActive = m_pairingRequested || (owned &&
+        (phase == barista::api::SessionPhase::Pairing ||
+         ((phase == barista::api::SessionPhase::Starting || phase == barista::api::SessionPhase::Preparing) &&
+          status.pairingStep != barista::api::PairingStep::None)));
+    m_cancelPair->setVisible(pairingActive && phase != barista::api::SessionPhase::Stopping);
     m_endpoint->setText(mediaEndpoint);
     m_copy->setEnabled(!m_endpoint->text().isEmpty());
-    const auto error = m_operationError.isEmpty()
-        ? status.error ? QString::fromStdString(status.error->message) : QString()
-        : m_operationError;
+    m_homeCopy->setEnabled(!m_endpoint->text().isEmpty());
     if (!error.isEmpty()) {
         QString details = error;
         if (status.error && !status.error->diagnosticCode.empty())
@@ -1832,14 +2490,6 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     else if (available) m_details->setText(QString("Service: %1\nSession: %2\nMode: %3")
         .arg(QString::fromStdString(status.platform),phaseText,
             QString::fromLatin1(barista::api::SessionModeName(sessionMode))));
-    if (available && !error.isEmpty()) {
-        m_hint->setText("The last operation reported a problem. Open Settings → Support before trying again.");
-        m_hint->show();
-        SetTone(m_hint,Tone::Bad);
-    }
-    if (available && !running && error.isEmpty() && !validAdapter)
-        m_hint->setText("Choose an available Wi-Fi adapter in Settings → General. Plug in your adapter or refresh the list.");
-    const bool hasError = !error.isEmpty() && !status.activating;
     const bool retryable = !status.error || (status.error->code != barista::api::ErrorCode::Unauthorized &&
         status.error->code != barista::api::ErrorCode::Unsupported &&
         status.error->code != barista::api::ErrorCode::InvalidArgument);

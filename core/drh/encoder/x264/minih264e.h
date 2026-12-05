@@ -646,6 +646,12 @@ typedef struct H264E_persist_tag
 {
     H264E_create_param_t param;     // Copy of create parameters
     H264E_io_yuv_t inp;             // Input picture
+    struct
+    {
+        uint8_t prior_luma[27 * 15]; // One sample per 32x32 area of the GamePad surface
+        int valid;
+        int active;
+    } drh_fade;
 
     struct
     {
@@ -9709,6 +9715,26 @@ static int intra_estimate_16x16(pix_t *p, int s, int avail, int qp)
         return 2;
 }
 
+/* H.264 8.3.3.4. The architecture-specific luma predictors implement modes 0-2. */
+static void intra_predict_luma_plane(pix_t *pred, const pix_t *left, const pix_t *top, int corner)
+{
+    int horizontal = 0, vertical = 0;
+    for (int i = 1; i <= 8; ++i)
+    {
+        horizontal += i * (top[7 + i] - (i == 8 ? corner : top[7 - i]));
+        vertical += i * (left[7 + i] - (i == 8 ? corner : left[7 - i]));
+    }
+    const int a = 16 * (left[15] + top[15]);
+    const int b = (5 * horizontal + 32) >> 6;
+    const int c = (5 * vertical + 32) >> 6;
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x)
+        {
+            const int value = (a + b * (x - 7) + c * (y - 7) + 16) >> 5;
+            pred[y * 16 + x] = (pix_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+        }
+}
+
 /**
 *   Estimate cost of 16x16 intra predictor
 *
@@ -9743,7 +9769,7 @@ static void intra_choose_16x16(h264e_enc_t *enc, pix_t *left, pix_t *top, int av
         (avail & (AVAIL_T + AVAIL_L + AVAIL_TL)) == (AVAIL_T + AVAIL_L + AVAIL_TL))
     {
         int planar_cost;
-        h264e_intra_predict_16x16(enc->ptest, left, top, 3);
+        intra_predict_luma_plane(enc->ptest, left, top, enc->top_line[32]);
         planar_cost = h264e_sad_mb_unlaign_8x8(enc->scratch->mb_pix_inp, 16, enc->ptest, sad4)
             + MUL_LAMBDA(bitsize_ue(4), g_lambda_q4[enc->rc.qp])
             + g_lambda_i16_q4[enc->rc.qp];
@@ -10182,9 +10208,22 @@ static void inter_choose_mode(h264e_enc_t *enc)
         enc->mb.mvd[0] = mv_sub(point(0, 0), mv_pred_16x16);
         interpolate_luma(ref_yuv, ref_stride,
             mb_abs_mv(enc, point(0, 0)), point(16, 16), enc->pbest);
-        enc->mb.cost = h264e_sad_mb_unlaign_wh(enc->scratch->mb_pix_inp,
-            16, enc->pbest, point(16, 16)) +
-            me_mv_cost(point(0, 0), mv_pred_16x16, enc->rc.qp);
+        const pix_t *input = enc->scratch->mb_pix_inp;
+        int sad = h264e_sad_mb_unlaign_wh(input, 16, enc->pbest, point(16, 16));
+        enc->mb.cost = sad + me_mv_cost(point(0, 0), mv_pred_16x16, enc->rc.qp);
+        if (enc->drh_fade.active && sad > 0 && sad <= 5 * 256)
+        {
+            // At QP28 a weak, uniform P residual can quantize to zero for several
+            // frames. Intra16x16's separate luma DC transform can code the change.
+            int lo = input[0], hi = input[0];
+            for (int i = 1; i < 256 && hi - lo <= 4; ++i)
+            {
+                lo = MIN(lo, input[i]);
+                hi = MAX(hi, input[i]);
+            }
+            if (hi - lo <= 4)
+                enc->mb.cost = 0x7fffffff;
+        }
         return;
     }
 
@@ -10984,7 +11023,10 @@ static int rc_frame_start(h264e_enc_t *enc, int is_intra, int is_refers_to_long_
     qp = enc->rc.qp;
 
     enc->rc.qp_smooth = qp << 8;
-    enc->rc.prev_qp = qp;
+    // The GamePad supplies an implicit QP32 slice header, even when a later
+    // coded macroblock signals a different quantizer. mb_write advances
+    // prev_qp only when it writes mb_qp_delta; mb_deblock uses that value.
+    enc->rc.prev_qp = enc->param.b_drh_mode ? 32 : qp;
 
     return (enc->rc.vbv_bits > enc->param.vbv_size_bytes*8);
 }
@@ -11602,6 +11644,35 @@ static int check_parameters_align(const H264E_create_param_t *opt, const H264E_i
     return H264E_STATUS_SUCCESS;
 }
 
+// Recognize small brightness changes across the source picture. Static images,
+// scene cuts and mixed-direction motion use the ordinary inter mode decision.
+static void drh_update_fade(h264e_enc_t *enc, int frame_type)
+{
+    enc->drh_fade.active = 0;
+    if (!enc->param.b_drh_mode || !enc->param.zero_motion_flag || enc->run_param.qp_min != 28)
+    {
+        enc->drh_fade.valid = 0;
+        return;
+    }
+    int brighter = 0, darker = 0, magnitude = 0, index = 0;
+    for (int y = 16; y < 480; y += 32)
+        for (int x = 16; x < 864; x += 32, ++index)
+        {
+            uint8_t value = enc->inp.yuv[0][y * enc->inp.stride[0] + x];
+            int delta = (int)value - enc->drh_fade.prior_luma[index];
+            enc->drh_fade.prior_luma[index] = value;
+            brighter += delta > 0;
+            darker += delta < 0;
+            magnitude += abs(delta);
+        }
+    const int changed = brighter + darker;
+    // At least an eighth of the samples change, 90% in one direction, by
+    // eight luma codes or fewer on average among the samples that changed.
+    enc->drh_fade.active = enc->drh_fade.valid && frame_type == H264E_FRAME_TYPE_P &&
+        changed >= index / 8 && MIN(brighter, darker) * 10 <= changed && magnitude <= 8 * changed;
+    enc->drh_fade.valid = 1;
+}
+
 /**
 *   Top-level encode function
 *   See header file for details.
@@ -11670,8 +11741,11 @@ int H264E_encode(H264E_persist_t *enc, H264E_scratch_t *scratch, const H264E_run
     }
     if (enc->param.b_drh_mode)
     {
-        enc->run_param.qp_min = 32;
-        enc->run_param.qp_max = 32;
+        int qp = enc->run_param.qp_min;
+        if (!enc->run_param.drh_cabac_context || qp != enc->run_param.qp_max ||
+            (qp != 28 && qp != 30))
+            qp = 32;
+        enc->run_param.qp_min = enc->run_param.qp_max = qp;
     }
 
     enc->speed.disable_deblock = (opt->encode_speed == 8 || opt->encode_speed == 10);
@@ -11723,6 +11797,7 @@ int H264E_encode(H264E_persist_t *enc, H264E_scratch_t *scratch, const H264E_run
     {
         enc->most_recent_ref_frame_idx = long_term_idx_update;
     }
+    drh_update_fade(enc, frame_type);
     if (frame_type == H264E_FRAME_TYPE_KEY)
     {
         int pic_init_qp = enc->param.b_drh_mode ? 32 : 30;
@@ -11730,7 +11805,7 @@ int H264E_encode(H264E_persist_t *enc, H264E_scratch_t *scratch, const H264E_run
         pic_init_qp = MAX(pic_init_qp, enc->run_param.qp_min);
 
         //temp only two layers!
-        enc->sps.pic_init_qp = pic_init_qp;
+        enc->sps.pic_init_qp = enc->param.b_drh_mode ? 32 : pic_init_qp;
         enc->next_idr_pic_id ^= 1;
         enc->frame.num = 0;
 

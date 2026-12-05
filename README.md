@@ -20,12 +20,15 @@ Barista is experimental software and is not affiliated with Nintendo.
 
 ## Requirements
 
-Real GamePad connections require **Linux and a compatible 5 GHz Wi-Fi adapter**.
+On Linux, real GamePad connections require **a compatible 5 GHz Wi-Fi adapter**.
 Barista temporarily takes over the selected adapter, so use Ethernet or a
 second adapter if you also need Internet access.
 
-See [Wi-Fi compatibility](docs/hardware.md) for tested adapters and driver
-limitations. Windows and macOS currently support the portable UI/core only.
+On Windows x64, run `BaristaSetup.exe`. On first launch Barista downloads
+Ubuntu and builds the Linux environment on your PC before the dashboard
+opens. GamePad connections use a dedicated USB Wi-Fi adapter. The TP-Link Nano has been
+tested with a real GamePad and Windows Cemu. macOS supports the portable UI
+and core. [Windows setup](docs/windows-experiment.md) · [Wi-Fi compatibility](docs/hardware.md)
 
 ## Getting started
 

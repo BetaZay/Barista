@@ -1,0 +1,14 @@
+<CPackWiXPatch>
+    <CPackWiXFragment Id="@seed_component@">
+        @legacy_disk_cleanup@
+        <RemoveFile Id="BaristaProvisionLock" Name="build.lock" On="uninstall"/>
+        <RemoveFile Id="BaristaUbuntuImage" Name="ubuntu.img" On="uninstall"/>
+        <RemoveFile Id="BaristaUbuntuPartial" Name="download.partial" On="uninstall"/>
+        <RemoveFile Id="BaristaBuildOverlay" Name="overlay.qcow2" On="uninstall"/>
+        <RemoveFile Id="BaristaBuildCandidate" Name="candidate.qcow2" On="uninstall"/>
+        <RemoveFile Id="BaristaBuildConsole" Name="prepare-console.log" On="uninstall"/>
+        <RemoveFile Id="BaristaBuildResult" Name="prepare-result.txt" On="uninstall"/>
+        <RemoveFile Id="BaristaCheckConsole" Name="check-console.log" On="uninstall"/>
+        <RemoveFile Id="BaristaCheckResult" Name="check-result.txt" On="uninstall"/>
+    </CPackWiXFragment>
+</CPackWiXPatch>

@@ -31,6 +31,81 @@ archive verification and distribute the new trust root before switching signers.
 The initial workflow supports one signing identity; do not simply replace it
 without implementing that transition.
 
+## Windows CI and releases
+
+The publisher signs `updates/windows-v1.json` with the existing Barista GPG
+key. Each channel advertises its latest public release containing
+`BaristaSetup.exe`, `build.json` and their detached signatures.
+A completed Windows Stable promotion refreshes the feed in the same run.
+Linux-only releases can advance while Windows stays on its last complete build.
+The Windows packages include the public key and a checksum-pinned GnuPG verifier.
+
+Continuous builds Windows x64 on code-changing PRs, the merge queue, and pushes
+to `experiment/windows` and `main`. A manual Continuous run also builds it.
+The Linux guest job creates a first-launch seed from the tested Debian package,
+installs it into a pinned Ubuntu image and cold-boots a network-isolated smoke
+test. Windows CI packages the same seed with the native app and QEMU in
+`BaristaSetup.exe`. The Windows runner checks the embedded MSI and verifies
+that setup installs the service and preserves the GamePad profile on removal.
+Where WHPX is available, the runner also provisions and starts a fresh guest.
+Both jobs feed **CI required**. The `package-windows` Actions artifact contains
+`BaristaSetup.exe` and the publisher's input metadata, `windows-build.json`.
+Run the executable to test the installer before publication. A physical GamePad, wireless driver behavior
+and sustained playback still require a hardware test.
+
+The provisioning recipe carries two hashes. `seedSha256` verifies the exact
+installer payload. `backendId` identifies the Linux environment that payload
+creates. The Debian build fingerprints the tested Linux backend independently
+of its release number and source revision. The guest build combines that result
+with the Ubuntu image, APT snapshot and guest provisioning inputs. Windows
+reuses the installed disk when `backendId` matches across releases.
+For reproducible local builds, set `QT_RCC_SOURCE_DATE_OVERRIDE=1` before
+building in a fresh checkout, as CI does for Qt resources. In WSL, point
+`cpack -B` at a Linux filesystem to keep Unix file permissions, then copy the
+finished DEB to Windows.
+
+For upgrades from a local installer that predates `backendId`, keep its tested
+DEB, `seed.iso` and `recipe.json`. On the Linux packaging machine, pass the old
+DEB to `windows-guest-build-inputs.py --legacy-package` and the directory
+containing that ISO and recipe to `windows-guest-smoke.py seed --legacy-provision`.
+The new installer can then migrate that exact disk if its Linux backend and
+provisioning inputs match. Subsequent upgrades use `backendId` directly.
+
+1. For the first Windows Preview, set the repository variable
+   `BARISTA_WINDOWS_PREVIEW_ENABLED=true` when the installer is ready. The
+   existing protected Linux publisher and its OpenPGP signing subkey must also
+   be enabled. Run a new full Continuous build on `main` to allocate a fresh
+   version. The Windows files in its `build-X.Y.N` release are
+   `BaristaSetup.exe`, `BaristaSetup.exe.asc`, `build.json` and `build.json.asc`.
+   The signed manifest records the installer and provisioning seed hashes,
+   source commit and workflow run.
+2. Test the downloaded Preview installer on Windows. To promote it, run
+   **Package repositories** on `main` and enter the version in
+   `promote_windows` (for example, `0.1.123`). The matching Linux Stable
+   release must exist or be selected in `promote` in the same dispatch.
+   Leaving `promote_windows` empty keeps an ordinary Linux promotion Linux-only.
+3. The matching `vX.Y.N` release receives the tested Preview files. Promotion
+   verifies the signed Preview, checks the Stable tag's source commit, and copies
+   the manifest and signatures before uploading the installer. Interrupted promotions retain
+   a `windows-intent-X.Y.N` tag for the next publisher run. Existing matching
+   assets are reused. A conflicting asset stops promotion. The publisher needs
+   permission to attach assets to that Stable release and clean up its intent.
+
+Download the four Windows files from the same GitHub release. Import the published
+Barista key and check its fingerprint, then run the following commands in the
+download directory. Windows may display an unknown publisher because Barista
+uses detached OpenPGP signatures. [Key and fingerprint](updates.md#manual-setup)
+
+```powershell
+gpg --verify .\BaristaSetup.exe.asc .\BaristaSetup.exe
+gpg --verify .\build.json.asc .\build.json
+(Get-FileHash -Algorithm SHA256 .\BaristaSetup.exe).Hash
+```
+
+Compare the final hash with `windows.setup.sha256` in the verified manifest. The executable
+contains its own Windows package. Its Ubuntu image URL, SHA-256 and APT snapshot
+are fixed when the first-launch seed is built. Promotion preserves these inputs.
+
 ## Version assignment
 
 `VERSION` contains major.minor. Continuous assigns its `GITHUB_RUN_NUMBER` as the
@@ -49,8 +124,8 @@ receive a new build number rather than replacing an existing package.
 
 ## Archive, promotion, and deployment
 
-Only code-changing main pushes after **CI required** succeeds supply new
-packages to the protected reusable publisher. It validates native package
+Code-changing pushes and manually dispatched full Continuous runs on `main`
+supply new packages to the protected publisher after **CI required** succeeds. It validates native package
 versions, signs packages/metadata, and archives packages plus a signed
 `build.json` at `build-major.minor.build`. The manifest contains unsigned input
 hashes, final package hashes, the source commit, and originating workflow run.

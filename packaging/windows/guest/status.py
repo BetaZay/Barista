@@ -1,0 +1,203 @@
+"""Expose the Linux session owner on a private virtio serial control port."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+
+def status_probe():
+    with open("/dev/virtio-ports/org.barista.status.1", "r+b", buffering=0) as channel:
+        channel.write(b'{"version":1,"ready":true}\n')
+        line = channel.readline(1025)
+        if len(line) > 1024 or not line.endswith(b"\n"):
+            raise ValueError("invalid request length")
+        request = json.loads(line)
+        if (request.get("version") != 1 or request.get("method") != "GetStatus"
+                or not re.fullmatch("[0-9a-f]{32}", request.get("id", ""))):
+            raise ValueError("invalid status request")
+        bus = subprocess.run(
+            ["busctl", "--system", "--json=short", "call", "org.barista.Service1",
+             "/org/barista/Service1", "org.barista.Service1", "GetStatus"],
+            capture_output=True, check=True, timeout=15,
+        )
+        fields = json.loads(bus.stdout)["data"][0]
+        response = {name: fields[name]["data"] for name in
+                    ("apiVersion", "serviceVersion", "phase", "running", "connected")}
+        response.update(version=1, id=request["id"])
+        channel.write(json.dumps(response).encode() + b"\n")
+
+
+BUSID = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/barista/busid/raw")
+CONTROL = Path("/dev/virtio-ports/org.barista.control.1")
+KERNEL_TRACE = Path("/sys/firmware/qemu_fw_cfg/by_name/opt/barista/kernel-trace/raw")
+CREDENTIALS = Path("/var/lib/drcd/credentials.conf")
+STATUS_FIELDS = set("""
+    apiVersion serviceVersion platform running phase pairingStep connected mode interface
+    batteryAvailable battery ownedByCaller busy error errorCode errorAction appConnected
+    appName appPid appLastSeen appConnectedAt appIdleLogo controllerSupported pairingSupported
+    setupSupported controllerSetupAvailable networkManagerRunning polkitRunning engineInstalled
+    hostapdInstalled authorizationInstalled missingTools legacySessionPresent mediaEndpoint
+""".split())
+
+
+class GuestControl:
+    def __init__(self, service, busid):
+        self.service = service
+        self.busid = busid
+        self.radio = None
+
+    def adapter(self):
+        if self.busid and self.radio is None:
+            from radio import probe
+            self.radio = probe(self.busid)
+        if self.radio and not (Path("/sys/class/net") / self.radio["interface"] / "phy80211").exists():
+            raise RuntimeError("The selected USB adapter is no longer connected")
+        return self.radio
+
+    def needs_pairing(self):
+        # The native saved-pad list was added after AP credentials. Only
+        # declare a fresh installation when both sources are empty.
+        return not CREDENTIALS.exists() and not self.service.SavedGamePads(timeout=15)
+
+    def invoke(self, method, request):
+        if method == "GetStatus":
+            import dbus
+            status = self.service.GetStatus(timeout=15)
+            result = {str(k): bool(v) if isinstance(v, dbus.Boolean) else v
+                      for k, v in status.items() if k in STATUS_FIELDS}
+            result["needsPairing"] = self.needs_pairing()
+            return result
+        if method == "GetMediaTiming":
+            report = self.service.GetDiagnostics(timeout=15)["report"]
+            return "\n".join(line for line in str(report).splitlines()
+                             if line.startswith(("latest_media_timing=", "latest_transport_stats=")))
+        if method == "ListAdapters":
+            radio = self.adapter()
+            return [radio] if radio else []
+        if method == "SavedGamePads":
+            return [{"mac": str(p["mac"]), "name": str(p["name"])}
+                    for p in self.service.SavedGamePads(timeout=15)]
+        if method in ("Pair", "Start"):
+            country = request.get("country", "")
+            if not isinstance(country, str) or not re.fullmatch(r"(?:[A-Z]{2})?", country):
+                raise ValueError("Invalid two-letter regulatory country")
+            code = request.get("code", "")
+            if method == "Pair" and (not isinstance(code, str) or not re.fullmatch(r"[0-3]{4}", code)):
+                raise ValueError("Enter four pairing symbols")
+            if method == "Start" and self.needs_pairing():
+                raise ValueError("Open GamePads → Add GamePad to pair this installation first.")
+            radio = self.adapter()
+            if not radio or not radio["ap"]:
+                raise ValueError("Select a USB wireless adapter with access-point support")
+            if request.get("usbId", radio["usbId"]) != radio["usbId"]:
+                raise ValueError("USB adapter identity changed")
+            iface = radio["interface"]
+            if request.get("interface", iface) not in ("", iface):
+                raise ValueError("The requested interface does not belong to the selected adapter")
+            if method == "Pair":
+                self.service.PairWithCountry(iface, code, "real", country, timeout=135)
+            else:
+                self.service.StartSessionWithCountry(iface, "real", country, timeout=135)
+        elif method == "Stop":
+            self.service.StopSession(timeout=30)
+        elif method == "Shutdown":
+            if self.service.GetStatus(timeout=15).get("ownedByCaller"):
+                self.service.StopSession(timeout=30)
+            os.sync()
+        else:
+            raise ValueError("Unknown guest method")
+        return {}
+
+
+def serve(channel, control):
+    def send(message):
+        data = memoryview(json.dumps(message, separators=(",", ":")).encode() + b"\n")
+        while data:
+            written = channel.write(data)
+            if not written:
+                raise OSError("Guest control port disconnected")
+            data = data[written:]
+
+    send({"version": 1, "ready": True})
+    while line := channel.readline(4097):
+        if len(line) > 4096 or not line.endswith(b"\n"):
+            raise ValueError("Invalid guest request length")
+        request_id = None
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict) or not isinstance(request.get("id"), str) or not re.fullmatch(
+                    r"[0-9a-f]{32}", request["id"]):
+                raise ValueError("Invalid guest request ID")
+            request_id = request["id"]
+            if type(request.get("version")) is not int or request["version"] != 1:
+                raise ValueError("Unsupported guest protocol version")
+            result = control.invoke(request.get("method"), request)
+        except Exception as exc:
+            send({"version": 1, "id": request_id, "ok": False, "error": str(exc)[:512]})
+            continue
+        send({"version": 1, "id": request_id, "ok": True, "result": result})
+        if request.get("method") == "Shutdown":
+            return
+
+
+def kernel_heartbeat():
+    while True:
+        try:
+            # serial-getty may revoke previously opened descriptors at login.
+            fd = os.open("/dev/ttyS0", os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+            try:
+                uptime_ms = time.monotonic_ns() // 1_000_000
+                os.write(fd, f"\nBARISTA_HEARTBEAT {uptime_ms}\n".encode("ascii"))
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+        time.sleep(5)
+
+
+def start_heartbeat():
+    try:
+        if KERNEL_TRACE.read_bytes().rstrip(b"\0") == b"1":
+            return subprocess.Popen([sys.executable, __file__, "--kernel-heartbeat"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    return None
+
+
+def control_main():
+    import dbus
+    busid = BUSID.read_bytes().rstrip(b"\0").decode() if BUSID.exists() else None
+    if busid and not re.fullmatch(r"[1-9]\d*-\d+(?:\.\d+)*", busid):
+        raise ValueError("Invalid configured USB bus ID")
+    # Keep one D-Bus connection for the lifetime of the control session. The
+    # Linux service stops its worker when the D-Bus caller that owns it exits.
+    bus = dbus.SystemBus(private=True)
+    try:
+        service = dbus.Interface(bus.get_object("org.barista.Service1", "/org/barista/Service1"),
+                                 "org.barista.Service1")
+        deadline = time.monotonic() + 15
+        while not CONTROL.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        with CONTROL.open("r+b", buffering=0) as channel:
+            serve(channel, GuestControl(service, busid))
+    finally:
+        bus.close()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--control"]:
+        heartbeat = start_heartbeat()
+        try:
+            control_main()
+        finally:
+            if heartbeat is not None:
+                heartbeat.terminate()
+    elif sys.argv[1:] == ["--kernel-heartbeat"]:
+        kernel_heartbeat()
+    else:
+        status_probe()

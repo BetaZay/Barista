@@ -36,9 +36,18 @@ int main()
 {
     unsetenv("DRCD_FAST_ENCODE");
     unsetenv("DRCD_DISABLE_PLANAR_PREDICTION");
+    unsetenv("DRCD_GAMEPAD_QP");
     auto configured = barista::drh::x264::OptionsFromEnvironment();
-    Check(!configured.fastSearch && configured.disablePlanarPrediction,
+    Check(!configured.fastSearch && configured.disablePlanarPrediction && configured.gamepadQp == 32,
         "native environment defaults are unsafe");
+    for (const auto& [setting, expected] : {std::pair{"28", 28}, {"30", 30}, {"32", 32},
+            {"", 32}, {"0", 32}, {"31", 32}, {"28px", 32}})
+    {
+        setenv("DRCD_GAMEPAD_QP", setting, 1);
+        Check(barista::drh::x264::OptionsFromEnvironment().gamepadQp == expected,
+            "unexpected GamePad quantizer");
+    }
+    unsetenv("DRCD_GAMEPAD_QP");
     setenv("DRCD_FAST_ENCODE", "0", 1);
     configured = barista::drh::x264::OptionsFromEnvironment();
     Check(!configured.fastSearch && configured.disablePlanarPrediction,

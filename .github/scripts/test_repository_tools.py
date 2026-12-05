@@ -25,7 +25,7 @@ class RepositoryToolsTests(unittest.TestCase):
             home.mkdir(mode=0o700)
             env = dict(os.environ, GNUPGHOME=str(home), GH_REPO="test/Barista",
                        GITHUB_RUN_ID="123", RELEASE_VERSION="0.1.123", RELEASE_SOURCE="a" * 40,
-                       PROMOTE_VERSION="")
+                       PROMOTE_VERSION="", WINDOWS_PREVIEW="true", WINDOWS_PROMOTE_VERSION="")
             with patch.dict(os.environ, env):
                 subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-generate-key",
                                 "Barista repository test <test@example.invalid>", "rsa2048", "sign", "1d"], check=True)
@@ -71,10 +71,23 @@ echo test > %{buildroot}/usr/share/barista/test
         arch.mkdir()
         (arch / ".PKGINFO").write_text("pkgname = barista\npkgbase = barista\npkgver = 0.1.123-1\npkgdesc = Repository format test\nurl = https://example.invalid\nbuilddate = 1700000000\npackager = Test\nsize = 0\narch = x86_64\nlicense = MIT\n")
         repositories.run("tar", "--zstd", "-cf", "dist/barista.pkg.tar.zst", "-C", "arch", ".PKGINFO")
+        # Link a genuine, minimal AMD64 PE with the binutils already used here.
+        assembly = root / "setup.s"
+        assembly.write_text(".text\n.globl entry\nentry: xor %eax,%eax\n ret\n")
+        repositories.run("as", "--64", "-o", str(root / "setup.o"), str(assembly))
+        repositories.run("ld", "-mi386pep", "--subsystem", "windows", "--entry", "entry",
+                         "-o", "dist/BaristaSetup.exe", str(root / "setup.o"))
+        repositories.write_json(dist / "windows-build.json", {
+            "version": "0.1.123", "source": "a" * 40, "seed_sha256": "b" * 64,
+            "setup_sha256": repositories.digest(dist / "BaristaSetup.exe")})
+        original_dist = root / "original-dist"
+        shutil.copytree(dist, original_dist)
         real_run = repositories.run
         records = {}
         store = root / "remote"
         store.mkdir()
+        lost_upload_responses = {("v0.1.123", "BaristaSetup.exe")}
+        interrupt_upload = {("v0.1.123", "BaristaSetup.exe")}
 
         def fake_run(*args, cwd=None):
             if args[0] == "docker":
@@ -83,15 +96,30 @@ echo test > %{buildroot}/usr/share/barista/test
             if args[0] != "gh":
                 return real_run(*args, cwd=cwd)
             if args[1] == "api":
+                if "/releases/tags/" in args[-1]:
+                    return json.dumps(records[args[-1].rsplit("/", 1)[1]])
+                if "/git/ref/tags/" in args[-1]:
+                    return json.dumps({"object": {"type": "commit", "sha": "a" * 40}})
                 return json.dumps([list(records.values())])
             command, tag = args[2:4]
             remote = store / tag
             if command == "create":
-                records[tag] = {"tag_name": tag, "draft": "--draft" in args}
+                records[tag] = {"tag_name": tag, "draft": "--draft" in args,
+                                "prerelease": "--prerelease" in args, "assets": []}
                 remote.mkdir()
             elif command == "upload":
                 for file in args[4:]:
-                    shutil.copy2(file, remote / Path(file).name)
+                    name = Path(file).name
+                    if (tag, name) in interrupt_upload:
+                        interrupt_upload.remove((tag, name))
+                        raise subprocess.CalledProcessError(1, args, stderr="interrupted before upload")
+                    self.assertFalse((remote / name).exists(), f"attempted to replace {tag}/{name}")
+                    shutil.copy2(file, remote / name)
+                    records[tag]["assets"].append({"name": name, "state": "uploaded",
+                                                   "digest": "sha256:" + repositories.digest(remote / name)})
+                    if (tag, name) in lost_upload_responses:
+                        lost_upload_responses.remove((tag, name))
+                        raise subprocess.CalledProcessError(1, args, stderr="HTTP 502 after upload")
             elif command == "edit":
                 records[tag]["draft"] = False
             elif command == "delete":
@@ -99,16 +127,21 @@ echo test > %{buildroot}/usr/share/barista/test
                 shutil.rmtree(remote)
             elif command == "download":
                 directory = Path(args[args.index("--dir") + 1])
-                pattern = args[args.index("--pattern") + 1] if "--pattern" in args else "*"
+                patterns = [args[i + 1] for i, arg in enumerate(args) if arg == "--pattern"] or ["*"]
                 for file in remote.iterdir():
-                    if fnmatch.fnmatch(file.name, pattern):
+                    if any(fnmatch.fnmatch(file.name, p) for p in patterns):
                         shutil.copy2(file, directory / file.name)
             else:
                 self.fail(f"Unexpected fake GitHub command: {args}")
             return ""
 
         with patch.object(repositories, "run", side_effect=fake_run):
+            staging = Path("archives/0.1.123")
+            staging.mkdir(parents=True)
+            (staging / "old-attachment.exe").write_bytes(b"from an interrupted draft")
+            (staging / "Barista.msi").write_bytes(b"from an offline build")
             repositories.prepare()
+            self.assertFalse((store / "build-0.1.123/old-attachment.exe").exists())
             preview = json.loads(Path("site/updates/v1.json").read_text())
             self.assertNotIn("stable", preview["channels"])
             self.assertEqual(Path("site/install.sh").read_bytes(),
@@ -116,6 +149,25 @@ echo test > %{buildroot}/usr/share/barista/test
             self.assertTrue(Path("site/install.sh").stat().st_mode & 0o111)
             archive = repositories.verify_archive(Path("archives/0.1.123"))
             self.assertEqual(archive["version"], "0.1.123")
+            setup = {"file": "BaristaSetup.exe", "sha256": repositories.digest(dist / "BaristaSetup.exe")}
+            self.assertEqual(archive["windows"], {"setup": setup, "seed_sha256": "b" * 64})
+            self.assertEqual(archive["unsigned"]["BaristaSetup.exe"], setup["sha256"])
+            self.assertNotIn("Barista.msi", archive["unsigned"])
+            self.assertFalse(list((store / "build-0.1.123").glob("*.msi*")))
+            self.assertFalse(list(Path("site").rglob("*.msi")))
+            self.assertFalse(list(Path("site").rglob("*.exe")))
+            windows_feed = Path("site/updates/windows-v1.json")
+            real_run("gpg", "--verify", str(windows_feed) + ".asc", str(windows_feed))
+            self.assertEqual(json.loads(windows_feed.read_text())["channels"], {"preview": {"version": "0.1.123"}})
+            bad_dir = root / "bad-setup"
+            shutil.copytree(store / "build-0.1.123", bad_dir)
+            (bad_dir / "BaristaSetup.exe").write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch: BaristaSetup.exe"):
+                repositories.verify_archive(bad_dir)
+            shutil.copy2(dist / "BaristaSetup.exe", bad_dir / "BaristaSetup.exe")
+            shutil.copy2(bad_dir / "build.json.asc", bad_dir / "BaristaSetup.exe.asc")
+            with self.assertRaises(subprocess.CalledProcessError):
+                repositories.verify_archive(bad_dir)
             # Validate actual signed APT, RPM metadata, and pacman databases.
             real_run("gpg", "--verify", "site/apt/ubuntu/noble/dists/preview/InRelease")
             real_run("gpg", "--verify", "site/rpm/fedora/44/preview/x86_64/repodata/repomd.xml.asc",
@@ -168,6 +220,40 @@ echo test > %{buildroot}/usr/share/barista/test
             repositories.finalize()
             self.assertIn("v0.1.123", records)
             self.assertNotIn("stable-intent-0.1.123", records)
+            self.assertFalse((store / "v0.1.123/Barista.msi").exists())
+            self.assertFalse((store / "v0.1.123/BaristaSetup.exe").exists())
+            # Refreshing Linux metadata downloads only the Linux packages. The
+            # independent Windows approval survives loss of the original run.
+            (Path("archives/0.1.123") / "BaristaSetup.exe").unlink()
+            shutil.rmtree("site")
+            os.environ["WINDOWS_PROMOTE_VERSION"] = "0.1.123"
+            assets = records["build-0.1.123"]["assets"]
+            setup_sig = next(item for item in assets if item["name"] == "BaristaSetup.exe.asc")
+            assets.remove(setup_sig)
+            with self.assertRaisesRegex(ValueError, "Missing Windows assets for BaristaSetup.exe"):
+                repositories.prepare()
+            assets.append(setup_sig)
+            repositories.prepare()
+            self.assertFalse(Path("archives/0.1.123/BaristaSetup.exe").exists())
+            os.environ["WINDOWS_PROMOTE_VERSION"] = ""
+            with self.assertRaises(subprocess.CalledProcessError):
+                repositories.finish_windows_promotions()
+            self.assertIn("windows-intent-0.1.123", records)
+            self.assertTrue((store / "v0.1.123/BaristaSetup.exe.asc").is_file())
+            self.assertFalse((store / "v0.1.123/BaristaSetup.exe").exists())
+            self.assertNotIn("stable", repositories.windows_notice(repositories.releases())["channels"])
+            repositories.finish_windows_promotions()
+            refreshed = repositories.write_windows_notice(repositories.releases())
+            self.assertEqual(refreshed["channels"]["stable"], {"version": "0.1.123"})
+            real_run("gpg", "--verify", str(windows_feed) + ".asc", str(windows_feed))
+            self.assertFalse(lost_upload_responses)
+            repositories.promote_windows("0.1.123")  # All uploaded assets are reused.
+            self.assertNotIn("windows-intent-0.1.123", records)
+            stable_files = {"BaristaSetup.exe", "BaristaSetup.exe.asc", "build.json", "build.json.asc"}
+            self.assertEqual({p.name for p in (store / "v0.1.123").iterdir()}, stable_files)
+            for name in stable_files:
+                self.assertEqual((store / "v0.1.123" / name).read_bytes(),
+                                 (store / "build-0.1.123" / name).read_bytes())
             # Native signature verification must reject damaged RPM bytes.
             damaged = Path("damaged.rpm")
             damaged.write_bytes(signed_rpm.read_bytes()[:-32] + b"x" * 32)
@@ -188,6 +274,7 @@ echo test > %{buildroot}/usr/share/barista/test
             (arch / ".PKGINFO").write_text((arch / ".PKGINFO").read_text().replace("0.1.123", "0.1.124"))
             real_run("tar", "--zstd", "-cf", "dist/barista.pkg.tar.zst", "-C", "arch", ".PKGINFO")
             os.environ["RELEASE_VERSION"] = "0.1.124"
+            os.environ["WINDOWS_PREVIEW"] = "false"
             shutil.rmtree("site")
             repositories.prepare()
             notices = json.loads(Path("site/updates/v1.json").read_text())
@@ -200,6 +287,78 @@ echo test > %{buildroot}/usr/share/barista/test
             inrelease.write_text(inrelease.read_text().replace("Codename: preview", "Codename: altered"))
             with self.assertRaises(subprocess.CalledProcessError):
                 real_run(*apt_args, "-o", "APT::Update::Error-Mode=any", "update")
+
+            # Published Windows assets can still be verified after their Preview expires.
+            shutil.rmtree("site")
+            os.environ.update(RELEASE_VERSION="", PROMOTE_VERSION="0.1.124")
+            repositories.prepare()
+            repositories.finalize()
+            fake_run("gh", "release", "delete", "build-0.1.123", "--yes", "--cleanup-tag")
+            shutil.rmtree("site")
+            os.environ.update(PROMOTE_VERSION="", WINDOWS_PROMOTE_VERSION="0.1.123")
+            repositories.prepare()
+            self.assertNotIn("windows-intent-0.1.123", records)
+            self.assertEqual(repositories.digest(store / "v0.1.123/BaristaSetup.exe"), archive["windows"]["setup"]["sha256"])
+
+            # Reconstruct both historical signed archive formats. The original
+            # CI inputs must still be retryable and promote byte-for-byte.
+            properties = root / "Property.idt"
+            properties.write_bytes(("\r\n".join((
+                "Property\tValue", "s72\tl0", "Property\tProperty", "ProductName\tBarista",
+                "ProductVersion\t0.1.123", "UpgradeCode\t{B5D551E3-4526-44E6-893E-A71355CB6A7F}", ""
+            ))).encode())
+            old_msi = root / "Barista.msi"
+            real_run("msibuild", str(old_msi), "-i", str(properties))
+            msi_hash = repositories.digest(old_msi)
+            os.environ.update(RELEASE_VERSION="0.1.123", WINDOWS_PREVIEW="true")
+            for format_name in ("msi-only", "dual"):
+                with self.subTest(format_name=format_name):
+                    store = root / (format_name + "-remote")
+                    store.mkdir()
+                    records.clear()
+                    fake_run("gh", "release", "create", "build-0.1.123", "--prerelease")
+                    fake_run("gh", "release", "create", "v0.1.123")
+                    legacy = root / (format_name + "-archive")
+                    legacy.mkdir()
+                    for pattern in ("*.deb", "*.rpm", "*.pkg.tar.zst*"):
+                        for package in bad_dir.glob(pattern):
+                            shutil.copy2(package, legacy)
+                    shutil.rmtree(dist)
+                    shutil.copytree(original_dist, dist)
+                    shutil.copy2(old_msi, dist)
+                    shutil.copy2(old_msi, legacy)
+                    repositories.sign(legacy / "Barista.msi")
+                    old_meta = {"version": "0.1.123", "source": "a" * 40, "guest_sha256": "b" * 64,
+                                "msi_sha256": msi_hash}
+                    manifest = json.loads((bad_dir / "build.json").read_text())
+                    manifest["windows"] = {"file": "Barista.msi", "sha256": msi_hash, "guest_sha256": "b" * 64}
+                    manifest["unsigned"]["Barista.msi"] = msi_hash
+                    expected = {"Barista.msi", "Barista.msi.asc", "build.json", "build.json.asc"}
+                    if format_name == "dual":
+                        old_meta["setup_sha256"] = setup["sha256"]
+                        manifest["windows"]["setup"] = setup
+                        shutil.copy2(dist / "BaristaSetup.exe", legacy)
+                        repositories.sign(legacy / "BaristaSetup.exe")
+                        expected.update(("BaristaSetup.exe", "BaristaSetup.exe.asc"))
+                    else:
+                        (dist / "BaristaSetup.exe").unlink()
+                        del manifest["unsigned"]["BaristaSetup.exe"]
+                    repositories.write_json(legacy / "build.json", manifest)
+                    repositories.sign(legacy / "build.json")
+                    repositories.write_json(dist / "windows-build.json", old_meta)
+                    fake_run("gh", "release", "upload", "build-0.1.123", *map(str, legacy.iterdir()))
+                    repositories.archive(list(records.values()))
+                    if format_name == "msi-only":
+                        shutil.copy2(original_dist / "BaristaSetup.exe", dist)
+                        old_meta["setup_sha256"] = setup["sha256"]
+                        repositories.write_json(dist / "windows-build.json", old_meta)
+                        with self.assertRaisesRegex(ValueError, "immutable"):
+                            repositories.archive(list(records.values()))
+                    repositories.promote_windows("0.1.123")
+                    stable = store / "v0.1.123"
+                    self.assertEqual({p.name for p in stable.iterdir()}, expected)
+                    for name in expected:
+                        self.assertEqual((stable / name).read_bytes(), (legacy / name).read_bytes())
 
 
 if __name__ == "__main__":

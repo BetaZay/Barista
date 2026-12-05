@@ -1,0 +1,7 @@
+{
+  "baseUrl": "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img",
+  "baseSha256": "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94",
+  "baseBytes": 621284352,
+  "aptSnapshot": "20261201T000000Z",
+  "gamepadQp": 28
+}

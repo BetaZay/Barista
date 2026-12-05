@@ -1,0 +1,10 @@
+<CPackWiXPatch>
+    <CPackWiXFragment Id="CM_CP_bin.barista_host.exe">
+        <ServiceInstall Id="BaristaHostInstall" Name="Barista"
+            DisplayName="Barista" Description="Runs Barista's Linux GamePad backend using Windows Hypervisor Platform."
+            Type="ownProcess" Start="demand" ErrorControl="normal" Account="NT AUTHORITY\LocalService">
+            <PermissionEx Id="BaristaHostAccess" Sddl="D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRPLO;;;IU)"/>
+        </ServiceInstall>
+        <ServiceControl Id="BaristaHostControl" Name="Barista" Stop="both" Remove="uninstall" Wait="yes"/>
+    </CPackWiXFragment>
+</CPackWiXPatch>

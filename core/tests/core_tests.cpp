@@ -52,6 +52,9 @@ int main()
     check(barista::api::ClassifyDiagnosticMessage("adapter wlan0 has no usable 5 GHz AP channel because the wireless regulatory domain marks pairing channels no-IR") == "AP_REGULATORY_BLOCKED");
     check(barista::api::AdviceForDiagnostic("AP_REGULATORY_BLOCKED").action.find("country code") != std::string_view::npos);
     check(barista::api::AdviceForDiagnostic("PAIRING_TIMEOUT").action.find("SYNC") != std::string_view::npos);
+    check(barista::api::IsKnownDiagnosticCode("NETWORK_SUBNET_CONFLICT"));
+    check(barista::api::DiagnosticSeverity("NETWORK_SUBNET_CONFLICT") == "warning");
+    check(barista::api::AdviceForDiagnostic("NETWORK_SUBNET_CONFLICT").summary.find("192.168.1.0/24") != std::string_view::npos);
     check(barista::api::IsKnownDiagnosticCode("MEDIA_TRANSPORT_STATS"));
     check(!barista::api::IsKnownDiagnosticCode("SECRET_AABBCCDDEEFF"));
     check(barista::api::IsSafeDiagnosticDetail("Media UDP: video=120 audio=30 errors=0"));

@@ -234,6 +234,11 @@ Detailed measurements are in [the experiment report](gamepad-recovery-experiment
   format age median/p99 1,695/2,032 us. Keep opt-in for a failing-adapter trial;
   no compatibility fix is claimed from the working USB comparison.
 
+- [x] **QP28 on the Windows guest — retained for the next local trial.** The
+  user reported a substantial reduction in visible blocking in Wind Waker.
+  Occasional judder, lingering fades and a separate full-stream freeze remain
+  open. See the December Windows entry in the experiment report.
+
 Further candidates need a concrete hypothesis before becoming trials:
 
 - Content-dependent transition load: colored fades and sliding graphics,

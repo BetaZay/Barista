@@ -54,14 +54,41 @@ worker contains the native encoder implementation. A fresh Ninja Debug build
 with `BARISTA_BUILD_ENGINE=OFF` passes all six desktop-only tests (local socket
 access is required for the single-instance test).
 
-The environment-selectable native configuration exposes fast search and planar prediction.
-`DRCD_VIDEO_QP`, `DRCD_QP28`, `DRCD_LEGACY_ENCODER_QUALITY`, and
-`DRCD_INTRA_REFRESH` are retired encoder settings and have no effect. QP is fixed
-at 32; recovery uses requested IDRs and a proactive reset after 60 frames,
-not cyclic intra-refresh. The retained native adapter also selects explicit
+The native encoder defaults to QP32. Set `DRCD_GAMEPAD_QP=30` or
+`DRCD_GAMEPAD_QP=28` to opt into a lower quantizer. The slice still begins
+at QP32. A signed CABAC macroblock delta changes it at the first Intra16x16
+or residual-bearing macroblock. The value carries across all five chunks.
+Uncoded and skipped macroblocks retain the previous QP for deblocking.
+The end of each slice resets this state. `DRCD_VIDEO_QP`, `DRCD_QP28`,
+`DRCD_LEGACY_ENCODER_QUALITY`, and `DRCD_INTRA_REFRESH` remain retired.
+Fast search and planar prediction are independently selectable. Recovery
+uses requested IDRs and a proactive reset after 60 frames. The native adapter selects explicit
 zero-motion P coding; trial history and physical results are recorded below. Status messages
 report those native behaviors rather than the former x264 policies.
 No GamePad hardware playback or radio timing validation is claimed here.
+
+The QP28 and QP30 reconstruction tests cover 300 pictures using the implicit
+GamePad headers. A separate test delays the first coded inter macroblock
+until the third transport chunk and checks its decoded luma against the
+H.264 inverse transform for each supported QP. In a four-frame Wind Waker HD
+fixture the CABAC payloads totaled 47,609 bytes at QP32, 59,058 at QP30
+and 72,282 at QP28. Visible luma PSNR rose on all four frames and excess
+error at 16-pixel boundaries fell. The QP32 payload and references matched
+the previous encoder byte-for-byte. These frame sizes measure compression
+on that sample. Radio capacity and physical compatibility require a live test.
+
+At QP28, a flat gray ramp changing one luma code per frame previously held
+its decoded brightness on 74 of 96 changing frames. On reaching black it
+remained four codes bright for eight frames, until the next scheduled IDR.
+During small, coherent source brightness changes the encoder now selects
+Intra16x16 for smooth blocks whose inter prediction has a small residual.
+Its separate luma DC transform can represent these steps. On the same ramp
+each decoded step matched the source, including the first black frame. On
+a dark gradient the maximum error in mean visible luma fell from 2.57 to
+0.08 codes. Four captured gameplay frames, a held scene, and a repeated
+motion sequence yielded identical compressed bytes before and after the
+change. The regression checks the decoded brightness of each gray and
+gradient frame against its source with the standard GamePad headers.
 
 The native adapter now explicitly skips unused CAVLC residual serialization,
 while diagnostic callers retain complete CAVLC by default. An old/new native

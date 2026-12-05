@@ -9,6 +9,31 @@ as the selected tested Preview.
 
 ## Availability
 
+### Windows x64
+
+Open **Settings → About** and choose **Stable** or **Preview**. Barista checks
+daily unless you turn off automatic checks. Use **Check for updates** to check
+immediately. Choose the offered update to download it. Barista verifies the
+channel notice, release manifest, and installer using the Barista signing key
+and checks the installer checksum. When ready, end any GamePad session and
+choose **Close Barista and install**. Windows Installer upgrades the app and
+service. Barista reopens after a successful upgrade.
+
+Windows releases provide `BaristaSetup.exe`. Updates to the Windows app or
+installer reuse the existing Linux environment when its backend matches.
+Barista offers to download and create the environment when its disk is missing
+or the update requires different Linux software, drivers or Ubuntu image.
+Settings and saved GamePad pairings survive the upgrade. If you used an older
+offline MSI and its updater expects another MSI, run `BaristaSetup.exe` from
+the new release once. Subsequent updates use the online installer.
+
+To remove Barista, reopen **BaristaSetup.exe** and choose **Uninstall**,
+or select **Barista → Uninstall** in Windows **Settings → Apps → Installed apps**.
+Windows removes the application, service, and packaged or generated Linux
+environment. GamePad profiles remain available for a future installation.
+
+### Linux
+
 The signed Preview repositories are live. Stable becomes available when a
 tested Preview build is promoted. Do not import an unverified key or disable
 signature checks to work around an unavailable repository.

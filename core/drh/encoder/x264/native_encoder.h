@@ -13,7 +13,7 @@ namespace barista::drh::x264
 class NativeEncoder final : public VideoEncoder
 {
 public:
-    explicit NativeEncoder(const EncoderOptions& options)
+    explicit NativeEncoder(const EncoderOptions& options) : m_qp(options.gamepadQp)
     {
         H264E_create_param_t parameters{};
         parameters.width = DrcVideoWidth;
@@ -74,7 +74,7 @@ public:
         H264E_run_param_t run{};
         run.frame_type = idr ? H264E_FRAME_TYPE_KEY : H264E_FRAME_TYPE_P;
         run.encode_speed = m_speed;
-        run.qp_min = run.qp_max = 32;
+        run.qp_min = run.qp_max = m_qp;
         run.drh_cabac_context = &slice;
         run.skip_unused_cavlc_residual_flag = 1;
         unsigned char* diagnosticOutput = nullptr;
@@ -104,5 +104,6 @@ private:
     bool m_firstFrame = true;
     unsigned m_frameIndex = 0;
     int m_speed = 5;
+    int m_qp;
 };
 }

@@ -15,6 +15,10 @@ on:
         description: 'Preview version to promote to Stable; blank refreshes metadata'
         type: string
         default: ''
+      promote_windows:
+        description: 'Promote the tested Windows installer to this Stable version'
+        type: string
+        default: ''
   schedule:
     - cron: '17 5 * * 1'
 
@@ -29,7 +33,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' && vars.BARISTA_REPOSITORIES_ENABLED == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -43,6 +47,8 @@ jobs:
       RELEASE_VERSION: ${{ inputs.version || '' }}
       RELEASE_SOURCE: ${{ inputs.source || '' }}
       PROMOTE_VERSION: ${{ inputs.promote || '' }}
+      WINDOWS_PROMOTE_VERSION: ${{ inputs.promote_windows || '' }}
+      WINDOWS_PREVIEW: ${{ vars.BARISTA_WINDOWS_PREVIEW_ENABLED }}
       SIGNING_FINGERPRINT: ${{ vars.BARISTA_SIGNING_FINGERPRINT }}
     steps:
       - uses: actions/checkout@v4
@@ -51,9 +57,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: inputs.version != '' && inputs.version != null
         with:
-          pattern: package-*
+          pattern: package-{deb,rpm,arch}
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: inputs.version != '' && inputs.version != null && vars.BARISTA_WINDOWS_PREVIEW_ENABLED == 'true'
+        with:
+          name: package-windows
+          path: dist
       - name: Install repository tools
         run: |
           sudo apt-get update
@@ -77,6 +88,25 @@ jobs:
         id: deploy
       - name: Finalize publication and clean up releases
         run: python3 .github/scripts/repositories.py finalize
+      - name: Complete approved Windows promotions
+        run: python3 .github/scripts/repositories.py windows-stable
+      - name: Refresh Windows update notices after promotion
+        id: windows-notice
+        run: |
+          cp site/updates/windows-v1.json "$RUNNER_TEMP/previous-windows.json"
+          python3 .github/scripts/repositories.py windows-notice
+          if ! cmp -s "$RUNNER_TEMP/previous-windows.json" site/updates/windows-v1.json; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.windows-notice.outputs.changed == 'true'
+        with:
+          name: github-pages-windows
+          path: site
+      - uses: actions/deploy-pages@v4
+        if: steps.windows-notice.outputs.changed == 'true'
+        with:
+          artifact_name: github-pages-windows
       - name: Remove signing material
         if: always()
         run: |

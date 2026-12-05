@@ -676,16 +676,18 @@ void MediaStreamer::video_loop()
 	m_transport.report_status(send_time_video
 		? "Media sync: format AP TSF-1250us, video 5000us later with identical timestamp; PCM unchanged"
 		: "Video timestamp: baseline before encoding and pacing sleep");
-	m_transport.report_status("DRH native encoder: fixed QP=32, chroma QP offset=0, continuous CABAC slice");
+	const auto encoder_options = x264::OptionsFromEnvironment();
+	m_transport.report_status("DRH native encoder: QP=" + std::to_string(encoder_options.gamepadQp) +
+		", chroma QP offset=0, continuous CABAC slice");
 	m_transport.report_status("Video encoder experiment: skip unused CAVLC residual serialization; preserve CABAC and reconstruction state");
-	m_transport.report_status(x264::OptionsFromEnvironment().disablePlanarPrediction
+	m_transport.report_status(encoder_options.disablePlanarPrediction
 		? "Video planar prediction: disabled for GamePad compatibility"
 		: "Video planar prediction: enabled; GamePad compatibility unverified");
 	const bool reference_options = DefaultEnabled("DRCD_REFERENCE_VIDEO_OPTIONS");
 	m_transport.report_status(reference_options
 		? "Video options: reference console order (IDR / rate / decode / rows)"
 		: "Video options: baseline order");
-	m_transport.report_status(x264::OptionsFromEnvironment().fastSearch
+	m_transport.report_status(encoder_options.fastSearch
 		? "Video encoder: MiniH264 fast search (preset 9)"
 		: "Video encoder: MiniH264 default search (preset 5)");
 	m_transport.report_status("Video prediction experiment: P-skip disabled; explicit inter coding and residual analysis retained");
@@ -939,6 +941,7 @@ void MediaStreamer::video_loop()
 		if (std::chrono::steady_clock::now() >= next_status)
 		{
 			m_transport.report_status("Video encode timing: frames=" + std::to_string(interval_encoded_frames) +
+				" qp=" + std::to_string(encoder_options.gamepadQp) +
 				" avg_us=" + std::to_string(interval_encode_us / std::max<uint64_t>(1, interval_encoded_frames)) +
 				" max_us=" + std::to_string(interval_encode_max_us) +
 				" over_budget=" + std::to_string(interval_over_budget) +

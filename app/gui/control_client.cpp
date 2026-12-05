@@ -7,6 +7,17 @@
 #include <QSysInfo>
 #include <QTimer>
 #include <QVariantMap>
+#ifdef Q_OS_WIN
+#include "../windows/host_inventory.h"
+#include "../windows/host_service.h"
+#include <QFutureWatcher>
+#include <QPromise>
+#include <QProcess>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QThreadPool>
+#include <memory>
+#endif
 #ifdef BARISTA_LINUX_CONTROL
 #include <QDBusConnection>
 #include <QDBusArgument>
@@ -17,6 +28,28 @@
 
 namespace
 {
+#ifdef Q_OS_WIN
+struct HostReply { bool ok; QVariant result; QString error; };
+
+template<class Callback>
+void HostCall(QObject* owner, const QString& method, const QVariantList& args, Callback completed)
+{
+    auto promise = std::make_shared<QPromise<HostReply>>();
+    auto* watcher = new QFutureWatcher<HostReply>(owner);
+    QObject::connect(watcher, &QFutureWatcher<HostReply>::finished, owner, [watcher, completed] {
+        completed(watcher->result());
+        watcher->deleteLater();
+    });
+    promise->start();
+    watcher->setFuture(promise->future());
+    QThreadPool::globalInstance()->start([promise, method, args] {
+        HostReply reply{};
+        reply.ok = barista::windows::CallHost(method, args, reply.result, reply.error);
+        promise->addResult(std::move(reply));
+        promise->finish();
+    });
+}
+#endif
 #ifdef BARISTA_LINUX_CONTROL
 constexpr auto SupportLogDirectory = "/var/log/barista/support";
 
@@ -44,10 +77,15 @@ barista::api::SessionStatus UnavailableStatus(const QString& message)
     status.error = barista::api::Error{
         .code = barista::api::ErrorCode::Unavailable,
         .message = message.toStdString(),
+#ifdef Q_OS_WIN
+        .diagnosticCode = "WINDOWS_RADIO_SESSION_UNAVAILABLE",
+        .action = "Check the Barista Windows service and retry in Settings → Support.",
+#else
         .diagnosticCode = "SERVICE_UNAVAILABLE",
         .action = barista::ServiceRecoveryCommand().isEmpty() ? "Real GamePad connections require Linux."
             : ("Check system D-Bus and the installation. Start the installed service with: " +
                 barista::ServiceRecoveryCommand()).toStdString(),
+#endif
     };
     return status;
 }
@@ -72,6 +110,7 @@ barista::api::SessionStatus DecodeStatus(const QVariantMap& value)
     status.interfaceName = value.value("interface").toString().toStdString();
     status.ownedByCaller = value.value("ownedByCaller").toBool();
     status.busy = value.value("busy").toBool();
+    status.needsPairing = value.value("needsPairing").toBool();
     status.mediaEndpoint = value.value("mediaEndpoint").toString().toStdString();
     status.application.connected = value.value("appConnected").toBool();
     status.application.name = value.value("appName").toString().toStdString();
@@ -99,6 +138,20 @@ barista::api::SessionStatus DecodeStatus(const QVariantMap& value)
             .action = value.value("errorAction").toString().toStdString()};
     return status;
 }
+}
+
+ControlClient::~ControlClient()
+{
+#ifdef Q_OS_WIN
+    if (m_radioLease) {
+        // QProcess normally terminates its child on destruction. The helper
+        // must survive until the guest is stopped and its USB share released.
+        m_radioLease->disconnect(this);
+        m_radioLease->setParent(nullptr);
+        m_radioLease->closeWriteChannel();
+        connect(m_radioLease,&QProcess::finished,m_radioLease,&QObject::deleteLater);
+    }
+#endif
 }
 
 void ControlClient::Refresh() { if (!m_pollPending && QDateTime::currentMSecsSinceEpoch() >= m_nextRetry) Call("GetStatus"); }
@@ -153,6 +206,21 @@ void ControlClient::RefreshGamePads()
         }
         completed->deleteLater();
     });
+#elif defined(Q_OS_WIN)
+    if (m_gamePadsPending || m_operationPending) return;
+    m_gamePadsPending = true;
+    HostCall(this, "SavedGamePads", {}, [this](const HostReply& reply) {
+        m_gamePadsPending = false;
+        if (!reply.ok) return;
+        std::vector<barista::api::GamePad> pads;
+        for (const auto& item : reply.result.toList())
+        {
+            const auto record = item.toMap();
+            if (!record.value("mac").toString().isEmpty())
+                pads.push_back({record.value("mac").toString().toStdString(), record.value("name").toString().toStdString()});
+        }
+        emit GamePads(pads);
+    });
 #else
     emit GamePads({});
 #endif
@@ -178,7 +246,15 @@ void ControlClient::RefreshDiagnostics()
         completed->deleteLater();
     });
 #else
+#ifdef Q_OS_WIN
+    const QString host = barista::windows::HostReport(barista::windows::DiscoverRadios());
+    HostCall(this, "GetMediaTiming", {}, [this, host](const HostReply& reply) {
+        const auto timing = reply.ok ? reply.result.toString() : "Guest media timing unavailable: " + reply.error;
+        emit Diagnostics(host + timing, {}, {}, {});
+    });
+#else
     emit Diagnostics({}, {}, {}, {});
+#endif
 #endif
 }
 void ControlClient::Stop()
@@ -186,48 +262,147 @@ void ControlClient::Stop()
     if (m_operationPending) { m_stopAfterOperation = true; return; }
     Call("StopSession");
 }
+#ifdef Q_OS_WIN
+void ControlClient::CheckUpdateIdle(quint64 request)
+{
+    HostCall(this, "GetStatus", {}, [this, request](const HostReply& reply) {
+        const auto status = reply.result.toMap();
+        QString reason;
+        if (!reply.ok || status.value("running").typeId() != QMetaType::Bool ||
+            status.value("busy").typeId() != QMetaType::Bool)
+            reason = "Barista could not confirm the service is idle. Check Settings → Support and try again.";
+        else if (m_radioLease || m_operationPending || status.value("running").toBool() ||
+                 status.value("busy").toBool() || !status.value("windowsSessionId").toString().isEmpty() ||
+                 status.value("phase").toString() != "idle")
+            reason = "End the active Barista session before installing the update.";
+        emit UpdateIdleChecked(request, reason);
+    });
+}
+#endif
 void ControlClient::Call(const QString& method, const QVariantList& arguments)
 {
-#ifdef BARISTA_LINUX_CONTROL
+#if defined(BARISTA_LINUX_CONTROL) || defined(Q_OS_WIN)
     const bool poll = method == "GetStatus";
+#ifdef Q_OS_WIN
+    if (poll && m_operationPending) return;
+#endif
     if (!poll && m_operationPending) return;
     if (poll) m_pollPending = true;
     else { m_operationPending = true; emit Pending(true); }
+    auto finish = [this,poll,method](bool success, const QVariantMap& status, const QString& error) {
+        if (poll) {
+            m_pollPending = false;
+            if (!success) {
+                m_nextRetry = QDateTime::currentMSecsSinceEpoch() + 5000;
+                emit Status(UnavailableStatus(error));
+            } else {
+                m_nextRetry = 0;
+                auto value = status;
+#ifdef BARISTA_LINUX_CONTROL
+                value.insert("available", true);
+#endif
+                emit Status(DecodeStatus(value));
+            }
+            return;
+        }
+        m_operationPending = false; emit Pending(false);
+        if (!success) emit Error(error);
+        if (method == "StopSession") emit Stopped(success);
+        if (success && (method == "RenameGamePad" || method == "RemoveGamePad"))
+            RefreshGamePads();
+        if (m_stopAfterOperation) {
+            m_stopAfterOperation = false;
+#ifdef Q_OS_WIN
+            if (!success && (method == "PairWithCountry" || method == "StartSessionWithCountry"))
+                emit Stopped(true);
+            else
+#endif
+            QTimer::singleShot(0, this, &ControlClient::Stop);
+        }
+        Refresh();
+    };
+#ifdef Q_OS_WIN
+    if (method == "StopSession" && m_radioLease) {
+        m_radioLease->closeWriteChannel();
+        return;
+    }
+    if (method == "PairWithCountry" || method == "StartSessionWithCountry") {
+        if (m_radioLease) { finish(false, {}, "Stop the current USB session first."); return; }
+        auto* lease = new QProcess(this);
+        m_radioLease = lease;
+        connect(lease, &QProcess::started, this, [lease, method, arguments] {
+            const auto request = QJsonDocument::fromVariant(QVariantMap{{"method", method}, {"arguments", arguments}});
+            lease->write(request.toJson(QJsonDocument::Compact) + '\n');
+        });
+        connect(lease, &QProcess::readyReadStandardOutput, this, [this,lease,finish] {
+            while (lease->canReadLine()) {
+                const auto line = lease->readLine().trimmed();
+                if (line == "STAGE USB") emit RadioSetupProgress("Preparing the USB Wi-Fi adapter…");
+                else if (line == "STAGE GUEST") emit RadioSetupProgress("Starting the Linux guest and GamePad network…");
+                else if (line.startsWith("READY ") && line.size() == 38 && !lease->property("ready").toBool()) {
+                    lease->setProperty("ready", true);
+                    lease->setProperty("sessionId", QString::fromLatin1(line.mid(6)));
+                    finish(true, {}, {});
+                }
+            }
+        });
+        connect(lease, &QProcess::errorOccurred, this, [this,lease,finish](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            m_radioLease = nullptr;
+            finish(false, {}, lease->errorString());
+            lease->deleteLater();
+        });
+        connect(lease, &QProcess::finished, this, [this,lease,finish](int code, QProcess::ExitStatus exit) {
+            m_radioLease = nullptr;
+            const bool success = code == 0 && exit == QProcess::NormalExit;
+            auto error = QString::fromUtf8(lease->readAllStandardError()).trimmed();
+            if (!success && error.isEmpty()) error = "The USB session helper exited unexpectedly.";
+            if (!lease->property("ready").toBool()) {
+                finish(false, {}, error);
+            } else {
+                m_operationPending = false;
+                emit Pending(false);
+                if (!success) emit Error(error);
+                emit Stopped(success);
+                Refresh();
+            }
+            lease->deleteLater();
+        });
+        lease->start(QCoreApplication::applicationDirPath() + "/barista-cli.exe", {"--gui-session-lease"});
+        return;
+    }
+    const auto session = poll && m_radioLease ? m_radioLease->property("sessionId").toString() : QString{};
+    HostCall(this, method, arguments, [this, finish, session](const HostReply& reply) {
+        finish(reply.ok, reply.result.toMap(), reply.error);
+        // A failed read gives no evidence that the session ended. Keep the USB
+        // lease while the normal status timer retries the service.
+        if (reply.ok && !m_operationPending && m_radioLease && !session.isEmpty() &&
+            session == m_radioLease->property("sessionId").toString()) {
+            const auto status = reply.result.toMap();
+            if (status.value("windowsSessionId").toString() != session ||
+                status.value("phase").toString() == "failed")
+                Stop();
+        }
+    });
+#else
     auto message = QDBusMessage::createMethodCall("org.barista.Service1","/org/barista/Service1","org.barista.Service1",method);
     message.setArguments(arguments);
     // The installed activation file starts the idle system service on demand.
     // Only hardware/setup mutations prompt for polkit authorization.
     message.setAutoStartService(true);
     auto* watcher = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(message,poll ? 25000 : 150000),this);
-    connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,poll,method](auto* completed) {
+    connect(watcher,&QDBusPendingCallWatcher::finished,this,[poll,finish](auto* completed) {
         if (poll) {
-            m_pollPending = false;
             QDBusPendingReply<QVariantMap> reply = *completed;
-            if (reply.isError()) {
-                m_nextRetry = QDateTime::currentMSecsSinceEpoch() + 5000;
-                emit Status(UnavailableStatus("Automatic service startup failed. Check the Barista installation and system D-Bus. " + reply.error().message()));
-            } else {
-                m_nextRetry = 0;
-                auto value = reply.value();
-                value.insert("available", true);
-                emit Status(DecodeStatus(value));
-            }
+            finish(!reply.isError(),reply.isError() ? QVariantMap{} : reply.value(),
+                "Automatic service startup failed. Check the Barista installation and system D-Bus. " + reply.error().message());
         } else {
-            m_operationPending = false; emit Pending(false);
             QDBusPendingReply<> reply = *completed;
-            const bool success = !reply.isError();
-            if (!success) emit Error(reply.error().message());
-            if (method == "StopSession") emit Stopped(success);
-            if (success && (method == "RenameGamePad" || method == "RemoveGamePad"))
-                RefreshGamePads();
-            if (m_stopAfterOperation) {
-                m_stopAfterOperation = false;
-                QTimer::singleShot(0, this, &ControlClient::Stop);
-            }
-            Refresh();
+            finish(!reply.isError(),{},reply.error().message());
         }
         completed->deleteLater();
     });
+#endif
 #else
     Q_UNUSED(method); Q_UNUSED(arguments);
     emit Status(UnavailableStatus("No radio/service backend is implemented on this platform yet."));

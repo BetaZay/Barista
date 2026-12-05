@@ -22,7 +22,7 @@ struct CabacMacroblock
 
 inline void EncodeMacroblockHeader(H264CabacWriter& writer, H264CabacContexts& contexts,
     H264SliceKind kind, const CabacMacroblock& mb,
-    const CabacMacroblock* left, const CabacMacroblock* top)
+    const CabacMacroblock* left, const CabacMacroblock* top, int qpDelta, bool previousQpDelta)
 {
     auto decision = [&](unsigned index, bool value)
     {
@@ -125,7 +125,17 @@ inline void EncodeMacroblockHeader(H264CabacWriter& writer, H264CabacContexts& c
             decision(81 + unsigned((l >> 4) == 2) + 2 * unsigned((t >> 4) == 2), (mb.cbp >> 4) == 2);
     }
     if (mb.cbp || mb.type >= 6)
-        decision(60, false); // Fixed QP32: mb_qp_delta is always zero.
+    {
+        // H.264 9.3.2 and 9.3.3: signed unary, with contexts 60/61, 62, then 63.
+        unsigned context = previousQpDelta ? 61 : 60;
+        const int ones = qpDelta > 0 ? 2 * qpDelta - 1 : -2 * qpDelta;
+        for (int i = 0; i < ones; ++i)
+        {
+            decision(context, true);
+            context = i == 0 ? 62 : 63;
+        }
+        decision(context, false);
+    }
 }
 
 inline void EncodeMacroblockResidual(H264CabacWriter& writer, H264CabacContexts& contexts,

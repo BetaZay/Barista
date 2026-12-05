@@ -59,6 +59,8 @@ class RepositoryTests(unittest.TestCase):
         releases.return_value = [
             {"tag_name": "stable-intent-0.1.9", "draft": False},
             {"tag_name": "stable-intent-0.1.8", "draft": False},
+            {"tag_name": "stable-intent-0.1.7", "draft": False},
+            {"tag_name": "windows-intent-0.1.7", "draft": False},
             {"tag_name": "v0.1.8", "draft": False},
             {"tag_name": "build-0.1.1", "draft": False},
             {"tag_name": "build-0.1.9", "draft": False},
@@ -66,7 +68,8 @@ class RepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             promotion = Path(root) / "promotion.json"
             cleanup = Path(root) / "cleanup.json"
-            promotion.write_text(json.dumps({"version": "0.1.9", "source": "a" * 40}))
+            promotion.write_text(json.dumps([{"version": "0.1.7", "source": "b" * 40, "latest": False},
+                                             {"version": "0.1.9", "source": "a" * 40, "latest": True}]))
             cleanup.write_text(json.dumps(["0.1.1"]))
             original = Path.cwd()
             try:
@@ -78,6 +81,10 @@ class RepositoryTests(unittest.TestCase):
         run.assert_any_call("gh", "release", "create", "v0.1.9", "--target", "a" * 40,
                             "--title", "Barista 0.1.9",
                             "--notes", "Stable promotion of the exact signed packages archived at build-0.1.9.")
+        run.assert_any_call("gh", "release", "create", "v0.1.7", "--target", "b" * 40, "--latest=false",
+                            "--title", "Barista 0.1.7",
+                            "--notes", "Stable promotion of the exact signed packages archived at build-0.1.7.")
+        run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.7", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.9", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.8", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "build-0.1.1", "--yes", "--cleanup-tag")
@@ -102,6 +109,169 @@ class RepositoryTests(unittest.TestCase):
     def test_invalid_signature_rejected(self, run):
         with self.assertRaises(RuntimeError):
             repositories.verify_archive(Path("unused"))
+
+
+class WindowsReleaseTests(unittest.TestCase):
+    def test_update_notice_requires_a_complete_published_release_per_channel(self):
+        files = ["BaristaSetup.exe", "BaristaSetup.exe.asc", "build.json", "build.json.asc"]
+        def release(tag, files=files, draft=False):
+            return {"tag_name": tag, "draft": draft, "prerelease": tag.startswith("build-"),
+                    "assets": [{"name": name, "state": "uploaded"} for name in files]}
+
+        self.assertEqual(repositories.windows_notice([release("v0.1.9", [])])["channels"], {})
+        for missing in files:
+            with self.subTest(missing=missing):
+                incomplete = release("v0.1.10", [f for f in files if f != missing])
+                self.assertEqual(repositories.windows_notice([incomplete])["channels"], {})
+        records = [release("v0.1.9", files + ["Barista.msi", "Barista.msi.asc"]),
+                   release("v0.1.10", ["Barista.msi", "Barista.msi.asc", "build.json", "build.json.asc"]),
+                   release("build-0.1.11"),
+                   release("build-0.1.12", draft=True), release("build-0.1.13", files[:2]),
+                   release("build-0.1.2"), release("windows-intent-0.1.99")]
+        self.assertEqual(repositories.windows_notice(records)["channels"],
+                         {"stable": {"version": "0.1.9"}, "preview": {"version": "0.1.11"}})
+
+    @patch.dict(os.environ, {"GH_REPO": "test/Barista"})
+    @patch("repositories.run")
+    def test_partial_stable_upload(self, run):
+        checksum = "a" * 64
+        release = {"tag_name": "v0.1.5", "draft": False, "prerelease": False, "assets": []}
+
+        def response(*args):
+            return "" if "DELETE" in args else json.dumps(release)
+
+        run.side_effect = response
+
+        def check():
+            return repositories.stable_asset("v0.1.5", Path("BaristaSetup.exe"), checksum)
+
+        self.assertFalse(check())
+        asset = {"id": 42, "name": "BaristaSetup.exe", "state": "starter", "size": 0}
+        release["assets"].append(asset)
+        self.assertFalse(check())
+        run.assert_any_call("gh", "api", "--method", "DELETE", "repos/test/Barista/releases/assets/42")
+        asset.update(state="uploaded", size=123, digest="sha256:" + checksum)
+        self.assertTrue(check())
+        asset["digest"] = "sha256:" + "b" * 64
+        with self.assertRaisesRegex(ValueError, "Conflicting Stable asset"):
+            check()
+        release.update(assets=[], immutable=True)
+        with self.assertRaisesRegex(ValueError, "immutable"):
+            check()
+
+    @patch.dict(os.environ, {"GH_REPO": "test/Barista"})
+    @patch("repositories.download")
+    @patch("repositories.read_manifest", return_value={"version": "0.1.5", "source": "a" * 40,
+                                                      "windows": {"seed_sha256": "c" * 64, "setup": {
+                                                          "file": "BaristaSetup.exe", "sha256": "b" * 64}}})
+    @patch("repositories.verify_windows")
+    @patch("repositories.run")
+    def test_stable_tag_must_match_preview_source(self, run, verify, manifest, download):
+        run.side_effect = [json.dumps({"object": {"type": "tag", "sha": "b" * 40}}),
+                           json.dumps({"object": {"type": "commit", "sha": "c" * 40}})]
+        with self.assertRaisesRegex(ValueError, "Stable tag"):
+            repositories.promote_windows("0.1.5")
+        self.assertEqual(run.call_count, 2)
+
+    @patch.dict(os.environ, {"WINDOWS_PREVIEW": "true"})
+    def test_msi_archives_can_only_be_retried_with_the_original_inputs(self):
+        with tempfile.TemporaryDirectory() as root:
+            original = Path.cwd()
+            os.chdir(root)
+            try:
+                package = Path("dist/Barista.msi")
+                package.parent.mkdir()
+                package.write_bytes(b"CI-tested payload")
+                checksum = repositories.digest(package)
+                meta = {"version": "0.1.5", "source": "a" * 40, "msi_sha256": checksum, "guest_sha256": "b" * 64}
+                manifest = {"file": package.name, "sha256": checksum, "guest_sha256": "b" * 64}
+                def retry():
+                    repositories.write_json(Path("dist/windows-build.json"), meta)
+                    return repositories.windows_input("0.1.5", "a" * 40, archived_windows=manifest)
+
+                self.assertEqual(retry(), manifest)
+                with self.assertRaisesRegex(ValueError, "Missing Windows setup"):
+                    repositories.windows_input("0.1.5", "a" * 40)
+                setup = Path("dist/BaristaSetup.exe")
+                setup.write_bytes(b"previously signed setup bytes")
+                meta["setup_sha256"] = repositories.digest(setup)
+                with self.assertRaisesRegex(ValueError, "immutable"):
+                    retry()
+                manifest["setup"] = {"file": setup.name, "sha256": meta["setup_sha256"]}
+                self.assertEqual(retry(), manifest)
+                for key in ("msi_sha256", "setup_sha256", "guest_sha256"):
+                    with self.subTest(key=key), patch.dict(meta, {key: "0" * 64}):
+                        with self.assertRaisesRegex(ValueError, "immutable"):
+                            retry()
+                setup.write_bytes(b"changed setup")
+                with self.assertRaisesRegex(ValueError, "immutable"):
+                    retry()
+            finally:
+                os.chdir(original)
+
+    @patch.dict(os.environ, {"WINDOWS_PREVIEW": "true"})
+    def test_setup_metadata_and_executable_must_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            original = Path.cwd()
+            os.chdir(root)
+            try:
+                dist = Path("dist")
+                dist.mkdir()
+                setup = dist / "BaristaSetup.exe"
+                meta = {"source": "a" * 40, "version": "0.1.5", "seed_sha256": "b" * 64}
+                def check():
+                    repositories.write_json(dist / "windows-build.json", meta)
+                    return repositories.windows_input("0.1.5", "a" * 40)
+
+                with self.assertRaisesRegex(ValueError, "Missing Windows setup"):
+                    check()
+                setup.write_bytes(b"wrong format")
+                with self.assertRaisesRegex(ValueError, "Invalid Windows setup"):
+                    check()
+                dos = b"MZ" + bytes(58) + (64).to_bytes(4, "little")
+                pe = b"PE\0\0\x64\x86\x01\0" + bytes(12) + (112).to_bytes(2, "little")
+                optional_and_section = b"\x0b\x02" + bytes(110 + 40)
+                setup.write_bytes(dos + pe + b"\x02\x20" + optional_and_section)
+                with self.assertRaisesRegex(ValueError, "PE32\\+ x64 executable"):
+                    check()
+                setup.write_bytes(dos + pe + b"\x02\x00" + optional_and_section)
+                with self.assertRaisesRegex(ValueError, "CI metadata"):
+                    check()
+                meta["setup_sha256"] = repositories.digest(setup)
+                self.assertEqual(check(), {"setup": {"file": setup.name, "sha256": meta["setup_sha256"]},
+                                           "seed_sha256": meta["seed_sha256"]})
+                for key in ("version", "source", "setup_sha256", "seed_sha256"):
+                    with self.subTest(key=key), patch.dict(meta, {key: "wrong"}):
+                        with self.assertRaisesRegex(ValueError, "CI metadata"):
+                            check()
+                del meta["seed_sha256"]
+                with self.assertRaisesRegex(ValueError, "CI metadata"):
+                    check()
+            finally:
+                os.chdir(original)
+
+    @patch("repositories.run")
+    def test_manifest_accepts_signed_installer_formats(self, run):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            msi = {"file": "Barista.msi", "sha256": "a" * 64, "guest_sha256": "b" * 64}
+            setup = {"file": "BaristaSetup.exe", "sha256": "c" * 64}
+            online = {"setup": setup, "seed_sha256": "d" * 64}
+            dual = {**msi, "setup": setup}
+            manifest = {"version": "0.1.5", "packages": dict.fromkeys(repositories.TARGETS, {})}
+            for win, installers in [(online, [setup]), (msi, [msi]), (dual, [dual, setup])]:
+                manifest["windows"] = win
+                repositories.write_json(directory / "build.json", manifest)
+                self.assertEqual(repositories.read_manifest(directory), manifest)
+                self.assertEqual(list(repositories.windows_installers(win)), installers)
+            for win in [{"setup": setup}, {"seed_sha256": "d" * 64}, {**online, "seed_sha256": "bad"},
+                        {**msi, "guest_sha256": None}, {**msi, "file": "../Barista.msi"},
+                        {**dual, "setup": {**setup, "file": "../BaristaSetup.exe"}},
+                        {**online, "setup": {**setup, "sha256": "bad"}}]:
+                manifest["windows"] = win
+                repositories.write_json(directory / "build.json", manifest)
+                with self.subTest(win=win), self.assertRaisesRegex(ValueError, "Invalid Windows"):
+                    repositories.read_manifest(directory)
 
 
 if __name__ == "__main__":

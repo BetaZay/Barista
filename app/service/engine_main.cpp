@@ -286,7 +286,7 @@ int main(int argc, char** argv)
 			::unlink(socket_path.c_str());
 			return 1;
 		}
-		core.start_automatic({
+		auto config = barista::drh::AutomaticCycleConfig{
 			.request = {
 				.interface_name = interface_name,
 				.ap_mac = *ap_mac,
@@ -296,7 +296,11 @@ int main(int argc, char** argv)
 			},
 			.pairing_enabled = pairing_enabled,
 			.start_in_pairing = start_in_pairing,
-		});
+		};
+		const auto window = ParseUnsignedLongEnv("DRCD_PAIR_WINDOW_SECONDS");
+		if (window && *window >= 20 && *window <= 600)
+			config.pairing_duration = std::chrono::seconds(*window);
+		core.start_automatic(std::move(config));
 	}
 	while (!barista::drh::is_stop_requested())
 	{
