@@ -15,8 +15,9 @@ testing; radio conditions still directly affect video quality and latency.
 Development and physical GamePad streaming were tested with the Realtek
 **RTL8852BE** (`rtw89_8852be`) on Linux. That proves this adapter/driver can
 work; it is not a guarantee for every firmware, kernel, access-point channel,
-or adapter. macOS and Windows currently provide the portable UI/core only—the
-real GamePad radio backend is Linux-only.
+or adapter. On Windows the native app runs the Linux radio backend in a managed
+Ubuntu guest and forwards a dedicated USB Wi-Fi adapter to it. Built-in PCIe
+radios are available to Barista on native Linux. [Windows setup](windows-experiment.md)
 
 The [TP-Link Nano AC600](https://www.amazon.com/dp/B07PB1X4CN) USB adapter
 (`rtw_8821au`) is also a recommended tested option. It can take several
