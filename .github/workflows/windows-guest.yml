@@ -35,7 +35,7 @@ jobs:
       - name: Install guest build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends acl python3-pycdlib qemu-system-x86 qemu-utils seabios
+          sudo apt-get install -y --no-install-recommends acl guestfish python3-pycdlib qemu-system-x86 qemu-utils seabios
           if [[ -c /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
       - name: Test guest identity and migration from older installers
         run: /usr/bin/python3 .github/scripts/test_windows_backend_identity.py
@@ -65,6 +65,13 @@ jobs:
             --base "$RUNNER_TEMP/noble.img" --sha256 "$(jq -er .baseSha256 "$recipe")" \
             --seed "$RUNNER_TEMP/windows-provision/seed.iso" --package-version "$DEB_VERSION" \
             --output "$RUNNER_TEMP/guest-build" --standalone "$RUNNER_TEMP/test-guest.qcow2"
+      - name: Verify USB Wi-Fi drivers and firmware in the finished guest
+        run: |
+          kernel=$(head -n 1 "$RUNNER_TEMP/guest-build/check-result.txt" | tr -d '\r')
+          [[ $kernel =~ ^[0-9][a-zA-Z0-9.+_-]*$ ]]
+          sudo env LIBGUESTFS_BACKEND=direct guestfish --ro -a "$RUNNER_TEMP/test-guest.qcow2" -i \
+            sh "export GUEST_KERNEL='$kernel'
+          $(cat .github/scripts/check-guest-wifi.sh)"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-provision

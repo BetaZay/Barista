@@ -2,6 +2,25 @@
 
 The native Qt frontend controls the Linux radio backend through the installed Windows service. Select the dedicated USB Wi-Fi adapter in Settings, set the country where you operate it, and use the normal pairing screen. Built-in PCIe Wi-Fi appears in the inventory. This backend can forward USB adapters.
 
+## USB Wi-Fi coverage
+
+The TP-Link Nano AC600 (`2357:011e`, RTL8821AU) has paired, reconnected and
+streamed to a physical GamePad on Windows. The Ubuntu guest also includes
+drivers and firmware for these families from [Vanilla’s compatibility list](https://github.com/vanilla-wiiu/vanilla/wiki/Wireless-Compatibility).
+Match the chipset or USB ID when comparing adapters. Retail models can have
+different hardware revisions.
+
+| Family | Chipsets covered by the guest check | Example from Vanilla |
+| --- | --- | --- |
+| Realtek RTW88 USB | RTL8811AU/8821AU, RTL8812AU, RTL8814AU, RTL8821CU, RTL8812BU/8822BU | TP-Link T600UB Nano (RTL8821CU) |
+| Realtek RTW89 USB | RTL8852BU, RTL8852CU | TP-Link TX1800U Nano and TXE70UH V1 |
+| MediaTek USB | MT7610U, MT7612U | ASUS USB-AC50 and Netgear A6210. Vanilla reports disconnects and dropped frames on the A6210. |
+| Ralink USB | RT5572 | TP-Link TL-WDN3200 |
+
+CI checks the USB drivers and firmware files in the finished guest disk.
+Each new hardware revision still needs physical pairing, reconnect and
+streaming tests on Windows.
+
 ## Installing on Windows
 
 Windows supports in-app updates under **Settings → About**. To uninstall,
