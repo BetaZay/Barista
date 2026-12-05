@@ -55,7 +55,8 @@ class RepositoryTests(unittest.TestCase):
 
     @patch("repositories.run")
     @patch("repositories.releases")
-    def test_finalize_releases_and_cleans_up(self, releases, run):
+    @patch("repositories.upload_linux")
+    def test_finalize_releases_and_cleans_up(self, upload_linux, releases, run):
         releases.return_value = [
             {"tag_name": "stable-intent-0.1.9", "draft": False},
             {"tag_name": "stable-intent-0.1.8", "draft": False},
@@ -69,6 +70,7 @@ class RepositoryTests(unittest.TestCase):
             promotion = Path(root) / "promotion.json"
             cleanup = Path(root) / "cleanup.json"
             promotion.write_text(json.dumps([{"version": "0.1.7", "source": "b" * 40, "latest": False},
+                                             {"version": "0.1.8", "source": "c" * 40, "latest": False},
                                              {"version": "0.1.9", "source": "a" * 40, "latest": True}]))
             cleanup.write_text(json.dumps(["0.1.1"]))
             original = Path.cwd()
@@ -86,6 +88,7 @@ class RepositoryTests(unittest.TestCase):
                             "--notes", "Stable promotion of the exact signed packages archived at build-0.1.7.")
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.7", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.9", "--yes", "--cleanup-tag")
+        self.assertEqual(upload_linux.call_args_list, [call("0.1.7"), call("0.1.8"), call("0.1.9")])
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.8", "--yes", "--cleanup-tag")
         run.assert_any_call("gh", "release", "delete", "build-0.1.1", "--yes", "--cleanup-tag")
         self.assertNotIn(call("gh", "release", "delete", "build-0.1.9", "--yes", "--cleanup-tag"),

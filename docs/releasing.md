@@ -24,6 +24,11 @@
    repositories** on `main` with its version in `promote`. A blank value only
    refreshes metadata; the scheduled weekly run does the same.
 
+   Stable promotion attaches the verified Preview DEB, RPM, Arch package,
+   Arch signature, and signed build manifest to the matching GitHub release.
+   Repeating the promotion fills in missing assets and checks existing files
+   against the archive.
+
 The signing key must remain available for weekly refreshes. APT metadata expires
 after 30 days. Monitor failed scheduled deployments and key expiration. Rotating
 keys requires a planned trust transition: keep old public keys available for

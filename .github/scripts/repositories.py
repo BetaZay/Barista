@@ -335,8 +335,9 @@ def prepare():
     published_stable = {tag[1:] for tag in published_tags if re.fullmatch("v" + PATTERN, tag)}
     # Persist promotion intent before deployment. If final tagging fails, the
     # next publication completes the authorized promotion instead of reverting.
-    stable = published_stable | {tag.removeprefix("stable-intent-") for tag in published_tags
-                                 if re.fullmatch("stable-intent-" + PATTERN, tag)}
+    pending_stable = {tag.removeprefix("stable-intent-") for tag in published_tags
+                      if re.fullmatch("stable-intent-" + PATTERN, tag)}
+    stable = published_stable | pending_stable
     promote = os.environ.get("PROMOTE_VERSION", "")
     if promote:
         version(promote)
@@ -345,7 +346,7 @@ def prepare():
         if stable and version(promote) < max(map(version, stable)):
             raise ValueError("Stable cannot move backward")
         stable.add(promote)
-    pending_stable = stable - published_stable
+        pending_stable.add(promote)
     if not pending_stable <= set(builds):
         raise ValueError("A pending Stable promotion is missing its Preview archive")
     now = dt.datetime.now(dt.timezone.utc)
@@ -457,7 +458,7 @@ def stable_asset(tag, file, checksum):
     repo = "repos/" + os.environ["GH_REPO"]
     release = json.loads(run("gh", "api", f"{repo}/releases/tags/{tag}"))
     if release["tag_name"] != tag or release["draft"] or release["prerelease"]:
-        raise ValueError("Windows promotion requires the published Stable release")
+        raise ValueError("Promotion requires the published Stable release")
     asset = next((asset for asset in release["assets"] if asset["name"] == file.name), None)
     if asset and asset["state"] == "uploaded":
         remote_digest = asset.get("digest")
@@ -470,7 +471,7 @@ def stable_asset(tag, file, checksum):
             raise ValueError(f"Conflicting Stable asset: {tag}/{file.name}")
         return True
     if release.get("immutable"):
-        raise ValueError(f"{tag} is immutable and cannot receive the Windows assets")
+        raise ValueError(f"{tag} is immutable and cannot receive new assets")
     if asset:
         if asset["state"] != "starter" or asset["size"] != 0:
             raise ValueError(f"Unexpected incomplete asset: {tag}/{file.name}")
@@ -486,14 +487,18 @@ def windows_files(tag, number, directory):
     payloads = [item["file"] for item in windows_installers(manifest["windows"])]
     download(tag, directory, payloads + [name + ".asc" for name in payloads])
     verify_windows(directory, manifest)
+    verify_stable_source(number, manifest)
+    return manifest
+
+
+def verify_stable_source(number, manifest):
     repo = "repos/" + os.environ["GH_REPO"]
     stable = "v" + number
     ref = json.loads(run("gh", "api", f"{repo}/git/ref/tags/{stable}"))["object"]
     while ref["type"] == "tag":
         ref = json.loads(run("gh", "api", f"{repo}/git/tags/{ref['sha']}"))["object"]
-    if ref["type"] != "commit" or ref["sha"] != manifest["source"]:
-        raise ValueError("Stable tag and signed Windows source differ")
-    return manifest
+    if manifest["version"] != number or ref["type"] != "commit" or ref["sha"] != manifest["source"]:
+        raise ValueError("Stable tag and signed archive source differ")
 
 
 def promote_windows(number):
@@ -502,16 +507,15 @@ def promote_windows(number):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         manifest = windows_files("build-" + number, number, directory)
-        upload_windows("v" + number, directory, manifest["windows"])
+        installers = [item["file"] for item in windows_installers(manifest["windows"])]
+        upload_stable_files("v" + number, directory, [*(name + ".asc" for name in installers), *installers])
 
 
-def upload_windows(stable, directory, windows):
-    # Make every verification file available before exposing the installer.
-    payloads = {item["file"]: item["sha256"] for item in windows_installers(windows)}
+def upload_stable_files(stable, directory, names):
     missing = []
-    for name in ["build.json", "build.json.asc", *(name + ".asc" for name in payloads), *payloads]:
+    for name in ["build.json", "build.json.asc", *names]:
         file = directory / name
-        checksum = payloads[name] if name in payloads else digest(file)
+        checksum = digest(file)
         if not stable_asset(stable, file, checksum):
             missing.append((file, checksum))
     for file, checksum in missing:
@@ -523,12 +527,23 @@ def upload_windows(stable, directory, windows):
                 raise
         else:
             if not stable_asset(stable, file, checksum):
-                raise ValueError(f"Windows upload did not finish: {file.name}")
+                raise ValueError(f"Stable upload did not finish: {file.name}")
+
+
+def upload_linux(number):
+    directory = Path("archives") / number
+    manifest = verify_archive(directory, linux_only=True)
+    verify_stable_source(number, manifest)
+    arch = manifest["packages"]["arch-x86_64"]["file"]
+    signature = arch + ".sig"
+    run("gpg", "--batch", "--verify", str(directory / signature), str(directory / arch))
+    upload_stable_files("v" + number, directory, [signature, *(p["file"] for p in manifest["packages"].values())])
 
 
 def finalize():
     records = releases()
     published = {r["tag_name"] for r in records if not r["draft"]}
+    completed = set()
     # A newer promotion can arrive while an older deployment is recovering.
     # Finish every approved version so each Windows installer has its matching tag.
     for manifest in json.loads(Path("promotion.json").read_text()):
@@ -539,12 +554,13 @@ def finalize():
                 "--title", "Barista " + manifest["version"],
                 "--notes", "Stable promotion of the exact signed packages archived at build-" + manifest["version"] + ".")
             published.add(tag)
+        upload_linux(manifest["version"])
+        completed.add(manifest["version"])
 
-    # The intent is needed only until its matching Stable release exists. Keep
-    # both release and tag removal retryable for interrupted finalization.
+    # Keep the intent until every Linux asset is available on the Stable tag.
     for item in records:
         intent = re.fullmatch("stable-intent-(" + PATTERN + ")", item["tag_name"])
-        if intent and not item["draft"] and "v" + intent.group(1) in published:
+        if intent and not item["draft"] and intent.group(1) in completed:
             run("gh", "release", "delete", item["tag_name"], "--yes", "--cleanup-tag")
 
     # Cleanup happens after deployment so a failed publication does not remove

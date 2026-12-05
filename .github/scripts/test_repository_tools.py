@@ -217,6 +217,14 @@ echo test > %{buildroot}/usr/share/barista/test
             shutil.rmtree("site")
             os.environ["PROMOTE_VERSION"] = ""
             repositories.prepare()
+            arch_name = archive["packages"]["arch-x86_64"]["file"]
+            interrupt_upload.add(("v0.1.123", arch_name))
+            with self.assertRaises(subprocess.CalledProcessError):
+                repositories.finalize()
+            self.assertIn("stable-intent-0.1.123", records)
+            self.assertIn("v0.1.123", records)
+            shutil.rmtree("site")
+            repositories.prepare()
             repositories.finalize()
             self.assertIn("v0.1.123", records)
             self.assertNotIn("stable-intent-0.1.123", records)
@@ -250,6 +258,8 @@ echo test > %{buildroot}/usr/share/barista/test
             repositories.promote_windows("0.1.123")  # All uploaded assets are reused.
             self.assertNotIn("windows-intent-0.1.123", records)
             stable_files = {"BaristaSetup.exe", "BaristaSetup.exe.asc", "build.json", "build.json.asc"}
+            stable_files.update(p["file"] for p in archive["packages"].values())
+            stable_files.add(arch_name + ".sig")
             self.assertEqual({p.name for p in (store / "v0.1.123").iterdir()}, stable_files)
             for name in stable_files:
                 self.assertEqual((store / "v0.1.123" / name).read_bytes(),
