@@ -152,13 +152,18 @@ def build_provision_seed(argv):
         payload.rename(output)
 
 
+def accelerator_args(accel):
+    args = ["-machine", f"accel={accel}"]
+    if "tcg" in accel.split(":"):
+        args += ["-cpu", "max"]
+    return args
+
+
 def boot(qemu, accel, work, stage, network):
     report = work / (stage + "-result.txt")
-    args = [str(qemu), "-accel", accel, "-m", "3072", "-smp", "2", "-display", "none",
+    args = [str(qemu), *accelerator_args(accel), "-m", "3072", "-smp", "2", "-display", "none",
             "-monitor", "none", "-no-reboot", "-drive", "file=guest.qcow2,if=virtio,format=qcow2,discard=unmap",
             "-serial", "file:" + stage + "-console.log", "-serial", "file:" + report.name]
-    if accel == "tcg":
-        args += ["-cpu", "max"]
     if network:
         args += ["-drive", "file=seed.iso,media=cdrom,readonly=on", "-nic", "user,model=virtio-net-pci"]
     else:
@@ -180,7 +185,7 @@ def check_standalone(qemu, accel, work, disk, package_version=None):
         # QEMU's -drive syntax escapes literal commas by doubling them.
         disk_path = str(disk).replace(",", ",,")
         state_path = str(state).replace(",", ",,")
-        args = [qemu, "-accel", accel, "-m", "2048", "-smp", "2", "-display", "none", "-monitor", "none",
+        args = [qemu, *accelerator_args(accel), "-m", "2048", "-smp", "2", "-display", "none", "-monitor", "none",
                 "-no-reboot", "-nic", "none", "-serial", "file:control-console.log", "-serial", "file:control-result.txt",
                 "-drive", f"file={disk_path},snapshot=on,if=none,id=os,format=qcow2",
                 "-device", "virtio-blk-pci,drive=os,bootindex=1",
@@ -189,8 +194,6 @@ def check_standalone(qemu, accel, work, disk, package_version=None):
                 "-fw_cfg", "name=opt/barista/control,string=1", "-device", "virtio-serial-pci",
                 "-chardev", f"socket,id=control,host=127.0.0.1,port={listener.getsockname()[1]},server=off",
                 "-device", "virtserialport,chardev=control,name=org.barista.control.1"]
-        if accel == "tcg":
-            args += ["-cpu", "max"]
         with subprocess.Popen(args, cwd=work) as vm:
             try:
                 listener.settimeout(45)
@@ -219,19 +222,6 @@ def check_standalone(qemu, accel, work, disk, package_version=None):
                 if vm.poll() is None:
                     vm.kill()
     print("Standalone guest accepted GetStatus, ListAdapters and Shutdown with no network or USB.", flush=True)
-
-
-def default_accel():
-    if os.name == "nt":
-        return "whpx"
-    import fcntl
-    try:
-        # Some hosted runners expose /dev/kvm but reject nested VM creation.
-        with open("/dev/kvm", "rb+", buffering=0) as device:
-            os.close(fcntl.ioctl(device, 0xAE01, 0))  # KVM_CREATE_VM
-    except OSError:
-        return "tcg"
-    return "kvm"
 
 
 def main():
@@ -286,7 +276,9 @@ def main():
         return str(Path(path).resolve())
     qemu_img = executable("qemu-img")
     qemu = executable("qemu-system-x86_64")
-    accel = args.accel or default_accel()
+    # Let QEMU try KVM itself. Hosted runners can allow Python to open
+    # /dev/kvm while denying QEMU access to the same device.
+    accel = args.accel or ("whpx" if os.name == "nt" else "kvm:tcg")
     subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "qcow2",
                     "-b", str(base), "guest.qcow2", "16G"], cwd=work, check=True)
     boot(qemu, accel, work, "prepare", network=True)
