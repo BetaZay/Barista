@@ -37,12 +37,21 @@ int main(int argc, char** argv)
     child.start(app.applicationFilePath(), {QString::number(server.serverPort())});
     if (!child.waitForStarted() || !server.waitForNewConnection(3000)) return 1;
     const auto pid = static_cast<quint32>(child.processId());
+    // Elevated CI runners can have SeDebugPrivilege enabled, bypassing the
+    // child's empty DACL. Exercise the service lookup with ordinary privileges.
+    HANDLE token = nullptr;
+    if (!ImpersonateSelf(SecurityImpersonation) ||
+        !OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, TRUE, &token)) return 1;
+    const BOOL restricted = AdjustTokenPrivileges(token, TRUE, nullptr, 0, nullptr, nullptr);
+    CloseHandle(token);
+    if (!restricted) return 1;
     if (const auto access = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))
     {
         CloseHandle(access);
         std::cerr << "Test client process query unexpectedly allowed\n";
         return 1;
     }
+    if (GetLastError() != ERROR_ACCESS_DENIED) return 1;
     AppHookClients clients;
     QJsonObject status{{"appConnected", true}};
     const auto matches = [&](quint32 expectedPid) {
