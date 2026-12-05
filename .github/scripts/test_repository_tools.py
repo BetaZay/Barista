@@ -25,7 +25,7 @@ class RepositoryToolsTests(unittest.TestCase):
             home.mkdir(mode=0o700)
             env = dict(os.environ, GNUPGHOME=str(home), GH_REPO="test/Barista",
                        GITHUB_RUN_ID="123", RELEASE_VERSION="0.1.123", RELEASE_SOURCE="a" * 40,
-                       PROMOTE_VERSION="", WINDOWS_PREVIEW="true", WINDOWS_PROMOTE_VERSION="")
+                       PROMOTE_VERSION="", WINDOWS_PROMOTE_VERSION="")
             with patch.dict(os.environ, env):
                 subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-generate-key",
                                 "Barista repository test <test@example.invalid>", "rsa2048", "sign", "1d"], check=True)
@@ -274,11 +274,14 @@ echo test > %{buildroot}/usr/share/barista/test
             (arch / ".PKGINFO").write_text((arch / ".PKGINFO").read_text().replace("0.1.123", "0.1.124"))
             real_run("tar", "--zstd", "-cf", "dist/barista.pkg.tar.zst", "-C", "arch", ".PKGINFO")
             os.environ["RELEASE_VERSION"] = "0.1.124"
-            os.environ["WINDOWS_PREVIEW"] = "false"
+            meta = json.loads((dist / "windows-build.json").read_text())
+            meta["version"] = "0.1.124"
+            repositories.write_json(dist / "windows-build.json", meta)
             shutil.rmtree("site")
             repositories.prepare()
             notices = json.loads(Path("site/updates/v1.json").read_text())
             self.assertEqual(notices["channels"]["preview"]["version"], "0.1.124")
+            self.assertEqual(json.loads(windows_feed.read_text())["channels"]["preview"]["version"], "0.1.124")
             self.assertEqual(notices["channels"]["stable"]["version"], "0.1.123")
             install_deb("0.1.124")
             # APT refuses altered signed metadata (rather than accepting an
@@ -310,7 +313,7 @@ echo test > %{buildroot}/usr/share/barista/test
             old_msi = root / "Barista.msi"
             real_run("msibuild", str(old_msi), "-i", str(properties))
             msi_hash = repositories.digest(old_msi)
-            os.environ.update(RELEASE_VERSION="0.1.123", WINDOWS_PREVIEW="true")
+            os.environ["RELEASE_VERSION"] = "0.1.123"
             for format_name in ("msi-only", "dual"):
                 with self.subTest(format_name=format_name):
                     store = root / (format_name + "-remote")

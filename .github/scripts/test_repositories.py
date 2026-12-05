@@ -173,7 +173,6 @@ class WindowsReleaseTests(unittest.TestCase):
             repositories.promote_windows("0.1.5")
         self.assertEqual(run.call_count, 2)
 
-    @patch.dict(os.environ, {"WINDOWS_PREVIEW": "true"})
     def test_msi_archives_can_only_be_retried_with_the_original_inputs(self):
         with tempfile.TemporaryDirectory() as root:
             original = Path.cwd()
@@ -209,7 +208,6 @@ class WindowsReleaseTests(unittest.TestCase):
             finally:
                 os.chdir(original)
 
-    @patch.dict(os.environ, {"WINDOWS_PREVIEW": "true"})
     def test_setup_metadata_and_executable_must_match(self):
         with tempfile.TemporaryDirectory() as root:
             original = Path.cwd()

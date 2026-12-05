@@ -37,7 +37,8 @@ The publisher signs `updates/windows-v1.json` with the existing Barista GPG
 key. Each channel advertises its latest public release containing
 `BaristaSetup.exe`, `build.json` and their detached signatures.
 A completed Windows Stable promotion refreshes the feed in the same run.
-Linux-only releases can advance while Windows stays on its last complete build.
+Every new Preview publishes the tested Linux packages and Windows installer together.
+Linux and Windows Stable promotions can still advance separately.
 The Windows packages include the public key and a checksum-pinned GnuPG verifier.
 
 Continuous builds Windows x64 on code-changing PRs, the merge queue, and pushes
@@ -71,11 +72,9 @@ containing that ISO and recipe to `windows-guest-smoke.py seed --legacy-provisio
 The new installer can then migrate that exact disk if its Linux backend and
 provisioning inputs match. Subsequent upgrades use `backendId` directly.
 
-1. For the first Windows Preview, set the repository variable
-   `BARISTA_WINDOWS_PREVIEW_ENABLED=true` when the installer is ready. The
-   existing protected Linux publisher and its OpenPGP signing subkey must also
-   be enabled. Run a new full Continuous build on `main` to allocate a fresh
-   version. The Windows files in its `build-X.Y.N` release are
+1. A successful full Continuous build on `main` publishes Windows Preview
+   through the same enabled repository publisher and OpenPGP signing subkey
+   as Linux. The Windows files in its `build-X.Y.N` release are
    `BaristaSetup.exe`, `BaristaSetup.exe.asc`, `build.json` and `build.json.asc`.
    The signed manifest records the installer and provisioning seed hashes,
    source commit and workflow run.

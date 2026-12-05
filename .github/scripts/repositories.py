@@ -198,8 +198,6 @@ def validate_setup_executable(path):
 
 
 def windows_input(number, source, *, archived_windows=None):
-    if os.environ.get("WINDOWS_PREVIEW") != "true":
-        return None
     directory = Path("dist")
     meta = json.loads((directory / "windows-build.json").read_text(encoding="utf-8-sig"))
     setup = directory / WINDOWS_SETUP
@@ -246,8 +244,7 @@ def archive(existing):
         download_linux(number, destination)
         old = verify_archive(destination, linux_only=True)
     windows = windows_input(number, source, archived_windows=old.get("windows") if old else None)
-    if windows:
-        unsigned.update({item["file"]: item["sha256"] for item in windows_installers(windows)})
+    unsigned.update({item["file"]: item["sha256"] for item in windows_installers(windows)})
     if old is not None:
         if old["source"] != source or old["unsigned"] != unsigned or old.get("windows") != windows:
             raise ValueError("Published version is immutable; rerun artifacts differ. Run new CI for a new build number.")
@@ -284,21 +281,19 @@ def archive(existing):
         packages[target] = {"file": file.name, "sha256": digest(file)}
     manifest = {"version": number, "source": source, "run": os.environ["GITHUB_RUN_ID"],
                 "published": dt.datetime.now(dt.timezone.utc).isoformat(), "unsigned": unsigned, "packages": packages}
-    if windows:
-        for item in windows_installers(windows):
-            package = destination / item["file"]
-            shutil.copyfile(Path("dist") / package.name, package)
-            release_files.extend((package, sign(package)))
-        manifest["windows"] = windows
-        verify_windows(destination, manifest)
+    for item in windows_installers(windows):
+        package = destination / item["file"]
+        shutil.copyfile(Path("dist") / package.name, package)
+        release_files.extend((package, sign(package)))
+    manifest["windows"] = windows
+    verify_windows(destination, manifest)
     write_json(destination / "build.json", manifest)
     release_files.extend((destination / "build.json", sign(destination / "build.json")))
     if previous:
         # A draft was never published; recover an interrupted upload.
         run("gh", "release", "delete", tag, "--yes")
     notes = f"Tested build {number} from {source}. Install Linux packages through the Preview repository."
-    if windows:
-        notes += " The Windows online setup and its GPG signature are attached."
+    notes += " The Windows online setup and its GPG signature are attached."
     run("gh", "release", "create", tag, "--target", source, "--draft", "--prerelease",
         "--title", "Preview " + number, "--notes", notes)
     run("gh", "release", "upload", tag, *map(str, sorted(release_files)))

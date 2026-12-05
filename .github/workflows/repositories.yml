@@ -48,7 +48,6 @@ jobs:
       RELEASE_SOURCE: ${{ inputs.source || '' }}
       PROMOTE_VERSION: ${{ inputs.promote || '' }}
       WINDOWS_PROMOTE_VERSION: ${{ inputs.promote_windows || '' }}
-      WINDOWS_PREVIEW: ${{ vars.BARISTA_WINDOWS_PREVIEW_ENABLED }}
       SIGNING_FINGERPRINT: ${{ vars.BARISTA_SIGNING_FINGERPRINT }}
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +60,7 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v4
-        if: inputs.version != '' && inputs.version != null && vars.BARISTA_WINDOWS_PREVIEW_ENABLED == 'true'
+        if: inputs.version != '' && inputs.version != null
         with:
           name: package-windows
           path: dist
