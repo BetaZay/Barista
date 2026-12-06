@@ -1197,3 +1197,35 @@ stayed open through the upgrade. Across six live timing samples, all 1,735
 frames encoded within 7.93 ms. The independent guest heartbeat advanced at
 five-second intervals through the first 65 seconds of observed playback.
 This short trial leaves long-session freeze reliability open.
+
+
+## 2026-12-06 · System audio with desktop sharing
+
+Accepted after a local SteamOS/KDE Wayland trial on a Valve Steam Machine,
+a TP-Link USB adapter (2357:011e, rtw88_8821au) and a Wii U GamePad. The
+contributor confirmed audible PC sound and mirrored video on the GamePad.
+This observation used the working local build with the separately proposed
+touch and reconnect changes; the audio implementation is submitted separately
+on current upstream and preserves its motion forwarding. No claim of measured
+A/V sync, other sound-device coverage or Windows/macOS capture is made.
+
+The Linux frontend monitors the default PipeWire audio output and sends
+48 kHz S16LE stereo through the existing AppHook connection. The checkbox
+defaults to enabled in normal runs and disabled in smoke tests. It captures
+the entire output mix, even for window-only video, and does not capture the
+microphone or mute local output. Capture starts after the first video frame,
+stops with sharing, and can be toggled independently. Format/connection
+failures leave video running with a status message; an unavailable output
+is reported after five seconds without audio frames. No encoder, packet
+pacing, radio, firewall, service or privilege policy changes are included.
+
+The capture queue retains at most 100 ms of stereo, in addition to the
+existing bounded AppHook queues. Fixtures cover signed PCM, wrapped chunks,
+invalid stride, incomplete frames, bounded overflow/newest-sample retention,
+stereo alignment, clearing and absent-server cleanup. The host graph linked
+both channels to an Audio/Sink, not a microphone source. A five-second silence
+probe received 479,744 stereo samples; a quiet one-second stereo test tone
+produced 95,800 nonzero samples among 479,232 captured samples. Captured audio
+was never saved. The installed local build passed 66/66 Release CTest tests.
+Rollback restores the previous frontend; no engine replacement is needed.
+Upstream submission validation is recorded in the pull request.
