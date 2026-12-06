@@ -1,4 +1,5 @@
 #include "window.h"
+#include "amiibo_catalog.h"
 #include "desktop_streamer.h"
 #include "desktop_backend.h"
 #include "cafe_icons.h"
@@ -29,6 +30,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QClipboard>
+#include <QImage>
 #include <QDir>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -40,6 +42,7 @@
 #include <QSvgRenderer>
 #include <QShortcut>
 #include <QStackedWidget>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -230,6 +233,73 @@ int main(int argc, char** argv)
                 Q_ARG(barista::api::SessionStatus,status)),"apply status");
         };
         apply(); Check(start->isEnabled() && pair->isEnabled() && !stop->isEnabled(),"idle actions");
+        {
+            auto* scan = window.findChild<QPushButton*>("scanAmiiboButton");
+            auto* cancelScan = window.findChild<QPushButton*>("cancelAmiiboButton");
+            auto* saveDump = window.findChild<QPushButton*>("saveAmiiboButton");
+            auto* amiiboStatus = window.findChild<QLabel*>("amiiboStatus");
+            auto* amiiboDetail = window.findChild<QLabel*>("amiiboDetail");
+            auto* amiiboName = window.findChild<QLabel*>("amiiboName");
+            auto* amiiboImage = window.findChild<QLabel*>("amiiboImage");
+            auto* catalog = window.findChild<AmiiboCatalog*>();
+            Check(amiiboName && amiiboImage && catalog, "amiibo catalog result widgets exist");
+            Check(scan && cancelScan && saveDump && amiiboStatus && amiiboDetail,"amiibo controls exist");
+            Check(!scan->isEnabled() && !saveDump->isEnabled(),"amiibo scan waits for an owned connected GamePad");
+            auto nfcStatus = status;
+            nfcStatus.running = true; nfcStatus.ownedByCaller = true; nfcStatus.gamePadConnected = true;
+            nfcStatus.phase = barista::api::SessionPhase::Runtime;
+            nfcStatus.mode = barista::api::SessionMode::Real;
+            nfcStatus.capabilities.nfc = true;
+            auto applyNfc = [&] {
+                Check(QMetaObject::invokeMethod(&window,"ApplyStatus",Qt::DirectConnection,
+                    Q_ARG(barista::api::SessionStatus,nfcStatus)),"apply NFC status");
+            };
+            applyNfc();
+            Check(scan->isEnabled() && cancelScan->isHidden(),"amiibo scan is offered once connected");
+            nfcStatus.nfc.state = barista::api::NfcScanState::Scanning;
+            nfcStatus.nfc.generation = 1;
+            applyNfc();
+            Check(scan->isHidden() && !cancelScan->isHidden() && amiiboStatus->text().contains("NFC mark"),
+                "scanning shows cancel and guidance");
+            barista::api::NfcTag tag;
+            tag.uid = {0x04,0x11,0x22,0x33,0x44,0x55,0x66};
+            tag.pages.assign(barista::api::Ntag215Bytes,0);
+            tag.pages[12] = 0xf1; tag.pages[13] = 0x10; tag.pages[14] = 0xff; tag.pages[15] = 0xee;
+            const auto bowserId = QByteArray::fromHex("0005000003730102");
+            std::copy(bowserId.begin(), bowserId.end(), tag.pages.begin() + 84);
+            nfcStatus.nfc.state = barista::api::NfcScanState::Found;
+            nfcStatus.nfc.tag = tag;
+            applyNfc();
+            Check(saveDump->isEnabled() && !amiiboDetail->isHidden() &&
+                amiiboDetail->text().contains("04:11:22:33:44:55:66") &&
+                amiiboDetail->text().contains("0005000003730102"),"found amiibo shows UID and amiibo ID");
+            emit catalog->NameReady("0005000003730102", "Bowser (Wedding Outfit)");
+            QImage figure(8, 8, QImage::Format_RGB32);
+            figure.fill(Qt::red);
+            emit catalog->ImageReady("0005000003730102", figure);
+            applyNfc();
+            Check(!amiiboName->isHidden() && amiiboName->text() == "Bowser (Wedding Outfit)" &&
+                !amiiboImage->isHidden() && !amiiboImage->pixmap().isNull(),
+                "model name and artwork remain visible across status polls");
+            nfcStatus.nfc.state = barista::api::NfcScanState::Writing;
+            ++nfcStatus.nfc.generation;
+            applyNfc();
+            Check(!scan->isEnabled() && cancelScan->isHidden() && !saveDump->isEnabled() &&
+                amiiboStatus->text().contains("Keep the figure"), "a save in progress keeps the reader busy");
+            nfcStatus.nfc.state = barista::api::NfcScanState::Written;
+            applyNfc();
+            Check(scan->isEnabled() && saveDump->isEnabled() && amiiboStatus->text().contains("verified"),
+                "the verified figure can be exported");
+            emit client->NfcError("NFC needs a connected GamePad");
+            Check(amiiboStatus->text() == "NFC needs a connected GamePad" && scan->isEnabled(),
+                "refused scan explains itself and can be retried");
+            apply();
+            emit catalog->NameReady("0005000003730102", "Bowser (Wedding Outfit)");
+            emit catalog->ImageReady("0005000003730102", figure);
+            Check(amiiboName->isHidden() && amiiboImage->isHidden(),
+                "late catalog events leave an ended scan clear");
+            Check(!scan->isEnabled() && !saveDump->isEnabled(),"amiibo controls disable after the session ends");
+        }
 #ifdef Q_OS_WIN
         {
             auto* checker = window.findChild<UpdateChecker*>();

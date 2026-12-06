@@ -57,6 +57,7 @@ set(BARISTA_INTERFACE_FONTS
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/fonts/Figtree-Bold.ttf"
 )
 add_executable(barista gui/main.cpp gui/window.cpp gui/window.h gui/cafe_icons.cpp gui/cafe_icons.h gui/ui_icons.cpp gui/ui_icons.h
+    gui/amiibo_catalog.cpp gui/amiibo_catalog.h
     gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h gui/control_client.cpp gui/control_client.h
     gui/single_instance.cpp gui/single_instance.h gui/update_checker.cpp gui/update_checker.h
     gui/desktop_streamer.cpp gui/desktop_streamer.h)
@@ -268,10 +269,15 @@ if(BUILD_TESTING)
     add_test(NAME barista_single_instance COMMAND barista_instance_test)
     set_tests_properties(barista_single_instance PROPERTIES TIMEOUT 10)
     add_executable(barista_window_test gui/window_test.cpp gui/window.cpp gui/window.h
+        gui/amiibo_catalog.cpp gui/amiibo_catalog.h
         gui/cafe_icons.cpp gui/cafe_icons.h gui/ui_icons.cpp gui/ui_icons.h gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h
         gui/control_client.cpp gui/control_client.h gui/update_checker.cpp gui/update_checker.h
         gui/desktop_streamer.cpp gui/desktop_streamer.h)
     target_link_libraries(barista_window_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Multimedia barista_core drc_ipc)
+    add_executable(barista_amiibo_catalog_test gui/amiibo_catalog_test.cpp gui/amiibo_catalog.cpp gui/amiibo_catalog.h)
+    target_link_libraries(barista_amiibo_catalog_test PRIVATE Qt6::Gui Qt6::Network)
+    add_test(NAME barista_amiibo_catalog COMMAND barista_amiibo_catalog_test)
+    set_tests_properties(barista_amiibo_catalog PROPERTIES TIMEOUT 15)
     if(WIN32)
         target_link_libraries(barista_window_test PRIVATE barista_windows_host)
         target_sources(barista_window_test PRIVATE gui/windows_update_panel.cpp gui/windows_update_panel.h windows/windows_updater.cpp)

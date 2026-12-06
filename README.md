@@ -112,8 +112,12 @@ Building your own integration? See [AppHook](docs/api/README.md).
 Working with real hardware: pairing, video and audio streaming, controller
 input and AppHook. Still rough: video can show artifacts or lag, audio can
 stutter, and reconnecting after a dropout needs work. Touch and motion need
-more testing. Camera and microphone are not exposed to apps yet, and NFC is
-not implemented.
+more testing. Camera and microphone are not exposed to apps yet.
+
+The GamePad NFC reader can scan a physical amiibo. With a compatible Cemu
+build, open the game's amiibo screen to scan automatically. When the game
+saves, keep the same figure over the NFC mark until the save completes.
+Barista reads the data back to verify the write.
 
 ## Help and community
 

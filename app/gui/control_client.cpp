@@ -131,6 +131,28 @@ barista::api::SessionStatus DecodeStatus(const QVariantMap& value)
     status.health.legacySessionPresent = value.value("legacySessionPresent").toBool();
     for (const auto& tool : value.value("missingTools").toStringList())
         status.health.missingTools.push_back(tool.toStdString());
+    status.capabilities.nfc = value.value("nfcSupported").toBool();
+    status.nfc.state = barista::api::ParseNfcScanState(value.value("nfcState").toString().toStdString());
+    status.nfc.generation = value.value("nfcGeneration").toUInt();
+    status.nfc.result = static_cast<uint8_t>(value.value("nfcResult").toUInt());
+    status.nfc.message = value.value("nfcMessage").toString().toStdString();
+    if (status.nfc.state == barista::api::NfcScanState::Found ||
+        status.nfc.state == barista::api::NfcScanState::Written)
+    {
+        const auto uid = barista::api::HexDecode(value.value("nfcUid").toString().toStdString());
+        const auto version = barista::api::HexDecode(value.value("nfcVersion").toString().toStdString());
+        const auto signature = barista::api::HexDecode(value.value("nfcSignature").toString().toStdString());
+        const auto pages = barista::api::HexDecode(value.value("nfcPages").toString().toStdString());
+        if (uid && !uid->empty() && version && version->size() == 8 && signature && signature->size() == 32 && pages)
+        {
+            barista::api::NfcTag tag;
+            tag.uid = *uid;
+            std::copy(version->begin(), version->end(), tag.version.begin());
+            std::copy(signature->begin(), signature->end(), tag.signature.begin());
+            tag.pages = *pages;
+            status.nfc.tag = std::move(tag);
+        }
+    }
     const auto error = value.value("error").toString();
     if (!error.isEmpty())
         status.error = barista::api::Error{.code = barista::api::ErrorCode::Failed, .message = error.toStdString(),
@@ -178,6 +200,8 @@ void ControlClient::RemoveGamePad(const barista::api::RemoveGamePadRequest& requ
 {
     Call("RemoveGamePad", {QString::fromStdString(request.mac)});
 }
+void ControlClient::ScanNfc(uint timeoutMs) { Call("ScanNfc", {timeoutMs}); }
+void ControlClient::CancelNfc() { Call("CancelNfc"); }
 void ControlClient::RefreshGamePads()
 {
 #ifdef BARISTA_LINUX_CONTROL
@@ -306,7 +330,8 @@ void ControlClient::Call(const QString& method, const QVariantList& arguments)
             return;
         }
         m_operationPending = false; emit Pending(false);
-        if (!success) emit Error(error);
+        const bool nfc = method == "ScanNfc" || method == "CancelNfc";
+        if (!success) { if (nfc) emit NfcError(error); else emit Error(error); }
         if (method == "StopSession") emit Stopped(success);
         if (success && (method == "RenameGamePad" || method == "RemoveGamePad"))
             RefreshGamePads();

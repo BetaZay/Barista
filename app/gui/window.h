@@ -5,6 +5,7 @@
 #include "api/types.h"
 #include "control_client.h"
 class DesktopStreamer;
+class AmiiboCatalog;
 class QComboBox;
 class QFrame;
 class QLabel;
@@ -69,6 +70,8 @@ private:
     void RebuildAdapterChoices();
     void ShowMessage(const QString& text);
     void HideMessage();
+    void UpdateAmiiboPanel(const barista::api::SessionStatus& status);
+    void SaveAmiiboDump();
     bool m_restartRequired = false;
     QLabel* m_updateStatus = nullptr;
     ControlClient m_client;
@@ -109,6 +112,17 @@ private:
     QSystemTrayIcon* m_tray;
     QAction *m_trayStart, *m_trayStop;
     QListWidget* m_savedGamePads;
+    QFrame* m_amiiboPanel = nullptr;
+    AmiiboCatalog* m_amiiboCatalog = nullptr;
+    QWidget* m_amiiboResult = nullptr;
+    QLabel *m_amiiboName = nullptr, *m_amiiboImage = nullptr;
+    QLabel *m_amiiboStatus = nullptr, *m_amiiboDetail = nullptr;
+    QPushButton *m_amiiboScan = nullptr, *m_amiiboCancel = nullptr, *m_amiiboSave = nullptr;
+    uint32_t m_amiiboGeneration = 0;
+    bool m_amiiboScanRequested = false;
+    QString m_amiiboError;
+    QString m_amiiboModelId;
+    bool m_amiiboLookupFailed = false;
     QMap<QString,QLabel*> m_health;
     barista::api::SessionStatus m_lastStatus;
     QString m_operationError;

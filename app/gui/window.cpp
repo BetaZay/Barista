@@ -1,4 +1,5 @@
 #include "window.h"
+#include "amiibo_catalog.h"
 #ifdef Q_OS_WIN
 #include "../windows/host_inventory.h"
 #include "windows_update_panel.h"
@@ -906,6 +907,102 @@ Window::Window(bool smokeTest)
     auto* oneAtATime = FormHint("One GamePad session at a time. Pairing uses your GamePad Wi-Fi adapter.",gamepadsContent);
     oneAtATime->setContentsMargins(4,0,4,0);
     gamepadsLayout->addWidget(oneAtATime);
+
+    // ---- amiibo: read a figure on the GamePad's NFC reader ----
+    m_amiiboPanel = Card(gamepadsContent,"amiiboPanel");
+    auto* amiiboLayout = new QVBoxLayout(m_amiiboPanel);
+    amiiboLayout->setContentsMargins(20,18,20,20);
+    amiiboLayout->setSpacing(10);
+    auto* amiiboTitle = new QLabel("amiibo",m_amiiboPanel);
+    amiiboTitle->setObjectName("amiiboTitle");
+    amiiboTitle->setProperty("heading",true);
+    amiiboLayout->addWidget(amiiboTitle);
+    m_amiiboStatus = new QLabel(m_amiiboPanel);
+    m_amiiboStatus->setObjectName("amiiboStatus");
+    m_amiiboStatus->setWordWrap(true);
+    m_amiiboStatus->setStyleSheet("color: #3d4842; font-size: 13px;");
+    amiiboLayout->addWidget(m_amiiboStatus);
+    m_amiiboResult = new QWidget(m_amiiboPanel);
+    auto* resultLayout = new QHBoxLayout(m_amiiboResult);
+    resultLayout->setContentsMargins(0,0,0,0);
+    resultLayout->setSpacing(12);
+    m_amiiboImage = new QLabel(m_amiiboResult);
+    m_amiiboImage->setObjectName("amiiboImage");
+    m_amiiboImage->setFixedSize(88,108);
+    m_amiiboImage->setAlignment(Qt::AlignCenter);
+    m_amiiboImage->hide();
+    resultLayout->addWidget(m_amiiboImage);
+    auto* figureDetails = new QVBoxLayout;
+    figureDetails->setSpacing(6);
+    figureDetails->setAlignment(Qt::AlignVCenter);
+    m_amiiboName = new QLabel(m_amiiboResult);
+    m_amiiboName->setObjectName("amiiboName");
+    m_amiiboName->setProperty("nodeTitle",true);
+    m_amiiboName->setTextFormat(Qt::PlainText);
+    m_amiiboName->setWordWrap(true);
+    m_amiiboName->hide();
+    figureDetails->addWidget(m_amiiboName);
+    m_amiiboDetail = new QLabel(m_amiiboResult);
+    m_amiiboDetail->setObjectName("amiiboDetail");
+    m_amiiboDetail->setTextFormat(Qt::PlainText);
+    m_amiiboDetail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_amiiboDetail->setStyleSheet("font-family: monospace; font-size: 12px;");
+    m_amiiboDetail->hide();
+    figureDetails->addWidget(m_amiiboDetail);
+    resultLayout->addLayout(figureDetails,1);
+    amiiboLayout->addWidget(m_amiiboResult);
+    m_amiiboCatalog = new AmiiboCatalog(this);
+    connect(m_amiiboCatalog,&AmiiboCatalog::NameReady,this,[this](const QString& id,const QString& name) {
+        if (id != m_amiiboModelId) return;
+        m_amiiboName->setText(name);
+        m_amiiboName->show();
+        m_amiiboImage->setAccessibleName(name);
+        UpdateAmiiboPanel(m_lastStatus);
+    });
+    connect(m_amiiboCatalog,&AmiiboCatalog::ImageReady,this,[this](const QString& id,const QImage& image) {
+        if (id != m_amiiboModelId) return;
+        const auto scale = m_amiiboImage->devicePixelRatioF();
+        auto thumbnail = QPixmap::fromImage(image.scaled(m_amiiboImage->size() * scale,
+                                                         Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        thumbnail.setDevicePixelRatio(scale);
+        m_amiiboImage->setPixmap(thumbnail);
+        m_amiiboImage->show();
+    });
+    connect(m_amiiboCatalog,&AmiiboCatalog::LookupFailed,this,[this](const QString& id) {
+        if (id != m_amiiboModelId) return;
+        m_amiiboLookupFailed = true;
+        UpdateAmiiboPanel(m_lastStatus);
+    });
+    auto* amiiboButtons = new QHBoxLayout;
+    amiiboButtons->setSpacing(8);
+    m_amiiboScan = new QPushButton("Scan amiibo",m_amiiboPanel);
+    m_amiiboScan->setObjectName("scanAmiiboButton");
+    m_amiiboScan->setProperty("primary",true);
+    m_amiiboCancel = new QPushButton("Cancel",m_amiiboPanel);
+    m_amiiboCancel->setObjectName("cancelAmiiboButton");
+    m_amiiboCancel->setProperty("primary",true);
+    m_amiiboCancel->setProperty("quiet",true);
+    m_amiiboSave = new QPushButton("Save dump…",m_amiiboPanel);
+    m_amiiboSave->setObjectName("saveAmiiboButton");
+    amiiboButtons->addWidget(m_amiiboScan,1);
+    amiiboButtons->addWidget(m_amiiboCancel,1);
+    amiiboButtons->addWidget(m_amiiboSave,1);
+    amiiboLayout->addLayout(amiiboButtons);
+    gamepadsLayout->addWidget(m_amiiboPanel);
+    connect(m_amiiboScan,&QPushButton::clicked,this,[this] {
+        m_amiiboScanRequested = true;
+        m_amiiboError.clear();
+        m_client.ScanNfc(15000);
+        UpdateAmiiboPanel(m_lastStatus);
+    });
+    connect(m_amiiboCancel,&QPushButton::clicked,this,[this] { m_client.CancelNfc(); });
+    connect(m_amiiboSave,&QPushButton::clicked,this,&Window::SaveAmiiboDump);
+    connect(&m_client,&ControlClient::NfcError,this,[this](const QString& error) {
+        m_amiiboScanRequested = false;
+        m_amiiboError = error.isEmpty() ? QString("The GamePad didn't accept the scan request.") : error;
+        UpdateAmiiboPanel(m_lastStatus);
+    });
+    UpdateAmiiboPanel(m_lastStatus);
     gamepadsLayout->addStretch();
     gamepadsOuter->addWidget(scrollPage(gamepads,gamepadsContent));
     m_tabs->addTab(gamepads,"GamePads");
@@ -2008,11 +2105,107 @@ void Window::ShowConnectionProgress()
     ApplyStatus(m_lastStatus);
 }
 
+void Window::UpdateAmiiboPanel(const barista::api::SessionStatus& status)
+{
+    using barista::api::NfcScanState;
+    const auto& nfc = status.nfc;
+    const bool ready = status.capabilities.nfc && status.ownedByCaller && status.gamePadConnected;
+    // The service reports Scanning once the request lands; until then the
+    // click itself counts as scanning so the button cannot be pressed twice.
+    if (nfc.state != NfcScanState::Idle && nfc.generation != m_amiiboGeneration) {
+        m_amiiboGeneration = nfc.generation;
+        m_amiiboScanRequested = false;
+        m_amiiboError.clear();
+    }
+    if (!ready) m_amiiboScanRequested = false;
+    const bool scanning = ready && (nfc.state == NfcScanState::Scanning || m_amiiboScanRequested);
+    const bool writing = ready && nfc.state == NfcScanState::Writing;
+    const bool found = (nfc.state == NfcScanState::Found || nfc.state == NfcScanState::Written) && nfc.tag && !scanning;
+    QString modelId;
+    if (found) {
+        if (const auto id = barista::api::AmiiboId(*nfc.tag))
+            modelId = QString::fromStdString(barista::api::HexEncode(*id)).toLower();
+    }
+    if (modelId != m_amiiboModelId) {
+        m_amiiboModelId = modelId;
+        m_amiiboLookupFailed = false;
+        m_amiiboName->clear();
+        m_amiiboName->hide();
+        m_amiiboImage->clear();
+        m_amiiboImage->setAccessibleName({});
+        m_amiiboImage->hide();
+        if (!m_smokeTest) m_amiiboCatalog->Lookup(modelId);
+    }
+    QString text;
+    if (!status.capabilities.nfc && status.ownedByCaller && status.gamePadConnected)
+        text = "This Barista service doesn't support the GamePad NFC reader yet.";
+    else if (!ready)
+        text = "Connect your GamePad, then hold an amiibo over the NFC mark at the bottom left of the GamePad's screen.";
+    else if (scanning)
+        text = "Hold the amiibo flat over the NFC mark at the bottom left of the GamePad's screen…";
+    else switch (nfc.state) {
+    case NfcScanState::Writing: text = "Saving amiibo… Keep the figure on the GamePad."; break;
+    case NfcScanState::Written: text = "Amiibo save verified."; break;
+    case NfcScanState::Found:
+        if (modelId.isEmpty()) text = "Tag read, but it doesn't look like an amiibo.";
+        else if (m_amiiboLookupFailed) text = "amiibo read. Catalog details are unavailable.";
+        else if (m_amiiboName->isHidden()) text = "amiibo read. Looking up the name…";
+        break;
+    case NfcScanState::NotFound: text = "No amiibo found. Hold it over the NFC mark and try again."; break;
+    case NfcScanState::Failed:
+        text = nfc.message.empty() ? QString("The scan failed. Try again.")
+            : QString::fromStdString(nfc.message);
+        break;
+    case NfcScanState::Cancelled: text = "Scan cancelled."; break;
+    default: text = "Press Scan amiibo, then hold the figure over the NFC mark at the bottom left of the GamePad's screen.";
+    }
+    if (!scanning && !writing && !m_amiiboError.isEmpty()) text = m_amiiboError;
+    m_amiiboStatus->setText(text);
+    m_amiiboStatus->setVisible(!text.isEmpty());
+    QString detail;
+    if (found) {
+        QStringList uidBytes;
+        for (const auto byte : nfc.tag->uid) uidBytes << QString("%1").arg(byte,2,16,QChar('0')).toUpper();
+        detail = "UID        " + uidBytes.join(':');
+        if (!modelId.isEmpty()) detail += "\namiibo ID  " + modelId.toUpper();
+        detail += QString("\nSize       %1 bytes").arg(nfc.tag->pages.size());
+    }
+    m_amiiboDetail->setText(detail);
+    m_amiiboDetail->setVisible(!detail.isEmpty());
+    m_amiiboResult->setVisible(found);
+    m_amiiboScan->setEnabled(ready && !scanning && !writing);
+    m_amiiboScan->setVisible(!scanning);
+    m_amiiboCancel->setVisible(scanning);
+    m_amiiboSave->setEnabled(found);
+}
+void Window::SaveAmiiboDump()
+{
+    const auto& nfc = m_lastStatus.nfc;
+    if (!nfc.tag || (nfc.state != barista::api::NfcScanState::Found &&
+        nfc.state != barista::api::NfcScanState::Written)) return;
+    const auto id = barista::api::AmiiboId(*nfc.tag);
+    const QString suggested = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(
+        QString("amiibo-%1.bin").arg(id ? QString::fromStdString(barista::api::HexEncode(*id))
+                                        : QString::fromStdString(barista::api::HexEncode(nfc.tag->uid))));
+    const QString path = QFileDialog::getSaveFileName(this,"Save amiibo dump",suggested,"amiibo dump (*.bin);;All files (*)");
+    if (path.isEmpty()) return;
+    const auto dump = barista::api::AmiiboDump(*nfc.tag);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) ||
+        file.write(reinterpret_cast<const char*>(dump.data()), qint64(dump.size())) != qint64(dump.size()) ||
+        !file.commit()) {
+        ShowMessage("Couldn't save the amiibo dump: " + file.errorString());
+        return;
+    }
+    m_amiiboStatus->setText("Saved " + QFileInfo(path).fileName() + ".");
+    m_amiiboStatus->show();
+}
 void Window::ApplyStatus(const barista::api::SessionStatus& status)
 {
     const auto previousPhase = m_lastStatus.phase;
     const bool previousRunning = m_lastStatus.running;
     m_lastStatus = status;
+    UpdateAmiiboPanel(status);
     if (status.running && status.mode && Mode() != *status.mode) {
         // Show the mode the running session actually uses, e.g. after reopening Barista.
         const int index = m_mode->findData(QString::fromLatin1(barista::api::SessionModeName(*status.mode)));
