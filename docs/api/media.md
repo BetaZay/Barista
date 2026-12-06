@@ -118,7 +118,7 @@ little-endian 16-byte header followed by at most 16,384 payload bytes:
 | Offset | Type | Meaning |
 | --- | --- | --- |
 | 0 | `uint32` | Magic `0x3147554d` (`MUG1`) |
-| 4 | `uint32` | Type: video `1`, idle `2`, active `3`, PCM `4`, input `5`, reject `6`, rumble `7`; optional keyboard `8`–`10` below |
+| 4 | `uint32` | Video `1`, idle `2`, active `3`, PCM `4`, input `5`, reject `6`, rumble `7`, keyboard `8`–`10`, Linux NFC `11`–`15` |
 | 8 | `uint32` | Frame/message ID |
 | 12 | `uint32` | Byte offset within a chunked frame |
 
@@ -126,6 +126,28 @@ On Linux, MUG1 uses a local Unix socket. The server accepts the session owner's
 UID or root, sets the socket mode to `0600`, and rejects duplicate clients.
 The Windows host uses its authenticated loopback relay. Companion `.lock` and
 `.idle.i420` files hold implementation metadata.
+
+### Linux GamePad NFC
+
+An external connector offers NFC by setting the byte offset of its ordinary
+one-byte Active heartbeat to `0x3143464e` (`NFC1`). The motion ID remains
+independent. Wait for the capability reply on each connection before sending
+an NFC request. Older servers ignore this offset.
+
+| MUG1 type | Direction | Payload, in wire order |
+| --- | --- | --- |
+| 11, capabilities | Server to client | One little-endian uint32. Bit 0 enables scan and bit 1 enables write. Header ID and offset are zero. |
+| 12, scan | Client to server | Discovery timeout in milliseconds as a little-endian uint32 from 1000 to 60000. |
+| 13, write | Client to server | Little-endian uint32 generation of the last successful read or write on this connection, followed by the original 540-byte image and the desired 540-byte image. |
+| 14, cancel | Client to server | Empty. Use the outstanding request's ID. |
+| 15, reply | Server to client | Little-endian uint32 outcome and generation. Only Found and Written append exactly 540 bytes of verified tag pages. |
+
+Requests use a nonzero message ID and zero offset. Each completed operation
+gets one reply with the request ID. Outcomes are Found (0), Written (1),
+NoTag (2), Busy (3), Failed (4), and Cancelled (5). Reconnecting requires a
+new scan before writing. Disconnecting cancels the connection's pending
+operation. Keep the figure on the GamePad until Written arrives. The
+GamePad rereads the data before the engine reports success.
 
 ### GamePad motion
 

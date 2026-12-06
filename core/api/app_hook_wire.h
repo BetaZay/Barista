@@ -9,7 +9,11 @@ namespace barista::api::mug
 {
 constexpr size_t Chunk = 16384;
 constexpr size_t MaxAudioSamples = 4800 * 2; // bounded to 100ms, never grow latency
-enum Type : uint32_t { Video = 1, Idle = 2, Active = 3, Pcm = 4, Input = 5, Reject = 6, Rumble = 7, KeyboardOpen = 8, KeyboardCancel = 9, KeyboardReply = 10 };
+enum Type : uint32_t { Video = 1, Idle = 2, Active = 3, Pcm = 4, Input = 5, Reject = 6, Rumble = 7, KeyboardOpen = 8, KeyboardCancel = 9, KeyboardReply = 10,
+    NfcCapabilities = 11, NfcScan = 12, NfcWrite = 13, NfcCancel = 14, NfcReply = 15 };
+// Older servers ignore the Active offset and reject unknown record types.
+constexpr uint32_t NfcCapability = 0x3143464e; // NFC1 in the Active offset
+enum class NfcOutcome : uint32_t { Found, Written, NoTag, Busy, Failed, Cancelled };
 // Fixed little-endian local protocol: magic, type, frame ID, byte offset.
 inline void put(uint8_t* p, uint32_t v) { for (unsigned i = 0; i < 4; ++i) p[i] = v >> (8 * i); }
 inline uint32_t get(const uint8_t* p)

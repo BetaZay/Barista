@@ -14,6 +14,7 @@
 #include <fstream>
 
 void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+void test_app_hook_nfc(const std::string& path);
 template<class F> void wait_for(F f)
 {
     for (int i = 0; i < 400; ++i) { if (f()) return; std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
@@ -26,6 +27,7 @@ int main()
     const auto path = std::string(directory) + "/media.sock";
     try
     {
+        test_app_hook_nfc(path);
         std::vector<uint8_t> black(6 * 6 * 3, 0), white(6 * 6 * 3, 255);
         auto converted = barista::api::AppHook::rgb_to_i420(black, 6, 6);
         check(converted.size() == barista::api::FrameBytes && converted[0] == 16 && converted.back() == 128, "black conversion");

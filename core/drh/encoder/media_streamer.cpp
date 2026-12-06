@@ -403,7 +403,11 @@ bool MediaStreamer::start(std::string& error)
 	m_audio_packets.store(0);
 	if (external_media)
 	{
+#ifdef __linux__
+		m_bridge = std::make_unique<barista::api::AppHook>(m_transport);
+#else
 		m_bridge = std::make_unique<barista::api::AppHook>(true);
+#endif
 		// The desktop service supplies a fixed-size surface, not a competing
 		// media client. Keep Qt/image decoding outside the streaming engine.
 		if (const char* idle_path = std::getenv("BARISTA_IDLE_I420"))

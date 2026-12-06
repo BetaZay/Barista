@@ -1,4 +1,5 @@
 #include "api/app_hook.h"
+#include "api/app_hook_nfc.h"
 #include "api/app_hook_wire.h"
 
 #include <algorithm>
@@ -149,9 +150,11 @@ bool check_and_clean_stale_lock(const std::string& lock_path, uint64_t max_age_s
 class AppHook::Impl
 {
 public:
-    Impl(bool server, MotionCallback onMotion) : server(server), onMotion(std::move(onMotion)) {}
+    Impl(bool server, MotionCallback onMotion, NfcReader* reader = nullptr)
+        : server(server), onMotion(std::move(onMotion)), reader(reader) {}
     bool server;
     const MotionCallback onMotion;
+    NfcReader* const reader;
     std::atomic_bool stopping{false}, linked{false};
     std::thread worker;
     mutable std::mutex mutex;
@@ -205,6 +208,9 @@ public:
 
     void session(int fd, const ucred& cred)
     {
+        NfcSession nfc(reader, [&](Type type, uint32_t id, std::span<const uint8_t> data) {
+            return send_packet(fd, type, id, 0, data);
+        });
         std::vector<uint8_t> assembly;
         uint32_t assembly_id = 0, assembly_type = 0, frame_id = 0;
         uint64_t sent_idle = 0;
@@ -277,7 +283,7 @@ public:
                 sent &= send_packet(fd, KeyboardReply, result.id, 0, payload);
                 if (!sent) break;
             }
-            if (!sent) break;
+            if (!sent || !nfc.poll()) break;
             if (!server)
             {
                 Rgb frame, logo;
@@ -429,9 +435,14 @@ public:
                 else if (server && type == Active && payload.size() == 1 && payload[0] <= 1)
                 {
                     peerSupportsMotion = id == MotionCapability;
+                    if (offset == NfcCapability && !nfc.offer()) { valid = false; break; }
                     std::lock_guard lock(mutex);
                     active = payload[0]; heartbeat = Clock::now();
                     if (!active) { audio.clear(); video.clear(); }
+                }
+                else if (server && (type == NfcScan || type == NfcWrite || type == NfcCancel))
+                {
+                    if (!nfc.command(type, id, offset, payload)) { valid = false; break; }
                 }
                 else if (server && type == Pcm && payload.size() % 4 == 0)
                 {
@@ -576,6 +587,7 @@ public:
 };
 
 AppHook::AppHook(bool server) : AppHook(server, {}) {}
+AppHook::AppHook(NfcReader& reader) : m_impl(std::make_unique<Impl>(true, MotionCallback{}, &reader)) {}
 AppHook::AppHook(bool server, MotionCallback onMotion) : m_impl(std::make_unique<Impl>(server, std::move(onMotion))) {}
 AppHook::~AppHook() { stop(); }
 bool AppHook::start(const std::string& path, std::string& error)

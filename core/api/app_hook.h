@@ -43,6 +43,9 @@ struct KeyboardCommand
 class AppHook
 {
 public:
+#ifdef __linux__
+    explicit AppHook(class NfcReader& reader); // Engine-side socket with a physical NFC reader.
+#endif
     // Runs on the receive thread, once per delivered report. The timestamp is
     // local monotonic receive time. The revision changes across reconnects.
     using MotionCallback = std::function<void(const GamePadMotion&, std::chrono::steady_clock::time_point, uint64_t)>;
