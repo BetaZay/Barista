@@ -96,6 +96,8 @@ int main(int argc, char** argv)
         auto* gameMirroringMode = window.findChild<QPushButton*>("gameMirroringModeButton");
         Check(gameMirroringMode, "game mirroring mode exists");
         auto* desktopPanel = window.findChild<QWidget*>("desktopSharingPanel");
+        auto* touchMouse = window.findChild<QCheckBox*>("desktopTouchMouseCheck");
+        Check(touchMouse && !touchMouse->isChecked(), "touch pointer control requires explicit opt-in");
         QImage tall(100,200,QImage::Format_RGB888); tall.fill(Qt::red);
         const auto mirrored = DesktopStreamer::Letterbox(tall);
         Check(mirrored.size() == QSize(864,480) && mirrored.pixelColor(427,240) == QColor(Qt::red) &&

@@ -163,8 +163,25 @@ UTF-8 results, initial text, length limits and password masking.
 
 ![GamePad keyboard in the custom Home Menu style](screenshots/gamepad-keyboard.png)
 
-This initial desktop mode shares video; system audio capture and touch mouse
-input outside the keyboard are not implemented.
+Desktop mode shares video; system audio capture is not implemented.
+
+On Wayland, enable **Touchscreen as mouse** before choosing a screen to request
+pointer permission from the RemoteDesktop portal. Tap the GamePad to left-click,
+or hold and move to drag. Choose the desired monitor in Barista and approve it
+in the system picker; if the picker returns several monitors, Barista selects
+the matching stream rather than showing the whole desktop. Re-select the source
+after changing this option. Touch input follows the shared image, including
+letterboxing and logical monitor coordinates on scaled desktops. Gestures that
+start in a black bar are ignored until lifted.
+
+This option requires a portal backend supporting RemoteDesktop pointer control
+and logical stream dimensions. If either is unavailable, disable the option to
+continue sharing without touch. Touch mouse control currently applies to Desktop
+mode on Wayland, not native X11, Windows, macOS or Game mirroring mode. It uses
+the existing Home Menu's nominal touch calibration; per-pad UIC calibration is
+not applied here, so absolute accuracy may vary between GamePads.
+
+![Optional Wayland touch mouse control](screenshots/desktop-touch-mouse.png)
 
 Wayland requires PipeWire and a working ScreenCast portal backend supplied by
 your desktop, including when Barista runs through XWayland. X11 offers monitor

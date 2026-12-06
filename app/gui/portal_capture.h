@@ -3,6 +3,7 @@
 #include <QImage>
 #include <QVariantMap>
 #include <QTimer>
+#include <QRect>
 #include <atomic>
 struct pw_thread_loop;
 struct pw_context;
@@ -18,7 +19,8 @@ class PortalCapture : public QObject
   public:
     explicit PortalCapture(QObject *parent = nullptr);
     ~PortalCapture() override;
-    void Start();
+    void Start(bool pointerControl = false, const QString& monitorName = {}, const QRect& monitorGeometry = {});
+    void TouchPointer(bool pressed, double x = 0, double y = 0);
     void Stop();
   signals:
     void Frame(const QImage &image);
@@ -35,6 +37,8 @@ class PortalCapture : public QObject
     static void Process(void *data);
 
     QString m_session, m_request;
+    QString m_monitorName;
+    QRect m_monitorGeometry;
     int m_stage = 0;
     std::atomic_uint m_generation{0};
     QTimer m_timeout;
@@ -44,5 +48,8 @@ class PortalCapture : public QObject
     pw_stream *m_stream = nullptr;
     spa_hook *m_listener = nullptr;
     uint m_width = 0, m_height = 0, m_format = 0;
+    uint m_node = 0;
+    int m_logicalWidth = 0, m_logicalHeight = 0;
+    bool m_pointerRequested = false, m_pointerAllowed = false, m_pointerPressed = false;
     std::atomic_bool m_framePending{false};
 };

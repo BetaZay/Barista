@@ -6,6 +6,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusUnixFileDescriptor>
+#include <QDBusVariant>
 #include <QUuid>
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
@@ -13,12 +14,35 @@
 #include <unistd.h>
 #include <cstring>
 #include <limits>
+#include <algorithm>
+#include <cmath>
+#include <optional>
 
 namespace
 {
 constexpr auto Portal = "org.freedesktop.portal.Desktop";
 constexpr auto Path = "/org/freedesktop/portal/desktop";
 constexpr auto ScreenCast = "org.freedesktop.portal.ScreenCast";
+constexpr auto RemoteDesktop = "org.freedesktop.portal.RemoteDesktop";
+std::optional<QPoint> StreamPair(QVariant value)
+{
+    if (value.metaType().id() == qMetaTypeId<QDBusVariant>())
+        value = qvariant_cast<QDBusVariant>(value).variant();
+    if (value.metaType().id() == QMetaType::QPoint) return value.toPoint();
+    if (value.metaType().id() == QMetaType::QSize)
+        return QPoint(value.toSize().width(), value.toSize().height());
+    if (value.metaType().id() != qMetaTypeId<QDBusArgument>()) return {};
+    const auto pair = qvariant_cast<QDBusArgument>(value);
+    if (pair.currentSignature() != "(ii)") return {};
+    int x = 0, y = 0;
+    pair.beginStructure(); pair >> x >> y; pair.endStructure();
+    return QPoint(x, y);
+}
+QSize LogicalSize(const QVariantMap& properties)
+{
+    const auto size = StreamPair(properties.value("logical_size", properties.value("size")));
+    return size ? QSize(size->x(), size->y()) : QSize();
+}
 QString Token()
 {
     return "barista" + QUuid::createUuid().toString(QUuid::Id128);
@@ -38,9 +62,12 @@ PortalCapture::~PortalCapture()
 {
     Stop();
 }
-void PortalCapture::Start()
+void PortalCapture::Start(bool pointerControl, const QString& monitorName, const QRect& monitorGeometry)
 {
     Stop();
+    m_pointerRequested = pointerControl;
+    m_monitorName = monitorName;
+    m_monitorGeometry = monitorGeometry;
     m_stage = 1;
     Request("CreateSession", {}, {{"session_handle_token", Token()}});
 }
@@ -59,7 +86,8 @@ void PortalCapture::Request(const QString &method, QVariantList arguments, QVari
         emit Error("Cannot listen for the desktop sharing request.");
         return;
     }
-    auto message = QDBusMessage::createMethodCall(Portal, Path, ScreenCast, method);
+    const bool remote = m_pointerRequested && method != "SelectSources";
+    auto message = QDBusMessage::createMethodCall(Portal, Path, remote ? RemoteDesktop : ScreenCast, method);
     arguments.append(options);
     message.setArguments(arguments);
     const uint generation = m_generation;
@@ -70,7 +98,8 @@ void PortalCapture::Request(const QString &method, QVariantList arguments, QVari
                 const QDBusPendingReply<QDBusObjectPath> reply = *finished;
                 if (generation == m_generation && reply.isError())
                 {
-                    const auto error = reply.error().message();
+                    const auto error = reply.error().message() + (m_pointerRequested
+                        ? " Disable Touchscreen as mouse if this desktop does not support pointer control." : QString());
                     Stop();
                     emit Error("Desktop sharing: " + error);
                 }
@@ -103,9 +132,23 @@ void PortalCapture::Response(uint code, const QVariantMap &result)
         }
         QDBusConnection::sessionBus().connect(Portal, m_session, "org.freedesktop.portal.Session",
                                               "Closed", this, SLOT(Closed()));
+        if (m_pointerRequested)
+        {
+            m_stage = 5;
+            Request("SelectDevices", {QVariant::fromValue(QDBusObjectPath(m_session))}, {{"types", uint(2)}});
+        }
+        else
+        {
+            m_stage = 2;
+            Request("SelectSources", {QVariant::fromValue(QDBusObjectPath(m_session))},
+                    {{"types", uint(3)}, {"multiple", false}, {"cursor_mode", uint(2)}});
+        }
+    }
+    else if (m_stage == 5)
+    {
         m_stage = 2;
         Request("SelectSources", {QVariant::fromValue(QDBusObjectPath(m_session))},
-                {{"types", uint(3)}, {"multiple", false}, {"cursor_mode", uint(2)}});
+                {{"types", uint(1)}, {"multiple", true}, {"cursor_mode", uint(2)}});
     }
     else if (m_stage == 2)
     {
@@ -114,24 +157,63 @@ void PortalCapture::Response(uint code, const QVariantMap &result)
     }
     else if (m_stage == 3)
     {
+        m_pointerAllowed = m_pointerRequested && (result.value("devices").toUInt() & 2);
+        if (m_pointerRequested && !m_pointerAllowed)
+        {
+            Stop();
+            emit Error("Mouse control permission was not granted. Retry or disable Touchscreen as mouse.");
+            return;
+        }
         const auto argument = qvariant_cast<QDBusArgument>(result.value("streams"));
         uint node = 0;
+        QVariantMap selectedProperties;
+        int matchScore = 0;
+        int streamCount = 0;
         argument.beginArray();
-        if (!argument.atEnd())
+        while (!argument.atEnd())
         {
+            uint candidate = 0;
             QVariantMap properties;
             argument.beginStructure();
-            argument >> node >> properties;
+            argument >> candidate >> properties;
             argument.endStructure();
+            ++streamCount;
+            QRect geometry;
+            if (const auto position = StreamPair(properties.value("position")))
+                geometry = QRect(*position, LogicalSize(properties));
+            const int score = !m_monitorName.isEmpty() && properties.value("mapping_id").toString() == m_monitorName ? 2
+                : !m_monitorGeometry.isEmpty() && geometry == m_monitorGeometry ? 1 : 0;
+            if (candidate && (!node || score > matchScore))
+            {
+                node = candidate;
+                selectedProperties = properties;
+                matchScore = score;
+            }
         }
         argument.endArray();
+        if (m_pointerRequested && !m_monitorName.isEmpty() && streamCount > 1 && matchScore == 0)
+        {
+            Stop();
+            emit Error("The selected monitor is not available in the shared streams. Choose another monitor and retry.");
+            return;
+        }
         if (!node)
         {
             Stop();
             emit Error("No monitor or window was selected.");
             return;
         }
+        const auto size = LogicalSize(selectedProperties);
+        if (m_pointerRequested && (size.width() <= 0 || size.height() <= 0))
+        {
+            Stop();
+            emit Error("The desktop did not provide logical monitor dimensions. Disable Touchscreen as mouse to share without touch input.");
+            return;
+        }
+        m_logicalWidth = size.width();
+        m_logicalHeight = size.height();
         m_stage = 4;
+        m_node = node;
         OpenRemote(node);
     }
 }
@@ -281,15 +363,60 @@ void PortalCapture::Process(void *data)
                 {
                     self->m_framePending = false;
                     if (generation == self->m_generation && self->m_stage == 4)
+                    {
+                        if (self->m_logicalWidth <= 0) self->m_logicalWidth = copy.width();
+                        if (self->m_logicalHeight <= 0) self->m_logicalHeight = copy.height();
                         emit self->Frame(copy);
+                    }
                 },
                 Qt::QueuedConnection);
         }
     }
     pw_stream_queue_buffer(self->m_stream, latest);
 }
+void PortalCapture::TouchPointer(bool pressed, double x, double y)
+{
+    if (!m_pointerAllowed || m_session.isEmpty() || !m_node) return;
+    if (!std::isfinite(x) || !std::isfinite(y)) pressed = false;
+    auto notify = [this](const QString& method, QVariantList arguments)
+    {
+        auto message = QDBusMessage::createMethodCall(Portal, Path, RemoteDesktop, method);
+        arguments.prepend(QVariantMap{});
+        arguments.prepend(QVariant::fromValue(QDBusObjectPath(m_session)));
+        message.setArguments(arguments);
+        const uint generation = m_generation;
+        auto* watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, generation](auto* finished) {
+            const QDBusPendingReply<> reply = *finished;
+            if (generation == m_generation && reply.isError())
+            {
+                const auto error = reply.error().message();
+                Stop();
+                emit Error("Touch mouse: " + error);
+            }
+            finished->deleteLater();
+        });
+    };
+    if (pressed)
+    {
+        const int width = m_logicalWidth;
+        const int height = m_logicalHeight;
+        if (width <= 0 || height <= 0) return;
+        notify("NotifyPointerMotionAbsolute", {m_node, std::clamp(x, 0.0, 1.0) * (width - 1),
+                                               std::clamp(y, 0.0, 1.0) * (height - 1)});
+    }
+    if (pressed != m_pointerPressed)
+        notify("NotifyPointerButton", {int(0x110), uint(pressed)}); // Evdev BTN_LEFT.
+    m_pointerPressed = pressed;
+}
 void PortalCapture::Stop()
 {
+    TouchPointer(false); // Release a drag before revoking the portal session.
+    m_pointerRequested = m_pointerAllowed = m_pointerPressed = false;
+    m_node = 0;
+    m_monitorName.clear();
+    m_monitorGeometry = {};
+    m_logicalWidth = m_logicalHeight = 0;
     ++m_generation;
     m_stage = 0;
     m_timeout.stop();
