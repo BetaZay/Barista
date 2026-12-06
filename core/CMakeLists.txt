@@ -193,6 +193,12 @@ if(BUILD_TESTING)
         target_link_libraries(drcd_packet_schedule_tests PRIVATE barista_drh_encoder)
         add_test(NAME drcd_packet_schedule_tests COMMAND drcd_packet_schedule_tests)
 
+        add_executable(drcd_video_backpressure_tests tests/video_backpressure_tests.cpp)
+        target_link_libraries(drcd_video_backpressure_tests PRIVATE barista_drh_encoder)
+        target_link_options(drcd_video_backpressure_tests PRIVATE "LINKER:--wrap=sendto")
+        add_test(NAME drcd_video_backpressure_tests COMMAND drcd_video_backpressure_tests)
+        set_tests_properties(drcd_video_backpressure_tests PROPERTIES TIMEOUT 15)
+
         add_executable(drcd_keyboard_stream_tests tests/keyboard_stream_tests.cpp)
         target_link_libraries(drcd_keyboard_stream_tests PRIVATE barista_drh_encoder)
         add_test(NAME drcd_keyboard_stream_tests COMMAND drcd_keyboard_stream_tests)

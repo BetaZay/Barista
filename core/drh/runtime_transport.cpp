@@ -596,8 +596,10 @@ public:
 		m_uic_refresh_requested.store(true);
 	}
 
-	bool send(RuntimeChannel channel, std::span<const uint8_t> payload, std::string& error)
+	bool send(RuntimeChannel channel, std::span<const uint8_t> payload, std::string& error,
+		bool* would_block = nullptr)
 	{
+		if (would_block) *would_block = false;
 		if (m_ap_clock && (channel == RuntimeChannel::Audio || channel == RuntimeChannel::Video)
 			&& !m_ap_clock->healthy())
 		{
@@ -625,8 +627,10 @@ public:
 		if (::sendto(fd, payload.data(), payload.size(), 0,
 			reinterpret_cast<sockaddr*>(&destination), sizeof(destination)) < 0)
 		{
+			const int send_errno = errno;
+			if (would_block) *would_block = send_errno == EAGAIN || send_errno == EWOULDBLOCK;
 			++m_send_errors;
-			error = std::strerror(errno);
+			error = std::strerror(send_errno);
 			return false;
 		}
 		if (channel == RuntimeChannel::Video) ++m_video_packets_sent;
@@ -1451,7 +1455,8 @@ RuntimeTransport::RuntimeTransport() : m_impl(std::make_unique<Impl>()) {}
 RuntimeTransport::~RuntimeTransport() = default;
 bool RuntimeTransport::start(const RuntimeTransportConfig& config, std::string& error) { return m_impl->start(config, error); }
 void RuntimeTransport::stop() { m_impl->stop(); }
-bool RuntimeTransport::send(RuntimeChannel channel, std::span<const uint8_t> payload, std::string& error) { return m_impl->send(channel, payload, error); }
+bool RuntimeTransport::send(RuntimeChannel channel, std::span<const uint8_t> payload,
+	std::string& error, bool* would_block) { return m_impl->send(channel, payload, error, would_block); }
 std::optional<RuntimePacket> RuntimeTransport::receive() { return m_impl->receive(); }
 std::optional<std::string> RuntimeTransport::consume_status_event() { return m_impl->consume_status_event(); }
 bool RuntimeTransport::consume_ready_event() { return m_impl->consume_ready_event(); }

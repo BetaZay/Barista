@@ -642,6 +642,9 @@ void MediaStreamer::video_loop()
 	uint64_t home_menu_revision = 0;
 	uint64_t encode_failures = 0;
 	uint64_t late_video_starts = 0; // Serial sender only.
+	uint64_t backpressure_drops = 0; // Serial sender only.
+	bool awaiting_keyframe = false; // Serial sender only.
+	std::atomic_bool request_keyframe{false};
 	uint64_t interval_encode_us = 0;
 	uint64_t interval_encode_max_us = 0;
 	uint64_t interval_encoded_frames = 0;
@@ -705,7 +708,7 @@ void MediaStreamer::video_loop()
 		return stamp;
 	});
 	m_transport.report_status("DRH encoder v2: finalized CABAC slice, logical six-row chunks, two-byte read-ahead, owned output");
-	m_transport.report_status("Video pipeline: independent serial sender; at most one next frame encoding; no frame drops");
+	m_transport.report_status("Video pipeline: independent serial sender; at most one next frame encoding");
 	while (!m_stop.load() && (m_black_frames || m_bridge || ReadExact(pipe, frame)))
 	{
 		if (m_bridge)
@@ -751,7 +754,7 @@ void MediaStreamer::video_loop()
 			interval_resync_events += resync_requested;
 			const bool coalesced = resync_requested && recovering;
 			interval_coalesced_events += coalesced;
-			force_idr = all_idr || frame_number - last_idr_frame >= 60 ||
+			force_idr = request_keyframe.exchange(false) || all_idr || frame_number - last_idr_frame >= 60 ||
 				(resync_requested && !coalesced) || force_idr;
 			if (force_idr) { recovering = true; ++recovery_generation; }
 			frame_recovery_generation = recovery_generation;
@@ -848,9 +851,11 @@ void MediaStreamer::video_loop()
 		if (late_us >= 1000 && (++late_video_starts <= 3 || late_video_starts % 120 == 0))
 			m_transport.report_status("Video start late by " + std::to_string(late_us) +
 				"us; shared format/video timestamp preserved; late_starts=" + std::to_string(late_video_starts));
-		bool sends_ok = true;
 		if (!idr)
 		{
+			// The producer can already have encoded a dependent frame when
+			// the preceding send fails. Only a complete IDR restores the chain.
+			if (awaiting_keyframe) return;
 			std::lock_guard lock(recovery_mutex);
 			// Clear requests from the settling IDR/gap before the resumed P
 			// starts. Requests during this P may describe a new failure.
@@ -868,16 +873,34 @@ void MediaStreamer::video_loop()
 				// The format packet already committed this frame's timeline.
 				// A late first packet must not add its delay to every later chunk.
 				std::this_thread::sleep_until(frame_deadline + packet_offsets[packet_index]);
-				if (m_stop.load()) break;
+				if (m_stop.load()) return;
 			}
-			sends_ok = m_transport.send(barista::drh::RuntimeChannel::Video,
-				frame_packets[packet_index], error) && sends_ok;
+			bool would_block;
+			while (!m_transport.send(barista::drh::RuntimeChannel::Video,
+				frame_packets[packet_index], error, &would_block))
+			{
+				if (!would_block)
+				{
+					m_transport.report_status("Video send failed; stopping media to preserve reference order: " + error);
+					m_stop.store(true);
+					return;
+				}
+				// All datagrams share one frame budget. Retry the exact packet
+				// without advancing its sequence number or sending the tail.
+				if (std::chrono::steady_clock::now() >= frame_send_started + kVideoFramePeriod)
+				{
+					awaiting_keyframe = true;
+					request_keyframe.store(true);
+					if (++backpressure_drops <= 3 || backpressure_drops % 120 == 0)
+						m_transport.report_status("Video send backpressure: dropped incomplete frame; requesting IDR; drops=" +
+							std::to_string(backpressure_drops));
+					return;
+				}
+				std::this_thread::sleep_for(std::chrono::microseconds(250));
+				if (m_stop.load()) return;
+			}
 		}
-		if (!sends_ok)
-		{
-			m_transport.report_status("Video send failed; stopping media to preserve reference order: " + error);
-			m_stop.store(true);
-		}
+		if (idr) awaiting_keyframe = false;
 		if (dump_frame)
 		{
 			const char* configured_path = std::getenv("DRCD_MEDIA_DUMP_DIR");
@@ -927,7 +950,7 @@ void MediaStreamer::video_loop()
 			for (size_t index = 0; index < chunks.size(); ++index)
 				details << " c" << index << '=' << chunks[index].bytes.size()
 					<< "B/mb" << chunks[index].firstMacroblock << '-' << chunks[index].lastMacroblock;
-			details << ", sends " << (sends_ok ? "OK" : "FAILED: " + error);
+			details << ", sends OK";
 			m_transport.report_status(details.str());
 		}
 		}))
@@ -937,7 +960,7 @@ void MediaStreamer::video_loop()
 			break;
 		}
 		initialized = true;
-		force_idr = false;
+		force_idr = force_idr && !idr;
 		++frame_number;
 		if (std::chrono::steady_clock::now() >= next_status)
 		{

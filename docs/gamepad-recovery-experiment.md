@@ -1197,3 +1197,23 @@ stayed open through the upgrade. Across six live timing samples, all 1,735
 frames encoded within 7.93 ms. The independent guest heartbeat advanced at
 five-second intervals through the first 65 seconds of observed playback.
 This short trial leaves long-session freeze reliability open.
+
+## December 2026 Windows guest video socket backpressure
+
+The frozen guest logged `Video send failed; stopping media to preserve
+reference order: Resource temporarily unavailable` at 06:47:54.998 UTC on
+December 6. The Linux sender stopped media when its nonblocking UDP socket
+returned `EAGAIN`.
+
+The local sender retries the same datagram, sleeping 250 µs between attempts.
+All packets in a frame share a retry deadline one frame period (16.683 ms)
+after the sender starts that frame. If the socket stays blocked, the sender
+abandons the remaining packets and suppresses dependent frames until it
+transmits a complete IDR. Other socket errors still stop media.
+
+The loopback test `drcd_video_backpressure_tests` passed ten consecutive runs.
+It checks a byte-for-byte retry, then blocks a predicted frame and the first
+recovery IDR mid-frame. It observes a complete replacement IDR, resumed
+predicted video and a fatal diagnostic on injected `EIO`. The local Release
+engine SHA-256 is `fc8420e891e267d47df526886ba038d461cc34a3069cf97d112c74a4fdbb241d`.
+Physical GamePad validation is pending.

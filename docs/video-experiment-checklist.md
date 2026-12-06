@@ -239,6 +239,12 @@ Detailed measurements are in [the experiment report](gamepad-recovery-experiment
   Occasional judder, lingering fades and a separate full-stream freeze remain
   open. See the December Windows entry in the experiment report.
 
+- [x] **Recover from a blocked video socket in the Windows guest.** A Linux
+  loopback regression covers a single failed send and sustained backpressure
+  partway through both a predicted frame and its recovery keyframe. Physical
+  GamePad verification is pending. See the socket backpressure entry in the
+  experiment report.
+
 Further candidates need a concrete hypothesis before becoming trials:
 
 - Content-dependent transition load: colored fades and sliding graphics,
