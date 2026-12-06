@@ -1197,3 +1197,26 @@ stayed open through the upgrade. Across six live timing samples, all 1,735
 frames encoded within 7.93 ms. The independent guest heartbeat advanced at
 five-second intervals through the first 65 seconds of observed playback.
 This short trial leaves long-session freeze reliability open.
+
+
+## 2026-12-06 · Optional Wayland touch mouse and monitor selection
+
+Accepted after a physical SteamOS/KDE Wayland trial on a Valve Steam Machine
+with a TP-Link USB adapter (USB ID 2357:011e, rtw88_8821au) and a Wii U GamePad.
+The contributor confirmed screen mirroring, touch clicks and dragging, then
+confirmed that selecting one monitor excluded the other. The initial selection
+attempt stopped at the coffee screen; parsing portal `(ii)` stream metadata
+and matching monitor geometry corrected the selection. This is input/capture
+work, with no encoder, radio timing, firewall or privilege-policy change.
+
+The implementation discovers screens through Qt and requests pointer access
+through the desktop portal. It contains no adapter, interface, connector-name,
+GPU or SteamOS-specific production selection. Tests cover permission denial,
+multiple streams, missing metadata, negative monitor origins, logical sizes
+under scaling, portrait sources, black bars and input release. Full Release
+CTest: 70/70; engine-disabled frontend/core: 22/22. Builds use Qt 6.8 on Debian;
+the working installed hardware baseline uses Qt 6.11 on SteamOS. These builds
+do not establish other compositor or adapter compatibility. Physical testing
+of other GamePads, calibrated touch accuracy, other portal implementations and
+non-Linux platforms remains open. Disable the checkbox for the original
+ScreenCast-only behavior. No production binary was replaced during PR prep.

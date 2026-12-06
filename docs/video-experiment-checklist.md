@@ -3,6 +3,12 @@
 Checked entries have a recorded outcome, not necessarily a successful fix.
 Detailed measurements are in [the experiment report](gamepad-recovery-experiment.md).
 
+- [x] **Optional Wayland touch mouse and single-monitor selection — accepted
+  locally.** The contributor verified mirrored video, clicks, dragging and
+  selection of one monitor on SteamOS/KDE. Generic Qt monitor discovery and
+  portal pointer control; other compositors, adapters and GamePads remain
+  unverified. No radio/encoder settings changed. See the 2026-12-06 report.
+
 - [x] **1694-byte video payloads — retained.** Matches reference packetization;
   user reported a large reduction in lingering corruption.
 - [x] **Kernel receive timestamps for monitor TSF — retained.** Corrects socket
