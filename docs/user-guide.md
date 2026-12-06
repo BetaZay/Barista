@@ -124,6 +124,11 @@ video only. System audio, touch and rumble are currently unavailable in this mod
 
 ## Desktop mode
 
+During a radio interruption, an existing desktop capture remains open for the
+same owned session. Input is released while the GamePad is disconnected; video
+and input resume after it returns without another screen-sharing prompt.
+Stopping the session still closes the capture and releases its permissions.
+
 1. Select **Desktop** in **Settings → General** before connecting.
 2. Use **Connect GamePad**, then turn on your paired GamePad.
 3. On Wayland, the system sharing picker opens when the GamePad connects.

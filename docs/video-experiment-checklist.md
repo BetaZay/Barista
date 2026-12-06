@@ -3,6 +3,12 @@
 Checked entries have a recorded outcome, not necessarily a successful fix.
 Detailed measurements are in [the experiment report](gamepad-recovery-experiment.md).
 
+- [x] **Resume stopped media after leaving radio range — accepted locally.**
+  The contributor confirmed automatic video reconnection on SteamOS after
+  leaving and re-entering range. Loopback send-error injection and retained
+  desktop capture/input tests pass. Other adapters and Windows guest recovery
+  remain unverified. Encoder/radio settings unchanged; see the 2026-12-06 report.
+
 - [x] **1694-byte video payloads — retained.** Matches reference packetization;
   user reported a large reduction in lingering corruption.
 - [x] **Kernel receive timestamps for monitor TSF — retained.** Corrects socket
