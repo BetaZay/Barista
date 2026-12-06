@@ -1197,3 +1197,31 @@ stayed open through the upgrade. Across six live timing samples, all 1,735
 frames encoded within 7.93 ms. The independent guest heartbeat advanced at
 five-second intervals through the first 65 seconds of observed playback.
 This short trial leaves long-session freeze reliability open.
+
+
+## 2026-12-06 · Media restart after leaving radio range
+
+Accepted after the contributor left and re-entered GamePad radio range on a
+Valve Steam Machine running SteamOS/KDE Wayland with a TP-Link USB adapter
+(USB ID 2357:011e, rtw88_8821au). Previously the mirrored image stayed frozen.
+After the fix the contributor confirmed automatic reconnection and resumed
+video without restarting sharing. This is a local functional observation,
+not a long-duration reliability claim or a fix for the separate Windows guest
+control-path stall reported above.
+
+The Linux backend retries stopped media while the protocol is ready, at most
+once per two seconds. A stopped media worker is joined before restarting.
+The frontend retains its owned sharing session across temporary GamePad loss
+and releases desktop input until reconnection. Encoder settings, packet
+pacing, adapter choice, firewall and privilege policy are unchanged.
+
+A deterministic loopback test injects ENETUNREACH into one format datagram,
+checks stopped health, restarts media, and verifies a new IDR and continued
+frames with the same AppHook client. The desktop input fixture checks release
+and resumption while retaining capture. Full Release CTest: 70/70;
+engine-disabled frontend/core: 21/21, built with Qt 6.8 on Debian. An initial
+X11 fixture failure came from leaving the fixture in game-mirroring mode;
+resetting desktop controls before the new trial corrected the fixture. The
+final full suite passes. Radio behavior on other adapters and Windows guest
+recovery are not physically verified. Rollback is the parent revision;
+no installed binary was replaced during PR preparation.

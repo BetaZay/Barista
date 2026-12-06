@@ -173,7 +173,7 @@ void DesktopStreamer::Tick()
         m_hook->submit_rgb(m_rgb, 864, 480);
     std::array<uint8_t, 128> report{};
     barista::GamePadMotion motion;
-    if (active && m_hook->read_input(report, motion))
+    if (active && m_gamePadConnected && m_hook->read_input(report, motion))
     {
         const auto buttons = barista::DecodeInput(report).buttons;
         if (m_desktopControls && ((buttons & ~m_previousButtons) & 0x400000)) ShowKeyboard(); // Right stick click.
