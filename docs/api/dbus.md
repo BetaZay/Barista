@@ -30,6 +30,9 @@ must remain unprivileged.
 | `PrepareSystem` | none | Empty on completion |
 | `RenameGamePad` | `mac: string`, `name: string` | Empty |
 | `RemoveGamePad` | `mac: string` | Empty |
+| `ScanNfc` | `timeoutMs: u` | Empty once the GamePad starts looking for a tag (1,000–60,000 ms) |
+| `WriteNfc` | `expectedGeneration: u`, `expectedPages: s`, `desiredPages: s` | Empty once the engine accepts a write to the previously read figure |
+| `CancelNfc` | none | Empty once the running scan is told to stop |
 
 The session, pairing, stop, and preparation methods use PolicyKit and may
 hold the D-Bus reply while user authorization or setup completes. The bundled
@@ -155,3 +158,32 @@ busctl call org.barista.Service1 /org/barista/Service1 \
 
 The last two calls can display an authorization prompt and alter the selected
 wireless adapter's state.
+
+## GamePad NFC
+
+The session owner uses `ScanNfc`, `WriteNfc`, and `CancelNfc` while the GamePad
+is connected. A scan reads an NTAG215 tag such as an amiibo (pages 0–134) and
+its signature. To save, pass the generation and exact 540-byte hexadecimal
+image from the preceding read or verified write, followed by the desired
+540-byte hexadecimal image. The engine checks the figure before updating its
+writable game data. Read progress and completion through `GetStatus`.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `nfcSupported` | `b` | The service can drive the GamePad NFC reader |
+| `nfcWriteSupported` | `b` | The active engine can write and verify amiibo data. Older engines omit the flag or report false. |
+| `nfcState` | `s` | `idle`, `scanning`, `found`, `writing`, `written`, `not-found`, `failed` or `cancelled` |
+| `nfcGeneration` | `u` | Increments with each accepted scan or write, with 32-bit wraparound |
+| `nfcResult` | `u` | Last GamePad NFC result code (0 = success) |
+| `nfcMessage` | `s` | Short explanation for a failed scan |
+| `nfcUid`, `nfcVersion`, `nfcSignature`, `nfcPages` | `s` (hex) | Tag contents after `found` or `written`, scoped to the session owner |
+
+Report a successful save only when the next generation is `written` and
+`nfcPages` matches the requested image. If the tag moved or the result is
+uncertain, read it again before another write. The Windows control pipe accepts
+`WriteNfc` with arguments `[windowsSessionId, expectedGeneration, expectedPages,
+desiredPages]` and checks the session token and owning Windows account.
+
+Tag memory can contain owner data such as an amiibo nickname, so other callers
+see only the scan state. `barista --start --amiibo FILE` scans once after the
+GamePad connects and writes the standard 540-byte dump.

@@ -1,6 +1,7 @@
 #pragma once
 #include <QObject>
 #include <QDBusContext>
+#include <QDBusMessage>
 #include <QProcess>
 #include <QLocalSocket>
 #include <QTimer>
@@ -35,6 +36,9 @@ public slots:
     void PrepareSystem();
     void SubmitDesktopInput(const QByteArray& report);
     void SubmitDesktopText(const QString& text);
+    void ScanNfc(uint timeoutMs);
+    void WriteNfc(uint expectedGeneration, const QString& expectedPages, const QString& desiredPages);
+    void CancelNfc();
 private:
     using Completion = std::function<void(QString)>;
     std::vector<barista::api::GamePad> GamePads() const;
@@ -49,6 +53,9 @@ private:
     barista::api::SessionStatus Status(bool ownedByCaller) const;
     void Poll();
     void ParseStatus();
+    bool NfcCallAllowed();
+    void SendWorkerCommand(const QByteArray& command, const QDBusMessage& request);
+    void ResetNfc();
     void ProcessWorkerOutput();
     void StartSupportRun(const QString& operation, const QString& mode = {});
     void RecordDiagnostic(const QString& code, const QString& component = "service", const QString& detail = {});
@@ -74,6 +81,8 @@ private:
     uint m_uid = 0;
     bool m_authorizing = false, m_connected = false, m_stopping = false, m_batteryAvailable = false;
     int m_battery = 0;
+    barista::api::NfcScanStatus m_nfc;
+    bool m_nfcWriteSupported = false;
     std::unique_ptr<barista::api::AppHook> m_input;
     barista::UinputOutput m_controller;
     barista::ControllerState m_desktopState{};

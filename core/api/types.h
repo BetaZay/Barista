@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "nfc.h"
 
 namespace barista::api
 {
@@ -155,6 +156,7 @@ struct Capabilities
     bool systemPreparation = false;
     bool mediaStreaming = false;
     bool controllerSetup = false;
+    bool nfc = false; // the GamePad NFC reader can be used during a session
 };
 
 struct ConnectedApplication
@@ -206,6 +208,7 @@ struct SessionStatus
     Capabilities capabilities;
     ServiceHealth health;
     std::optional<Error> error;
+    NfcScanStatus nfc; // tag contents are reported only to the session owner
 };
 
 struct StartSessionRequest

@@ -97,5 +97,44 @@ class StartTests(unittest.TestCase):
         service.StartSessionWithCountry.assert_called_once_with("wlan0", "real", "US", timeout=135)
 
 
+class NfcTests(unittest.TestCase):
+    def test_scan_and_cancel_reach_the_owned_session(self):
+        service = Mock()
+        control = guest.GuestControl(service, None)
+        with patch.dict(sys.modules, {"dbus": SimpleNamespace(UInt32=int, Boolean=bool)}):
+            self.assertEqual(control.invoke("ScanNfc", {"timeoutMs": 15000}), {})
+            for bad in (999, 60001, "15000", 1.5, None):
+                with self.assertRaisesRegex(ValueError, "Scan timeout"):
+                    control.invoke("ScanNfc", {"timeoutMs": bad})
+        service.ScanNfc.assert_called_once_with(15000, timeout=15)
+        control.invoke("CancelNfc", {})
+        service.CancelNfc.assert_called_once_with(timeout=15)
+
+    def test_write_uses_exact_generation_and_images(self):
+        service = Mock()
+        control = guest.GuestControl(service, None)
+        args = {"expectedGeneration": 0xffffffff, "expectedPages": "AB" * 540, "desiredPages": "cd" * 540}
+        with patch.dict(sys.modules, {"dbus": SimpleNamespace(UInt32=int)}):
+            for key, invalid in (("expectedGeneration", True), ("expectedGeneration", 0x100000000),
+                                 ("expectedPages", "ab"), ("desiredPages", "z1" * 540)):
+                with self.assertRaises(ValueError):
+                    control.invoke("WriteNfc", {**args, key: invalid})
+            service.WriteNfc.assert_not_called()
+            self.assertEqual(control.invoke("WriteNfc", args), {})
+        service.WriteNfc.assert_called_once_with(0xffffffff, "AB" * 540, "cd" * 540, timeout=15)
+
+    def test_status_relays_tag_fields(self):
+        service = Mock()
+        service.GetStatus.return_value = {"phase": "runtime", "nfcState": "found", "nfcPages": "00" * 540,
+                                          "nfcUid": "04aabbccddeeff", "unrelated": "dropped"}
+        service.SavedGamePads.return_value = [{"mac": "00:00:00:00:00:01", "name": "Pad"}]
+        control = guest.GuestControl(service, None)
+        with patch.dict(sys.modules, {"dbus": SimpleNamespace(Boolean=bool)}):
+            status = control.invoke("GetStatus", {})
+        self.assertEqual(status["nfcState"], "found")
+        self.assertEqual(len(status["nfcPages"]), 1080)
+        self.assertNotIn("unrelated", status)
+
+
 if __name__ == "__main__":
     unittest.main()

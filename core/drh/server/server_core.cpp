@@ -4,6 +4,7 @@
 #include "drh/mac_address.h"
 #include "drh/pairing.h"
 
+#include <charconv>
 #include <sstream>
 #include <iostream>
 #include <string>
@@ -122,6 +123,19 @@ std::string BuildStatusResponse(bool ok, const std::string& message, const baris
 	out << "backend_ap_interface=" << (backend.ap_interface.empty() ? "-" : backend.ap_interface) << "\n";
 	out << "backend_virtual_ap=" << (backend.using_virtual_ap ? "1" : "0") << "\n";
 	out << "backend_last_error=" << (backend.last_error.empty() ? "-" : backend.last_error) << "\n";
+	const auto& nfc = backend.nfc;
+	out << "nfc_write_supported=" << (backend.nfc_write_supported ? "1" : "0") << "\n";
+	out << "nfc_state=" << barista::api::NfcScanStateName(nfc.state) << "\n";
+	out << "nfc_generation=" << nfc.generation << "\n";
+	out << "nfc_result=" << static_cast<unsigned int>(nfc.result) << "\n";
+	out << "nfc_message=" << (nfc.message.empty() ? "-" : nfc.message) << "\n";
+	if (nfc.tag)
+	{
+		out << "nfc_uid=" << barista::api::HexEncode(nfc.tag->uid) << "\n";
+		out << "nfc_version=" << barista::api::HexEncode(nfc.tag->version) << "\n";
+		out << "nfc_signature=" << barista::api::HexEncode(nfc.tag->signature) << "\n";
+		out << "nfc_pages=" << barista::api::HexEncode(nfc.tag->pages) << "\n";
+	}
 	return out.str();
 }
 
@@ -255,6 +269,68 @@ CommandResult ExecuteCommand(const std::vector<std::string>& tokens, barista::dr
 		}
 		result.ok = true;
 		result.message = connected ? "gamepad connected" : "gamepad disconnected";
+		return result;
+	}
+	if (cmd == "nfc-scan")
+	{
+		unsigned long timeout = 15000;
+		if (tokens.size() > 2)
+		{
+			result.message = "usage: nfc-scan [timeout-ms]";
+			return result;
+		}
+		if (tokens.size() == 2)
+		{
+			try { timeout = std::stoul(tokens[1]); }
+			catch (...) { timeout = 0; }
+			if (timeout < 1000 || timeout > 60000)
+			{
+				result.message = "nfc-scan timeout must be 1000-60000 ms";
+				return result;
+			}
+		}
+		if (state_machine.state().phase != barista::drh::SessionPhase::Runtime)
+		{
+			result.message = "NFC needs a connected GamePad";
+			return result;
+		}
+		const BackendResult backend_result = backend.start_nfc_scan(static_cast<uint16_t>(timeout));
+		result.ok = backend_result.ok;
+		result.message = backend_result.message;
+		return result;
+	}
+	if (cmd == "nfc-write")
+	{
+		if (tokens.size() != 4 || !barista::api::IsNtag215Hex(tokens[2]) || !barista::api::IsNtag215Hex(tokens[3]))
+		{
+			result.message = "Expected the scan generation and two hexadecimal NTAG215 images";
+			return result;
+		}
+		uint32_t generation{};
+		const auto& value = tokens[1];
+		const auto parsed = std::from_chars(value.data(), value.data() + value.size(), generation);
+		if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
+		{
+			result.message = "Invalid NFC generation";
+			return result;
+		}
+		if (state_machine.state().phase != barista::drh::SessionPhase::Runtime)
+		{
+			result.message = "NFC needs a connected GamePad";
+			return result;
+		}
+		const auto expected = barista::api::HexDecode(tokens[2]);
+		const auto desired = barista::api::HexDecode(tokens[3]);
+		const auto write = backend.start_nfc_write(generation, *expected, *desired);
+		result.ok = write.ok;
+		result.message = write.message;
+		return result;
+	}
+	if (cmd == "nfc-cancel")
+	{
+		const BackendResult backend_result = backend.cancel_nfc_scan();
+		result.ok = backend_result.ok;
+		result.message = backend_result.message;
 		return result;
 	}
 	if (cmd == "shutdown")

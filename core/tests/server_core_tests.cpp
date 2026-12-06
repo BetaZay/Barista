@@ -100,6 +100,28 @@ public:
 		return pending;
 	}
 
+	barista::drh::BackendResult start_nfc_scan(uint16_t timeout) override
+	{
+		m_snapshot.nfc.state = barista::api::NfcScanState::Found;
+		m_snapshot.nfc.generation = timeout;
+		m_snapshot.nfc.message = "Tag read";
+		m_snapshot.nfc.tag = barista::api::NfcTag{.uid = {0x04, 0xab}, .pages = {0x01, 0x02}};
+		return {true, "nfc scan 1"};
+	}
+
+	barista::drh::BackendResult start_nfc_write(uint32_t generation, std::span<const uint8_t> expected,
+		std::span<const uint8_t> desired) override
+	{
+		if (generation != m_snapshot.nfc.generation || expected.size() != 540 || desired.size() != 540 ||
+			expected.front() != 0xab || desired.back() != 0xcd)
+			return {false, "stale or invalid NFC write"};
+		m_snapshot.nfc_write_supported = true;
+		++m_snapshot.nfc.generation;
+		m_snapshot.nfc.state = barista::api::NfcScanState::Written;
+		m_snapshot.nfc.tag->pages.assign(desired.begin(), desired.end());
+		return {true, "nfc write accepted"};
+	}
+
 	void signal_pairing_complete()
 	{
 		m_pairing_complete_event = true;
@@ -300,6 +322,36 @@ int main()
 		expect(pairing != std::string::npos, "missing saved credentials should start pairing");
 		expect(!contains(events.str().substr(0, pairing), "BARISTA_EVENT|error|"),
 			"an initial discovery check with no credentials must not report a spurious error");
+	}
+
+	{
+		barista::drh::ServerCore nfc_core(std::make_unique<FakeBackend>());
+		auto response = nfc_core.handle_line("nfc-scan");
+		expect(!response.ok && contains(response.payload, "nfc_state=idle"), "NFC scans need a running session");
+		expect(nfc_core.handle_line("pair-start wlan0 f8:54:f6:7a:5c:ae 2232").ok, "pair-start for NFC");
+		expect(nfc_core.handle_line("pair-complete").ok, "pair-complete for NFC");
+		expect(!nfc_core.handle_line("nfc-scan 10").ok, "NFC timeouts below one second are refused");
+		response = nfc_core.handle_line("nfc-scan 12000");
+		expect(response.ok, "nfc-scan starts a scan in a runtime session");
+		expect(contains(response.payload, "nfc_state=found\nnfc_generation=12000\nnfc_result=0\nnfc_message=Tag read\n"),
+			"NFC progress is part of the status response");
+		expect(contains(response.payload, "nfc_uid=04ab\n") && contains(response.payload, "nfc_pages=0102\n"),
+			"the read tag is hex encoded in the status response");
+		expect(!nfc_core.handle_line("nfc-cancel").ok, "backends without NFC refuse cancel");
+		const std::string expected = "AB" + std::string(1078, '0');
+		const std::string desired = std::string(1078, '0') + "cd";
+		const auto write = [&](std::string generation, std::string pages) {
+			return nfc_core.handle_line("nfc-write " + generation + " " + expected + " " + pages);
+		};
+		expect(!write("12000x", desired).ok && !write("4294967296", desired).ok, "strict generation parsing");
+		expect(!write("11999", desired).ok, "backend rejection is propagated");
+		expect(!write("12000", desired.substr(2)).ok && !write("12000", desired.substr(1) + "g").ok,
+			"only complete hexadecimal images reach the write backend");
+		response = write("12000", desired);
+		expect(response.ok && contains(response.payload, "nfc_write_supported=1\n") &&
+			contains(response.payload, "nfc_state=written\nnfc_generation=12001\n") &&
+			contains(response.payload, "nfc_pages=" + desired + "\n"), "verified image and generation are returned");
+		expect(!write("12000", desired).ok, "a retry with the old generation is refused");
 	}
 
 	std::cout << "drcd_core_tests: ok\n";

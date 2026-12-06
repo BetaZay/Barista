@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api/nfc.h"
 #include "drh/mac_address.h"
 #include "drh/pairing.h"
 
@@ -34,6 +35,8 @@ struct BackendSnapshot
 	bool battery_charge_valid = false;
 	uint8_t battery_charge = 0;
 	std::string last_error;
+	barista::api::NfcScanStatus nfc;
+	bool nfc_write_supported = false;
 };
 
 class SessionBackend
@@ -55,6 +58,18 @@ public:
 	virtual bool consume_gamepad_associated_event() { return false; }
 	virtual bool consume_gamepad_disconnected_event() { return false; }
 	virtual std::optional<std::string> consume_status_event() { return std::nullopt; }
+	// Read a tag with the connected GamePad's NFC reader; progress and the tag
+	// appear in snapshot().nfc.
+	virtual BackendResult start_nfc_scan(uint16_t discovery_timeout_ms)
+	{
+		(void)discovery_timeout_ms;
+		return {false, "NFC needs a connected GamePad"};
+	}
+	virtual BackendResult cancel_nfc_scan() { return {false, "no NFC scan is running"}; }
+	virtual BackendResult start_nfc_write(uint32_t, std::span<const uint8_t>, std::span<const uint8_t>)
+	{
+		return {false, "This backend does not support NFC writes"};
+	}
 };
 
 std::unique_ptr<SessionBackend> create_default_session_backend();

@@ -140,7 +140,8 @@ GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& 
     // Native GetStatus can issue two consecutive 15-second D-Bus queries.
     const auto method = request.value("method").toString();
     const int timeout = method == "GetStatus" ? 35000 :
-        (method == "GetMediaTiming" || method == "SavedGamePads") ? 20000 : 150000;
+        (method == "GetMediaTiming" || method == "SavedGamePads" ||
+         method == "ScanNfc" || method == "CancelNfc" || method == "WriteNfc") ? 20000 : 150000;
     QJsonObject reply;
     const auto outcome = ReceiveGuestReply(m_process, id, timeout, m_stopping, reply, error);
     if (outcome == GuestReply::Disconnected || outcome == GuestReply::Invalid) m_controlError = error;

@@ -9,6 +9,7 @@
 #include <QSettings>
 #include <QTextStream>
 #include <QTimer>
+#include <QSaveFile>
 #include <csignal>
 #include <string_view>
 #ifdef Q_OS_WIN
@@ -239,6 +240,9 @@ int Run(int argc, char** argv)
     parser.addOption({{"m", "mode"}, "Session mode: real (AppHook) or controller.", "mode", "real"});
     parser.addOption({"code", "Four pairing digits, each 0..3 (random by default).", "digits"});
     parser.addOption({"country", "Two-letter country code for your physical location.", "country"});
+#ifdef BARISTA_LINUX_CONTROL
+    parser.addOption({"amiibo", "With --start or --pair: once the GamePad connects, scan one amiibo on its NFC reader and save the 540-byte dump.", "file"});
+#endif
     QTextStream out(stdout), error(stderr);
     auto fail = [&error](const QString& message, int code = 1) {
         error << "barista: " << message << '\n';
@@ -263,6 +267,9 @@ int Run(int argc, char** argv)
     if (action.isEmpty() || !parser.positionalArguments().isEmpty())
         return fail("Choose one action such as --list, --pair, or --start. See --help.", 2);
     const bool session = action == "start" || action == "pair";
+#ifdef BARISTA_LINUX_CONTROL
+    if (parser.isSet("amiibo") && !session) return fail("--amiibo is only valid with --start or --pair.", 2);
+#endif
     for (const auto* option : {"interface", "mode", "country", "code"})
         if (parser.isSet(option) && !((action == "share" || action == "unshare") && QString(option) == "interface") && (!session || (QString(option) == "code" && action != "pair")))
             return fail(QString("--%1 is only valid with %2.").arg(option,
@@ -511,10 +518,58 @@ int Run(int argc, char** argv)
     arguments << parser.value("mode") << country;
     if (!checked(Call(systemBus, action == "pair" ? "PairWithCountry" : "StartSessionWithCountry", arguments)))
         return 1;
+    const QString amiiboPath = parser.value("amiibo");
+    enum class AmiiboScan { Off, Waiting, Requested, Done } amiibo = amiiboPath.isEmpty() ? AmiiboScan::Off : AmiiboScan::Waiting;
+    uint amiiboGeneration = 0;
     int result = MonitorSession(action, code, control.stopping, out, error, [&](QVariantMap& status) {
         const QDBusReply<QVariantMap> reply = Call(systemBus, "GetStatus");
         if (!reply.isValid()) { fail(reply.error().message()); return MonitorRead::Error; }
         status = reply.value();
+        if (amiibo == AmiiboScan::Waiting && status.value("connected").toBool())
+        {
+            if (!status.value("nfcSupported").toBool()) {
+                error << "This Barista service does not support NFC.\n" << Qt::flush;
+                amiibo = AmiiboScan::Done;
+                return MonitorRead::Ready;
+            }
+            amiiboGeneration = status.value("nfcGeneration").toUInt();
+            const auto scan = Call(systemBus, "ScanNfc", {QVariant::fromValue(uint(30000))});
+            if (scan.type() == QDBusMessage::ErrorMessage) {
+                error << "NFC scan refused: " << scan.errorMessage() << '\n' << Qt::flush;
+                amiibo = AmiiboScan::Done;
+            } else {
+                out << "Hold the amiibo over the NFC mark at the bottom left of the GamePad's screen...\n" << Qt::flush;
+                amiibo = AmiiboScan::Requested;
+            }
+        }
+        else if (amiibo == AmiiboScan::Requested && status.value("nfcGeneration").toUInt() != amiiboGeneration)
+        {
+            const auto state = status.value("nfcState").toString();
+            if (state == "scanning") return MonitorRead::Ready;
+            amiibo = AmiiboScan::Done;
+            if (state != "found") {
+                const auto message = status.value("nfcMessage").toString();
+                error << "NFC scan ended: " << state << (message.isEmpty() ? QString() : " (" + message + ")") << '\n' << Qt::flush;
+                return MonitorRead::Ready;
+            }
+            api::NfcTag tag;
+            const auto uid = api::HexDecode(status.value("nfcUid").toString().toStdString());
+            const auto pages = api::HexDecode(status.value("nfcPages").toString().toStdString());
+            if (!uid || !pages) { error << "The service returned an unreadable tag.\n" << Qt::flush; return MonitorRead::Ready; }
+            tag.uid = *uid; tag.pages = *pages;
+            const auto dump = api::AmiiboDump(tag);
+            QSaveFile file(amiiboPath);
+            if (!file.open(QIODevice::WriteOnly) ||
+                file.write(reinterpret_cast<const char*>(dump.data()), qint64(dump.size())) != qint64(dump.size()) ||
+                !file.commit()) {
+                error << "Cannot write " << amiiboPath << ": " << file.errorString() << '\n' << Qt::flush;
+                return MonitorRead::Ready;
+            }
+            out << "Tag UID: " << status.value("nfcUid").toString().toUpper() << '\n';
+            if (const auto id = api::AmiiboId(tag)) out << "amiibo ID: " << QString::fromStdString(api::HexEncode(*id)).toUpper() << '\n';
+            else out << "This tag does not look like an amiibo.\n";
+            out << "Saved " << pages->size() << " bytes of tag memory to " << amiiboPath << " (540-byte dump).\n" << Qt::flush;
+        }
         return MonitorRead::Ready;
     });
     out << "Stopping session...\n" << Qt::flush;

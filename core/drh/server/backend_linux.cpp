@@ -1205,6 +1205,7 @@ private:
 		}
 		ConfigureRuntimeMediaQos();
 		const bool tsf_monitor_ready = StartTsfMonitor();
+		m_control_nfc_generation.reset();
 		m_runtime_transport = std::make_unique<barista::drh::RuntimeTransport>();
 		if (!m_runtime_transport->start({
 				.interface_name = m_ap_interface,
@@ -1281,8 +1282,44 @@ public:
 			const auto stats = m_runtime_transport->stats();
 			snapshot.battery_charge_valid = stats.battery_charge_valid;
 			snapshot.battery_charge = stats.battery_charge;
+			snapshot.nfc = m_runtime_transport->nfc_scan();
+			if (m_control_nfc_generation != snapshot.nfc.generation)
+				snapshot.nfc = {.generation = snapshot.nfc.generation};
+			snapshot.nfc_write_supported = barista::api::NfcWriteSupported;
 		}
 		return snapshot;
+	}
+
+	BackendResult start_nfc_scan(uint16_t discovery_timeout_ms) override
+	{
+		if (!m_runtime_transport || !m_runtime_transport->stats().protocol_ready)
+			return {false, "NFC needs a connected GamePad"};
+		const auto generation = m_runtime_transport->try_start_nfc_scan(discovery_timeout_ms);
+		if (!generation)
+			return {false, "NFC reader is busy"};
+		m_control_nfc_generation = generation;
+		Log("nfc: scan " + std::to_string(*generation) + " requested");
+		return {true, "nfc scan " + std::to_string(*generation)};
+	}
+
+	BackendResult start_nfc_write(uint32_t generation, std::span<const uint8_t> expected,
+		std::span<const uint8_t> desired) override
+	{
+		if (!m_runtime_transport || !m_runtime_transport->stats().protocol_ready)
+			return {false, "NFC needs a connected GamePad"};
+		if (m_control_nfc_generation != generation ||
+			!m_runtime_transport->start_nfc_write(generation, expected, desired))
+			return {false, "The current tag or NFC reader is unavailable for this write"};
+		m_control_nfc_generation = generation + 1u;
+		return {true, "nfc write accepted"};
+	}
+
+	BackendResult cancel_nfc_scan() override
+	{
+		if (!m_runtime_transport || !m_control_nfc_generation)
+			return {false, "no NFC scan is running"};
+		m_runtime_transport->cancel_nfc_scan(*m_control_nfc_generation);
+		return {true, "nfc scan cancelled"};
 	}
 
 	bool consume_pairing_complete_event() override
@@ -2969,6 +3006,7 @@ private:
 	std::thread m_dhcp_thread;
 	std::atomic_bool m_dhcp_stop{false};
 	std::unique_ptr<barista::drh::RuntimeTransport> m_runtime_transport;
+	std::optional<uint32_t> m_control_nfc_generation;
 	std::unique_ptr<MediaStreamer> m_media_streamer;
 };
 }

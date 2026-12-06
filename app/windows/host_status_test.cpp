@@ -15,6 +15,7 @@ bool needsPairing = true;
 bool cleanShutdown = true;
 QString lastState;
 int radioRequests = 0;
+QJsonObject lastWrite;
 }
 
 namespace barista::windows
@@ -53,6 +54,7 @@ QJsonObject GuestSession::appHook(quint32) { return {}; }
 GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
 {
     const QString method = request["method"].toString();
+    if (method == "WriteNfc") lastWrite = request;
     if (method == "GetStatus")
     {
         if (next == Query::Error) { error = "Synthetic guest rejection"; return GuestReply::Rejected; }
@@ -107,6 +109,16 @@ int main(int argc, char** argv)
     next = Query::Good;
     const auto status = backend.dispatch(owner,0,"GetStatus",{})["result"].toObject();
     if (!status["running"].toBool() || status["windowsSessionId"].toString() != session) return 1;
+    const QString before(1080, 'a'), after(1080, 'b');
+    const auto write = [&](const QString& sid, const QString& id, QJsonValue generation, const QString& pages) {
+        return backend.dispatch(sid, 0, "WriteNfc", {id, generation, before, pages})["ok"].toBool();
+    };
+    if (write(other, session, 5, after) || write(owner, "old-session", 5, after) ||
+        write(owner, session, 1.5, after) || write(owner, session, -1, after) ||
+        write(owner, session, 5, after + "aa") || write(owner, session, 5, QString(1080, 'q')) ||
+        !lastWrite.isEmpty()) return 1;
+    if (!write(owner, session, 5, after) || lastWrite["expectedGeneration"].toInt() != 5 ||
+        lastWrite["expectedPages"].toString() != before || lastWrite["desiredPages"].toString() != after) return 1;
     if (backend.dispatch(other,0,"StopSession",{session})["ok"].toBool() || shutdowns) return 1;
     if (backend.dispatch(owner,0,"StopSession",{"old-session"})["ok"].toBool() || shutdowns) return 1;
     return backend.dispatch(owner,0,"StopSession",{session})["ok"].toBool() && shutdowns == 1 ? 0 : 1;

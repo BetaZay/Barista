@@ -1,4 +1,5 @@
 #include "host_backend.h"
+#include "api/nfc.h"
 #include "guest_image.h"
 #include "host_inventory.h"
 #include "guest_status.h"
@@ -11,6 +12,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUuid>
+#include <cmath>
 
 namespace barista::windows
 {
@@ -107,7 +109,11 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     const QDir runtime(QCoreApplication::applicationDirPath() + "/../runtime");
     const bool pair = method == "PairWithCountry";
     const bool start = method == "StartSessionWithCountry";
-    if (!pair && !start && !args.isEmpty() && !(method == "StopSession" && args.size() == 1 && args.first().isString()))
+    const bool scanNfc = method == "ScanNfc" && args.size() == 1 && args.first().isDouble();
+    const bool writeNfc = method == "WriteNfc" && args.size() == 4 && args[0].isString() &&
+        args[1].isDouble() && args[2].isString() && args[3].isString();
+    if (!pair && !start && !args.isEmpty() && !scanNfc && !writeNfc &&
+        !(method == "StopSession" && args.size() == 1 && args.first().isString()))
         return Fail("Unexpected Windows backend arguments.");
     if (!m_guest.running() && !m_owner.isEmpty())
     {
@@ -181,6 +187,36 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
         if (!ReadGuestStatus(image.path,
                 runtime.absoluteFilePath("qemu/qemu-system-x86_64.exe"), result, &m_stopping)) return Fail(result);
         return Ok(result);
+    }
+    if (method == "ScanNfc" || method == "CancelNfc" || method == "WriteNfc")
+    {
+        // The guest's control connection owns the Linux session, so only the
+        // Windows account that started it can reach the GamePad NFC reader.
+        if (!mine || !m_guest.running()) return Fail("No owned GamePad session");
+        QJsonObject request{{"method",method}};
+        if (method == "ScanNfc")
+        {
+            if (!scanNfc) return Fail("Invalid NFC scan timeout.");
+            const double timeout = args.first().toDouble();
+            if (timeout < 1000 || timeout > 60000 || timeout != std::floor(timeout))
+                return Fail("Scan timeout must be 1000-60000 ms");
+            request["timeoutMs"] = static_cast<int>(timeout);
+        }
+        else if (method == "WriteNfc")
+        {
+            if (!writeNfc || args[0].toString() != m_sessionId)
+                return Fail("The requested GamePad session has ended or changed.");
+            const qint64 generation = args[1].toInteger(-1);
+            if (generation < 0 || generation > UINT32_MAX ||
+                !barista::api::IsNtag215Hex(args[2].toString().toStdString()) ||
+                !barista::api::IsNtag215Hex(args[3].toString().toStdString()))
+                return Fail("Expected a scan generation and two 540-byte hexadecimal NTAG215 images.");
+            request["expectedGeneration"] = generation;
+            request["expectedPages"] = args[2];
+            request["desiredPages"] = args[3];
+        }
+        if (m_guest.call(request, value, error) != GuestReply::Ok) return Fail(error);
+        return Ok(true);
     }
     if (method == "StopSession")
     {

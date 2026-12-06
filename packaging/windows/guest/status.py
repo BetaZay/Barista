@@ -41,6 +41,7 @@ STATUS_FIELDS = set("""
     appName appPid appLastSeen appConnectedAt appIdleLogo controllerSupported pairingSupported
     setupSupported controllerSetupAvailable networkManagerRunning polkitRunning engineInstalled
     hostapdInstalled authorizationInstalled missingTools legacySessionPresent mediaEndpoint
+    nfcSupported nfcWriteSupported nfcState nfcGeneration nfcResult nfcMessage nfcUid nfcVersion nfcSignature nfcPages
 """.split())
 
 
@@ -102,6 +103,25 @@ class GuestControl:
                 self.service.PairWithCountry(iface, code, "real", country, timeout=135)
             else:
                 self.service.StartSessionWithCountry(iface, "real", country, timeout=135)
+        elif method == "ScanNfc":
+            import dbus
+            timeout = request.get("timeoutMs")
+            if type(timeout) is not int or not 1000 <= timeout <= 60000:
+                raise ValueError("Scan timeout must be 1000-60000 ms")
+            self.service.ScanNfc(dbus.UInt32(timeout), timeout=15)
+        elif method == "CancelNfc":
+            self.service.CancelNfc(timeout=15)
+        elif method == "WriteNfc":
+            import dbus
+            generation = request.get("expectedGeneration")
+            expected = request.get("expectedPages")
+            desired = request.get("desiredPages")
+            if type(generation) is not int or not 0 <= generation <= 0xffffffff:
+                raise ValueError("Invalid NFC generation")
+            if not all(isinstance(s, str) and re.fullmatch(r"[a-fA-F0-9]{1080}", s)
+                       for s in (expected, desired)):
+                raise ValueError("Expected two 540-byte hexadecimal NTAG215 images")
+            self.service.WriteNfc(dbus.UInt32(generation), expected, desired, timeout=15)
         elif method == "Stop":
             self.service.StopSession(timeout=30)
         elif method == "Shutdown":

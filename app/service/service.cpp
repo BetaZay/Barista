@@ -200,7 +200,7 @@ Service::Service(QObject* parent) : QObject(parent)
             RecordDiagnostic(m_errorCode, "engine", QString("exit_code=%1 exit_status=%2").arg(code)
                 .arg(exitStatus == QProcess::CrashExit ? "crash" : "normal"));
         }
-        m_stopping = false; m_owner.clear(); m_endpoint.clear();
+        m_stopping = false; m_owner.clear(); m_endpoint.clear(); ResetNfc();
         CloseSupportRun();
     });
     auto* watcher = new QDBusServiceWatcher(this);
@@ -316,6 +316,11 @@ barista::api::SessionStatus Service::Status(bool ownedByCaller) const
     status.health.hostapdInstalled = TrustedExecutable(BARISTA_HOSTAPD);
     status.health.authorizationInstalled = TrustedExecutable(BARISTA_PKCHECK);
     status.health.legacySessionPresent = QFileInfo::exists("/tmp/drcd.sock");
+    status.capabilities.nfc = true;
+    status.nfc = m_nfc;
+    // A tag's memory can hold owner data (amiibo nicknames, save data); only the
+    // client that owns the session sees it.
+    if (!ownedByCaller) status.nfc.tag.reset();
     return status;
 }
 
@@ -350,7 +355,16 @@ QVariantMap Service::GetStatus()
         {"polkitRunning",status.health.authorizationRunning},
         {"engineInstalled",status.health.engineInstalled}, {"hostapdInstalled",status.health.hostapdInstalled},
         {"authorizationInstalled",status.health.authorizationInstalled},
-        {"missingTools",missingTools}, {"legacySessionPresent",status.health.legacySessionPresent}};
+        {"missingTools",missingTools}, {"legacySessionPresent",status.health.legacySessionPresent},
+        {"nfcSupported",status.capabilities.nfc},
+        {"nfcWriteSupported",m_nfcWriteSupported},
+        {"nfcState",QString::fromLatin1(barista::api::NfcScanStateName(status.nfc.state))},
+        {"nfcGeneration",status.nfc.generation}, {"nfcResult",uint(status.nfc.result)},
+        {"nfcMessage",QString::fromStdString(status.nfc.message)},
+        {"nfcUid",status.nfc.tag ? QString::fromStdString(barista::api::HexEncode(status.nfc.tag->uid)) : QString()},
+        {"nfcVersion",status.nfc.tag ? QString::fromStdString(barista::api::HexEncode(status.nfc.tag->version)) : QString()},
+        {"nfcSignature",status.nfc.tag ? QString::fromStdString(barista::api::HexEncode(status.nfc.tag->signature)) : QString()},
+        {"nfcPages",status.nfc.tag ? QString::fromStdString(barista::api::HexEncode(status.nfc.tag->pages)) : QString()}};
 }
 
 QVariantMap Service::GetDiagnostics()
@@ -775,6 +789,7 @@ QString Service::Start(const QString& interface, barista::api::SessionMode mode,
         RecordDiagnostic("SESSION_BUSY"); CloseSupportRun(); return "Stop the legacy drcd/capture session first (existing /tmp/drcd.sock)";
     }
     m_error.clear(); m_errorCode.clear(); m_phase = "idle"; m_connected = false; m_batteryAvailable = false; m_battery = 0;
+    ResetNfc();
     m_pairingStep = barista::api::PairingStep::None;
     m_mode = mode; m_interface = interface; m_uid = uid;
     m_endpoint = QString("/run/barista/media-%1.sock").arg(uid);
@@ -909,4 +924,143 @@ void Service::ParseStatus()
         if (line.startsWith("battery=")) m_battery = BatteryPercent(line.mid(8).toInt());
         // Deliberately do not expose PINs, credentials, or arbitrary engine logs.
     }
+    barista::api::NfcScanStatus nfc;
+    barista::api::NfcTag tag;
+    bool writeSupported = false;
+    bool haveTag = false, tagValid = true;
+    auto hexField = [&tagValid](const QByteArray& value) {
+        auto bytes = barista::api::HexDecode(std::string_view(value.constData(), size_t(value.size())));
+        if (!bytes) { tagValid = false; return std::vector<uint8_t>{}; }
+        return *bytes;
+    };
+    for (const auto& line : m_response.split('\n')) {
+        if (line == "nfc_write_supported=1") writeSupported = true;
+        else if (line.startsWith("nfc_state="))
+            nfc.state = barista::api::ParseNfcScanState(std::string_view(line.constData() + 10, size_t(line.size() - 10)));
+        else if (line.startsWith("nfc_generation=")) nfc.generation = line.mid(15).toUInt();
+        else if (line.startsWith("nfc_result=")) nfc.result = uint8_t(line.mid(11).toUInt());
+        else if (line.startsWith("nfc_message=")) {
+            const auto message = line.mid(12);
+            nfc.message = message == "-" ? std::string() : QString::fromUtf8(message).left(200).toStdString();
+        }
+        else if (line.startsWith("nfc_uid=")) { tag.uid = hexField(line.mid(8)); haveTag = true; }
+        else if (line.startsWith("nfc_version=")) {
+            const auto bytes = hexField(line.mid(12));
+            if (bytes.size() == tag.version.size()) std::copy(bytes.begin(), bytes.end(), tag.version.begin());
+            else tagValid = false;
+        }
+        else if (line.startsWith("nfc_signature=")) {
+            const auto bytes = hexField(line.mid(14));
+            if (bytes.size() == tag.signature.size()) std::copy(bytes.begin(), bytes.end(), tag.signature.begin());
+            else tagValid = false;
+        }
+        else if (line.startsWith("nfc_pages=")) tag.pages = hexField(line.mid(10));
+    }
+    if (haveTag && tagValid && tag.uid.size() <= 10 && tag.pages.size() <= barista::api::Ntag215Bytes)
+        nfc.tag = std::move(tag);
+    m_nfc = std::move(nfc);
+    m_nfcWriteSupported = writeSupported;
+}
+void Service::ResetNfc()
+{
+    m_nfc = {};
+    m_nfcWriteSupported = false;
+}
+bool Service::NfcCallAllowed()
+{
+    if (!calledFromDBus()) return false;
+    if (message().service() != m_owner || m_worker.state() != QProcess::Running || m_stopping) {
+        sendErrorReply(QDBusError::AccessDenied, "No owned GamePad session");
+        return false;
+    }
+    if (!m_connected) {
+        sendErrorReply("org.barista.Error.Unavailable", "Connect the GamePad before scanning");
+        return false;
+    }
+    return true;
+}
+void Service::SendWorkerCommand(const QByteArray& command, const QDBusMessage& request)
+{
+    // One short-lived control connection per command; the worker answers a
+    // single "OK ..." or "ERR ..." line and closes it.
+    auto* socket = new QLocalSocket(this);
+    auto* timeout = new QTimer(socket);
+    auto response = std::make_shared<QByteArray>();
+    auto replied = std::make_shared<bool>(false);
+    auto reply = [request, replied](bool ok, const QString& text) {
+        if (*replied) return;
+        *replied = true;
+        QDBusConnection::systemBus().send(ok ? request.createReply()
+            : request.createErrorReply("org.barista.Error.Failed", text));
+    };
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, socket, [socket, reply] {
+        reply(false, "The radio engine did not answer");
+        socket->abort();
+    });
+    connect(socket, &QLocalSocket::connected, socket, [this, socket, command, reply, owner = m_owner, session = m_sessionId] {
+        if (owner != m_owner || session != m_sessionId || m_stopping) {
+            reply(false, "The GamePad session changed");
+            socket->abort();
+            return;
+        }
+        socket->write(command + "\n");
+    });
+    connect(socket, &QLocalSocket::readyRead, socket, [socket, response] {
+        *response += socket->readAll();
+        // Replies include the current status, which can contain a complete tag.
+        if (response->size() > 16384) socket->abort();
+    });
+    connect(socket, &QLocalSocket::disconnected, socket, [socket, response, reply] {
+        const auto line = response->split('\n').value(0).trimmed();
+        if (line.startsWith("OK")) reply(true, {});
+        else reply(false, line.startsWith("ERR ") ? QString::fromUtf8(line.mid(4)).left(200)
+                                                  : QStringLiteral("The radio engine did not answer"));
+        socket->deleteLater();
+    });
+    connect(socket, &QLocalSocket::errorOccurred, socket, [socket, reply](QLocalSocket::LocalSocketError) {
+        if (socket->state() == QLocalSocket::UnconnectedState) {
+            reply(false, "The radio engine is not reachable");
+            socket->deleteLater();
+        }
+    });
+    timeout->start(3000);
+    socket->connectToServer(ControlSocket);
+}
+void Service::ScanNfc(uint timeoutMs)
+{
+    if (!NfcCallAllowed()) return;
+    if (timeoutMs < 1000 || timeoutMs > 60000) {
+        sendErrorReply(QDBusError::InvalidArgs, "Scan timeout must be 1000-60000 ms");
+        return;
+    }
+    setDelayedReply(true);
+    m_nfc.state = barista::api::NfcScanState::Scanning;
+    m_nfc.message.clear(); m_nfc.tag.reset();
+    SendWorkerCommand("nfc-scan " + QByteArray::number(timeoutMs), message());
+}
+void Service::CancelNfc()
+{
+    if (!NfcCallAllowed()) return;
+    setDelayedReply(true);
+    SendWorkerCommand("nfc-cancel", message());
+}
+
+void Service::WriteNfc(uint expectedGeneration, const QString& expectedPages, const QString& desiredPages)
+{
+    if (!NfcCallAllowed()) return;
+    if (!m_nfcWriteSupported) {
+        sendErrorReply(QDBusError::NotSupported, "The current GamePad engine does not support NFC writes");
+        return;
+    }
+    constexpr qsizetype hexLength = 2 * barista::api::Ntag215Bytes;
+    if (expectedPages.size() != hexLength || desiredPages.size() != hexLength ||
+        !barista::api::IsNtag215Hex(expectedPages.toLatin1().toStdString()) ||
+        !barista::api::IsNtag215Hex(desiredPages.toLatin1().toStdString())) {
+        sendErrorReply(QDBusError::InvalidArgs, "Expected two 540-byte hexadecimal NTAG215 images");
+        return;
+    }
+    setDelayedReply(true);
+    SendWorkerCommand("nfc-write " + QByteArray::number(expectedGeneration) + ' ' +
+        expectedPages.toLatin1() + ' ' + desiredPages.toLatin1(), message());
 }
