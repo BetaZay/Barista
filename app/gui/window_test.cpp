@@ -95,6 +95,8 @@ int main(int argc, char** argv)
         auto* desktopMode = window.findChild<QPushButton*>("desktopModeButton");
         auto* gameMirroringMode = window.findChild<QPushButton*>("gameMirroringModeButton");
         Check(gameMirroringMode, "game mirroring mode exists");
+        auto* systemAudio = window.findChild<QCheckBox*>("desktopSystemAudioCheck");
+        Check(systemAudio && !systemAudio->isChecked(), "smoke tests do not capture system sound");
         auto* desktopPanel = window.findChild<QWidget*>("desktopSharingPanel");
         QImage tall(100,200,QImage::Format_RGB888); tall.fill(Qt::red);
         const auto mirrored = DesktopStreamer::Letterbox(tall);
@@ -301,6 +303,20 @@ int main(int argc, char** argv)
         Check(window.findChild<QLabel*>("modeDescription")->text().contains("standard controller"), "game mirroring describes controller input");
         desktopMode->click();
         Check(!window.findChild<QPushButton*>("desktopKeyboardButton")->isHidden(), "desktop restores keyboard control");
+        if (!qEnvironmentVariable("BARISTA_QOL_SCREENSHOT_DIR").isEmpty())
+        {
+            const int previousPage = tabs->currentIndex();
+            tabs->setCurrentIndex(0);
+            QApplication::processEvents();
+            for (auto* parent = desktopPanel->parentWidget(); parent; parent = parent->parentWidget())
+                if (auto* scroll = qobject_cast<QScrollArea*>(parent))
+                {
+                    scroll->ensureWidgetVisible(desktopPanel);
+                    break;
+                }
+            screenshot("desktop-system-audio.png");
+            tabs->setCurrentIndex(previousPage);
+        }
         screenMode->click();
         Check(desktopPanel->isHidden(), "app mode hides sharing controls");
         auto* pattern = window.findChild<QLineEdit*>("pairingCode");
