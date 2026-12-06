@@ -16,6 +16,35 @@ ctest --test-dir build --output-on-failure
 
 For UI or portable-core work, avoid Linux radio dependencies with `-DBARISTA_BUILD_ENGINE=OFF` and a separate build directory such as `build-desktop`. Build release packages with a Release configuration and run `cpack --config build/CPackConfig.cmake -G DEB -B dist` (or `RPM`).
 
+## Current workstation setup
+
+Check the current branch, remote head, worktrees and uncommitted changes before
+editing a checkout. A local branch can be behind its remote.
+
+The existing `build-win-offline` Ninja cache uses Visual Studio 2022 and Qt 6.
+Run builds from an x64 Visual Studio developer command environment. Its
+`build-win-offline/linux` cache builds the full Linux engine and service in
+Ubuntu 24.04 through WSL, with `CMAKE_BUILD_TYPE=Release`. CTest socket and
+other host-integration tests need appropriate host access. Follow
+`docs/windows-experiment.md` for the Windows guest and installer workflow.
+Building a native Windows frontend alone does not rebuild the Linux guest.
+Verify package contents before testing an installer, and distinguish a
+development build from the installed service.
+
+## GamePad motion and AppHook
+
+Barista decodes accelerometer and gyro readings and uses the GamePad's UIC
+calibration when available. `docs/api/media.md` describes the calibrated
+motion extension, legacy raw reports, axes and units. Preserve compatibility
+with older AppHook clients and servers, reconnect handling, and independent
+builds of Barista and application connectors. The Cemu fork has its own bundled
+AppHook client. The Linux controller exposes a separate evdev motion sensor. SDL
+automatic pairing with the virtual controller is not guaranteed.
+
+The gyro implementation passed synthetic Linux and Windows transport,
+calibration and Cemu integration checks. Physical GamePad gyro behavior and
+in-game aiming still need hardware verification.
+
 ## Coding Style & Naming Conventions
 
 Write C++20 with four-space indentation, braces on their own lines, and no required compiler extensions. Follow nearby code: `PascalCase` for types and public methods, `camelCase` for local variables and parameters, and `m_`-prefixed instance members. Name implementation and test files after the unit they cover, e.g. `single_instance.cpp` and `single_instance_test.cpp`. No repository-wide formatter or linter is configured; preserve the style of the edited file and avoid unrelated reformatting.
@@ -33,6 +62,10 @@ Recent history uses short imperative subjects, commonly conventional prefixes: `
 The GUI runs unprivileged while the installed service owns privileged radio work. Never add a workflow that launches the GUI via `sudo` or `pkexec`; keep AppHook socket permissions scoped to the desktop user.
 
 ## GamePad Video Experiment Workflow
+
+The following paths and adapter details describe a previous Linux workstation.
+Confirm the current host, installed engine, adapters and game paths before
+using them on another machine.
 
 Read `docs/video-experiment-checklist.md` before selecting a change. Keep the
 experiment history there and detailed evidence in
@@ -103,7 +136,7 @@ Use the headless live workflow:
 ```sh
 python3 scripts/run-gamepad-experiment.py \
   --build-dir build-gamepad-release \
-  --game '/mnt/Data/Emulation/roms/wiiu/roms/The Legend of Zelda - The Wind Waker HD (USA).wua' \
+  --game '<path-to-game>' \
   --seconds 90
 ```
 
@@ -116,9 +149,8 @@ the privilege rules for an experiment or launch desktop applications as root.
 
 Use wlan0 for the paired AP and wlan1 for capture on different PHYs. Keep the
 GamePad off until `READY`, ring the terminal bell at that prompt, and tell the
-user when to turn it on. The runner launches
-`/home/isaiah/Downloads/Cemu-2.8-x86_64.AppImage` only after confirmed connection;
-it opens no Barista frontend by default. Check for an existing Cemu process
+user when to turn it on. The runner launches the configured Cemu executable
+only after confirmed connection; it opens no Barista frontend by default. Check for an existing Cemu process
 before starting; close the test instance gracefully or reuse it deliberately,
 without killing unrelated applications.
 
