@@ -12,6 +12,7 @@
 #include <QMessageBox>
 #include <QDialog>
 #include <QPushButton>
+#include <QScrollArea>
 #include <memory>
 #ifdef Q_OS_WIN
 #include "windows_setup.h"
@@ -87,8 +88,21 @@ int main(int argc,char** argv)
             app.arguments().contains("--smoke-connection") ? 1 : 0);
     }
     if (smoke && app.arguments().contains("--smoke-desktop"))
+    {
         window.findChild<QPushButton*>("desktopModeButton")->click();
+        window.findChild<QTabWidget*>("mainPages")->setCurrentIndex(0);
+    }
     if (smoke) QTimer::singleShot(200,&app,[&] {
+        if (app.arguments().contains("--smoke-desktop"))
+        {
+            auto* panel = window.findChild<QWidget*>("desktopSharingPanel");
+            for (auto* parent = panel->parentWidget(); parent; parent = parent->parentWidget())
+                if (auto* scroll = qobject_cast<QScrollArea*>(parent))
+                {
+                    scroll->ensureWidgetVisible(panel);
+                    break;
+                }
+        }
         const auto index = app.arguments().indexOf("--smoke-screenshot");
         if (index >= 0) {
             const auto path = app.arguments().value(index+1);

@@ -696,7 +696,18 @@ Window::Window(bool smokeTest)
     m_desktopSource->setMinimumContentsLength(16);
     sharing->addWidget(m_desktopSource);
     const bool portalSharing = DesktopUsesPortal(QGuiApplication::platformName(), qEnvironmentVariable("XDG_SESSION_TYPE"));
-    m_desktopSource->setVisible(!portalSharing);
+    m_touchMouse = new QCheckBox("Touchscreen as mouse", m_desktopPanel);
+    m_touchMouse->setObjectName("desktopTouchMouseCheck");
+    m_touchMouse->setChecked(!smokeTest && QSettings().value("desktop/touchMouse", false).toBool());
+    m_touchMouse->setVisible(portalSharing);
+    m_touchMouse->setToolTip("Tap to click; hold and move to drag. Requires mouse control permission when choosing a screen. Re-select the source after changing this setting.");
+    sharing->addWidget(m_touchMouse);
+    connect(m_touchMouse, &QCheckBox::toggled, this, [this, portalSharing](bool enabled) {
+        if (!m_smokeTest) QSettings().setValue("desktop/touchMouse", enabled);
+        m_desktopSource->setVisible(!portalSharing || enabled);
+        RefreshDesktopSources();
+    });
+    m_desktopSource->setVisible(!portalSharing || m_touchMouse->isChecked());
     if (portalSharing)
         sharing->addWidget(FormHint("After the GamePad connects, the system sharing picker lists your monitors and windows.",m_desktopPanel));
     auto* shareRow = new QHBoxLayout;
@@ -1466,6 +1477,7 @@ Window::Window(bool smokeTest)
         m_desktopPanel->setVisible(barista::api::IsMirroringMode(Mode()));
         m_desktopControlsHint->setVisible(Mode() == barista::api::SessionMode::Desktop);
         m_desktopKeyboard->setVisible(Mode() == barista::api::SessionMode::Desktop);
+        m_touchMouse->setEnabled(Mode() == barista::api::SessionMode::Desktop);
     };
     connect(m_mode,qOverload<int>(&QComboBox::currentIndexChanged),this,[describe](int) { describe(); });
     connect(m_interface,&QComboBox::currentTextChanged,this,[this] {
@@ -2502,8 +2514,10 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
 
 void Window::RefreshDesktopSources()
 {
+    const auto previous = m_desktopSource->currentData().toString();
     m_desktopSource->clear();
-    if (DesktopUsesPortal(QGuiApplication::platformName(), qEnvironmentVariable("XDG_SESSION_TYPE"))) {
+    const bool portal = DesktopUsesPortal(QGuiApplication::platformName(), qEnvironmentVariable("XDG_SESSION_TYPE"));
+    if (portal && !m_touchMouse->isChecked()) {
         m_desktopSource->addItem("Choose a monitor or application in the screen-sharing picker");
         m_desktopSource->setEnabled(false);
         return;
@@ -2511,6 +2525,11 @@ void Window::RefreshDesktopSources()
     const auto screens = QGuiApplication::screens();
     for (auto* screen : screens)
         m_desktopSource->addItem("Monitor: " + screen->name(), screen->name());
+    m_desktopSource->setEnabled(true);
+    const auto selected = previous.isEmpty() ? QSettings().value("desktop/monitor").toString() : previous;
+    const int selectedIndex = m_desktopSource->findData(selected);
+    if (selectedIndex >= 0) m_desktopSource->setCurrentIndex(selectedIndex);
+    if (portal) return;
 #ifdef BARISTA_X11_CAPTURE
     if (QGuiApplication::platformName() == "xcb") {
         if (!m_smokeTest)
@@ -2530,7 +2549,10 @@ void Window::StartDesktopSharing()
     if (m_smokeTest) return;
     m_desktopAttempted = true;
     const bool desktopControls = m_lastStatus.mode == barista::api::SessionMode::Desktop;
+    m_desktop->SetTouchMouse(m_touchMouse->isChecked());
     const auto selection = m_desktopSource->currentData();
+    if (desktopControls && m_touchMouse->isChecked())
+        QSettings().setValue("desktop/monitor", selection.toString());
     if (selection.metaType().id() == QMetaType::UInt) {
         m_desktop->Start(QString::fromStdString(m_lastStatus.mediaEndpoint), nullptr, selection, desktopControls);
         return;
