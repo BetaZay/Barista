@@ -1,5 +1,6 @@
 #pragma once
 
+#include "api/nfc_reader.h"
 #include "drh/motion_calibration.h"
 
 #include <cstdint>
@@ -65,11 +66,11 @@ struct RuntimeTransportStats
 // AP, WPA and DHCP layers must already be active before start() is called.
 // AppHook clients consume received packets and submit encoded
 // video/audio through this API; they do not need direct access to wlan0.
-class RuntimeTransport
+class RuntimeTransport : public barista::api::NfcReader
 {
 public:
 	RuntimeTransport();
-	~RuntimeTransport();
+	~RuntimeTransport() override;
 	RuntimeTransport(const RuntimeTransport&) = delete;
 	RuntimeTransport& operator=(const RuntimeTransport&) = delete;
 
@@ -97,6 +98,17 @@ public:
 	// the GamePad's reply, as before.
 	void set_camera_enabled(bool enabled);
 	void set_microphone_enabled(bool enabled);
+	// Read a Type 2 tag (an amiibo) with the GamePad's NFC reader. The reader
+	// waits up to discovery_timeout_ms for a tag; nfc_scan() reports progress
+	// and, once found, the tag's UID and pages. Returns the scan's generation.
+	uint32_t start_nfc_scan(uint16_t discovery_timeout_ms);
+	std::optional<uint32_t> try_start_nfc_scan(uint16_t discovery_timeout_ms) override;
+	// Compare against an observed tag, write its mutable pages, and read it back.
+	bool start_nfc_write(uint32_t expected_generation, std::span<const uint8_t> expected,
+		std::span<const uint8_t> desired) override;
+	void cancel_nfc_scan();
+	void cancel_nfc_scan(uint32_t generation) override;
+	barista::api::NfcScanStatus nfc_scan() const override;
 	// Best available reading of the AP TSF clock, in microseconds. A sysfs TSF
 	// exporter is preferred, followed by radiotap samples from the configured
 	// monitor interface. It is zero-based only when neither source is available.

@@ -1,4 +1,5 @@
 #include "drh/runtime_transport.h"
+#include "drh/nfc_protocol.h"
 #include "ap_tsf_clock.h"
 #include "monitor_tsf_clock.h"
 #include "monitor_tsf_estimator.h"
@@ -17,6 +18,7 @@
 #include <sstream>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -298,6 +300,32 @@ enum class CommandKind
 	UvcUac,
 	LcdBrightness,
 	CameraSetup,
+	Nfc,
+};
+
+// Steps of an NFC scan, driven on the transport worker.
+enum class NfcStage
+{
+	Idle,
+	Starting,       // reader power-up
+	RequestingRead, // Type 2 read start
+	Waiting,        // GamePad searching for a tag
+	Collecting,     // fetching the read result
+	RequestingWrite,
+	WaitingForWrite,
+	WriteResult,
+	Aborting,
+	AbortWait,      // abort sent; waiting for the GamePad to finish
+	Draining,       // collecting the aborted read so the reader can shut down
+	ShuttingDown,
+};
+
+struct NfcWrite
+{
+	barista::api::NfcTag original;
+	std::vector<uint8_t> desired;
+	std::chrono::steady_clock::time_point commit_deadline;
+	bool submitted = false;
 };
 
 // A media switch an application set, or Unset to follow the GamePad's reply.
@@ -542,7 +570,10 @@ public:
 				.next_due = std::chrono::steady_clock::time_point::max()},
 			{.kind = CommandKind::CameraSetup, .query_type = 0,
 				.next_due = std::chrono::steady_clock::time_point::max()},
+			{.kind = CommandKind::Nfc, .query_type = 0,
+				.next_due = std::chrono::steady_clock::time_point::max()},
 		}};
+		reset_nfc("");
 		m_uvc_uac_response.clear();
 		const char* ap_clock = std::getenv("DRCD_AP_TSF_CLOCK");
 		std::error_code driver_error;
@@ -700,6 +731,69 @@ public:
 		m_requested_microphone.store(enabled ? MediaSwitch::On : MediaSwitch::Off);
 	}
 
+	uint32_t request_nfc_scan_locked(uint16_t discovery_timeout_ms)
+	{
+		m_nfc_requested_timeout = std::clamp<uint16_t>(discovery_timeout_ms, 1000, 60000);
+		m_nfc_cancel_generation.store(UINT64_MAX);
+		return ++m_nfc_requested_generation;
+	}
+
+	std::optional<uint32_t> try_start_nfc_scan(uint16_t discovery_timeout_ms)
+	{
+		using barista::api::NfcScanState;
+		std::lock_guard lock(m_nfc_mutex);
+		if (!m_protocol_ready.load() || m_nfc_status.generation != m_nfc_requested_generation.load() ||
+			m_nfc_status.state == NfcScanState::Writing || m_nfc_status.state == NfcScanState::Scanning)
+			return std::nullopt;
+		return request_nfc_scan_locked(discovery_timeout_ms);
+	}
+
+	uint32_t start_nfc_scan(uint16_t discovery_timeout_ms)
+	{
+		std::lock_guard lock(m_nfc_mutex);
+		if (m_nfc_status.state == barista::api::NfcScanState::Writing)
+			return m_nfc_status.generation;
+		return request_nfc_scan_locked(discovery_timeout_ms);
+	}
+
+	bool start_nfc_write(uint32_t generation, std::span<const uint8_t> expected, std::span<const uint8_t> desired)
+	{
+		using barista::api::NfcScanState;
+		std::lock_guard lock(m_nfc_mutex);
+		if (!m_protocol_ready.load() || generation != m_nfc_requested_generation.load() ||
+			generation != m_nfc_status.generation ||
+			(m_nfc_status.state != NfcScanState::Found && m_nfc_status.state != NfcScanState::Written) ||
+			!m_nfc_status.tag || !std::ranges::equal(m_nfc_status.tag->pages, expected) ||
+			!IsAmiiboSave(*m_nfc_status.tag, desired))
+			return false;
+		m_nfc_queued_write = NfcWrite{*m_nfc_status.tag, {desired.begin(), desired.end()},
+			std::chrono::steady_clock::now() + std::chrono::seconds(30)};
+		m_nfc_requested_timeout = 5000;
+		m_nfc_cancel_generation.store(UINT64_MAX);
+		m_nfc_status = {.state = NfcScanState::Writing, .generation = ++m_nfc_requested_generation,
+			.message = "Keep the amiibo on the GamePad while saving"};
+		return true;
+	}
+
+	void cancel_nfc_scan()
+	{
+		std::lock_guard lock(m_nfc_mutex);
+		m_nfc_cancel_generation.store(m_nfc_requested_generation.load());
+	}
+
+	void cancel_nfc_scan(uint32_t generation)
+	{
+		std::lock_guard lock(m_nfc_mutex);
+		if (generation == m_nfc_requested_generation.load())
+			m_nfc_cancel_generation.store(generation);
+	}
+
+	barista::api::NfcScanStatus nfc_scan() const
+	{
+		std::lock_guard lock(m_nfc_mutex);
+		return m_nfc_status;
+	}
+
 	uint32_t timestamp_us() const
 	{
 		if (m_ap_clock)
@@ -803,6 +897,7 @@ private:
 			service_command(m_command_transactions[1], now, false);
 			service_brightness(now);
 			service_media(now);
+			service_nfc(now);
 			if (m_protocol_ready.load() && last_protocol_packet != steady_clock::time_point{} &&
 				now - last_protocol_packet > seconds(3))
 			{
@@ -814,6 +909,7 @@ private:
 				invalidate_motion_calibration();
 				m_disconnected_event.store(true);
 				m_camera_state = CameraState::Off;
+				reset_nfc("The GamePad disconnected during the NFC scan.");
 				queue_status("DRC protocol traffic timed out");
 			}
 		}
@@ -843,6 +939,7 @@ private:
 			if (payload.size() != 128)
 				return false;
 			++m_input_packets;
+			m_nfc_input_status.store(payload[barista::drh::kInputNfcStatusOffset] & 0x0f);
 			monitor_input(payload);
 		}
 		else if (channel == RuntimeChannel::Message)
@@ -936,6 +1033,21 @@ private:
 			std::string reason;
 			const std::span<const uint8_t> response(packet.data() + kCommandHeaderSize,
 				payload_size);
+			if (transaction->kind == CommandKind::Nfc)
+			{
+				transaction->stage = CommandStage::Idle;
+				transaction->next_due = std::chrono::steady_clock::time_point::max();
+				m_nfc_step_sent = false;
+				barista::drh::NfcReply reply;
+				if (!barista::drh::ParseNfcReply(response, reply, reason))
+				{
+					queue_status("NFC reply seq=" + std::to_string(sequence) + " rejected: " + reason);
+					finish_nfc(barista::api::NfcScanState::Failed, 0, "The GamePad sent an unexpected NFC reply.");
+					return true;
+				}
+				handle_nfc_reply(reply, now);
+				return true;
+			}
 			if (!ValidateCommandReply(transaction->kind, response, reason))
 			{
 				queue_status("Command reply query=" +
@@ -1032,6 +1144,277 @@ private:
 			std::to_string(transaction.sequence) + " payload=" +
 			std::to_string(transaction.payload.size()) + " retry=" +
 			std::to_string(transaction.attempts - 1));
+	}
+
+	void publish_nfc(barista::api::NfcScanStatus status)
+	{
+		std::lock_guard lock(m_nfc_mutex);
+		m_nfc_status = std::move(status);
+	}
+
+	void reset_nfc(const std::string& message)
+	{
+		auto& transaction = m_command_transactions[4];
+		transaction.stage = CommandStage::Idle;
+		transaction.next_due = std::chrono::steady_clock::time_point::max();
+		m_nfc_stage = NfcStage::Idle;
+		m_nfc_step_sent = false;
+		m_nfc_write.reset();
+		std::lock_guard lock(m_nfc_mutex);
+		m_nfc_queued_write.reset();
+		m_nfc_active_generation = m_nfc_requested_generation.load();
+		m_nfc_status = {.state = message.empty() ? barista::api::NfcScanState::Idle : barista::api::NfcScanState::Failed,
+			.generation = m_nfc_active_generation, .message = message};
+	}
+
+	void send_nfc(NfcStage stage, std::vector<uint8_t> payload, std::chrono::steady_clock::time_point now)
+	{
+		auto& transaction = m_command_transactions[4];
+		m_nfc_stage = stage;
+		transaction.payload = std::move(payload);
+		transaction.stage = CommandStage::Idle;
+		transaction.next_due = now;
+		m_nfc_step_sent = false;
+	}
+
+	// Records the outcome and powers the reader down; the outcome is published
+	// once the shutdown completes (or cannot be sent).
+	void finish_nfc(barista::api::NfcScanState state, uint8_t result, std::string message)
+	{
+		m_nfc_outcome.state = state;
+		m_nfc_outcome.result = result;
+		m_nfc_outcome.message = std::move(message);
+		if (state != barista::api::NfcScanState::Found && state != barista::api::NfcScanState::Written)
+			m_nfc_outcome.tag.reset();
+		queue_status("NFC scan " + std::string(barista::api::NfcScanStateName(state)) +
+			" result=" + std::to_string(result));
+		if (m_nfc_stage == NfcStage::ShuttingDown || !m_protocol_ready.load())
+		{
+			m_nfc_stage = NfcStage::Idle;
+			publish_nfc(m_nfc_outcome);
+			return;
+		}
+		send_nfc(NfcStage::ShuttingDown, barista::drh::BuildNfcOperation(barista::drh::NfcOperation::Shutdown),
+			std::chrono::steady_clock::now());
+	}
+
+	void handle_nfc_reply(const barista::drh::NfcReply& reply, std::chrono::steady_clock::time_point now)
+	{
+		using barista::api::NfcScanState;
+		using barista::drh::NfcOperation;
+		switch (m_nfc_stage)
+		{
+		case NfcStage::Starting:
+			// A reader that is already running answers startup with a non-zero
+			// result; reading still works, so continue either way.
+			if (reply.result != barista::drh::kNfcResultOk)
+				queue_status("NFC startup result=" + std::to_string(reply.result));
+			send_nfc(NfcStage::RequestingRead,
+				barista::drh::BuildNfcReadT2TStart(m_nfc_discovery_ms, 1500, m_nfc_write ? &m_nfc_write->original : nullptr), now);
+			break;
+		case NfcStage::RequestingRead:
+			if (reply.result != barista::drh::kNfcResultOk)
+			{
+				finish_nfc(NfcScanState::Failed, reply.result, barista::drh::NfcResultMessage(reply.result));
+				break;
+			}
+			m_nfc_stage = NfcStage::Waiting;
+			m_nfc_deadline = now + std::chrono::milliseconds(m_nfc_discovery_ms) + std::chrono::seconds(5);
+			queue_status("NFC reader waiting for a tag");
+			break;
+		case NfcStage::Collecting:
+		{
+			if (reply.result == barista::drh::kNfcResultInvalidState && now < m_nfc_deadline)
+			{
+				m_nfc_stage = NfcStage::Waiting;
+				m_nfc_poll_after = now + std::chrono::milliseconds(50);
+				break;
+			}
+			if (reply.result != barista::drh::kNfcResultOk)
+			{
+				finish_nfc(!m_nfc_write && reply.result == barista::drh::kNfcResultTimeout ? NfcScanState::NotFound : NfcScanState::Failed,
+					reply.result, barista::drh::NfcResultMessage(reply.result));
+				break;
+			}
+			barista::api::NfcTag tag;
+			std::string reason;
+			if (!barista::drh::ParseNfcReadT2T(reply.body, tag, reason))
+			{
+				queue_status("NFC read rejected: " + reason);
+				finish_nfc(NfcScanState::Failed, reply.result, "The tag data from the GamePad was incomplete.");
+				break;
+			}
+			if (m_nfc_write)
+			{
+				auto& write = *m_nfc_write;
+				if (tag.uid != write.original.uid || tag.version != write.original.version ||
+					tag.pages != (write.submitted ? write.desired : write.original.pages))
+				{
+					finish_nfc(NfcScanState::Failed, 0, write.submitted ? "The amiibo save could not be verified." :
+						"The amiibo changed since it was scanned. Scan it again before saving.");
+					break;
+				}
+				if (!write.submitted && tag.pages != write.desired)
+				{
+					if (m_nfc_cancel_generation.load() == m_nfc_active_generation)
+					{
+						finish_nfc(NfcScanState::Cancelled, 0, "Save cancelled before writing.");
+						break;
+					}
+					send_nfc(NfcStage::RequestingWrite, BuildNfcWriteT2T(tag, write.desired), now);
+					break;
+				}
+				m_nfc_outcome.tag = std::move(tag);
+				finish_nfc(NfcScanState::Written, 0, "Amiibo save verified");
+			}
+			else
+			{
+				m_nfc_outcome.tag = std::move(tag);
+				finish_nfc(NfcScanState::Found, reply.result, "Tag read");
+			}
+			break;
+		}
+		case NfcStage::RequestingWrite:
+			if (reply.result != barista::drh::kNfcResultOk)
+				finish_nfc(NfcScanState::Failed, reply.result, "The GamePad rejected the amiibo write.");
+			else
+				m_nfc_stage = NfcStage::WaitingForWrite;
+			break;
+		case NfcStage::WriteResult:
+			if (reply.result == barista::drh::kNfcResultInvalidState && now < m_nfc_deadline)
+			{
+				m_nfc_stage = NfcStage::WaitingForWrite;
+				m_nfc_poll_after = now + std::chrono::milliseconds(50);
+			}
+			else if (reply.result != barista::drh::kNfcResultOk || reply.body.size() < 7 ||
+				!std::equal(m_nfc_write->original.uid.begin(), m_nfc_write->original.uid.end(), reply.body.begin()))
+				finish_nfc(NfcScanState::Failed, reply.result, "The GamePad could not confirm writing the selected amiibo.");
+			else
+				send_nfc(NfcStage::RequestingRead, BuildNfcReadT2TStart(3000, 1500, &m_nfc_write->original), now);
+			break;
+		case NfcStage::Aborting:
+			m_nfc_stage = NfcStage::AbortWait;
+			m_nfc_deadline = now + std::chrono::seconds(2);
+			break;
+		case NfcStage::Draining:
+			send_nfc(NfcStage::ShuttingDown, barista::drh::BuildNfcOperation(NfcOperation::Shutdown), now);
+			break;
+		case NfcStage::ShuttingDown:
+			m_nfc_stage = NfcStage::Idle;
+			publish_nfc(m_nfc_outcome);
+			break;
+		default:
+			break;
+		}
+	}
+
+	void service_nfc(std::chrono::steady_clock::time_point now)
+	{
+		using barista::api::NfcScanState;
+		using barista::drh::NfcOperation;
+		auto& transaction = m_command_transactions[4];
+		const uint32_t requested = m_nfc_requested_generation.load();
+		if (m_nfc_stage == NfcStage::Idle && requested != m_nfc_active_generation)
+		{
+			{
+				std::lock_guard lock(m_nfc_mutex);
+				m_nfc_active_generation = m_nfc_requested_generation.load();
+				m_nfc_discovery_ms = m_nfc_requested_timeout;
+				m_nfc_write = std::exchange(m_nfc_queued_write, std::nullopt);
+				m_nfc_outcome = {.state = m_nfc_write ? NfcScanState::Writing : NfcScanState::Scanning,
+					.generation = m_nfc_active_generation,
+					.message = m_nfc_write ? "Keep the amiibo on the GamePad while saving" : "Hold an amiibo against the GamePad"};
+				m_nfc_status = m_nfc_outcome;
+			}
+			m_nfc_aborted_operation = NfcOperation::ReadT2T;
+			m_nfc_poll_after = now;
+			if (!m_protocol_ready.load())
+			{
+				finish_nfc(NfcScanState::Failed, 0, "Connect the GamePad before scanning.");
+				return;
+			}
+			queue_status("NFC scan " + std::to_string(requested) + " starting");
+			send_nfc(NfcStage::Starting, barista::drh::BuildNfcStartup(), now);
+		}
+		if (m_nfc_stage == NfcStage::Idle)
+			return;
+
+		const bool cancel = m_nfc_cancel_generation.load() == m_nfc_active_generation;
+		if (cancel && (!m_nfc_write || !m_nfc_write->submitted) &&
+			(m_nfc_stage == NfcStage::Starting || m_nfc_stage == NfcStage::RequestingRead ||
+			 m_nfc_stage == NfcStage::Waiting || m_nfc_stage == NfcStage::RequestingWrite) &&
+			transaction.stage == CommandStage::Idle)
+		{
+			m_nfc_outcome.state = NfcScanState::Cancelled;
+			m_nfc_outcome.message = "Scan cancelled";
+			send_nfc(NfcStage::Aborting, barista::drh::BuildNfcOperation(NfcOperation::Abort), now);
+		}
+
+		if (m_nfc_stage == NfcStage::Waiting || m_nfc_stage == NfcStage::WaitingForWrite)
+		{
+			const bool writing = m_nfc_stage == NfcStage::WaitingForWrite;
+			if (now >= m_nfc_deadline)
+			{
+				m_nfc_aborted_operation = writing ? NfcOperation::ResultCheck : NfcOperation::ReadT2T;
+				m_nfc_outcome.state = m_nfc_write ? NfcScanState::Failed : NfcScanState::NotFound;
+				m_nfc_outcome.message = m_nfc_write ? "The GamePad timed out before the save could be verified." :
+					barista::drh::NfcResultMessage(barista::drh::kNfcResultTimeout);
+				send_nfc(NfcStage::Aborting, barista::drh::BuildNfcOperation(NfcOperation::Abort), now);
+			}
+			else if (now >= m_nfc_poll_after && (m_nfc_input_status.load() & barista::drh::kNfcStatusCommandDone) != 0)
+				send_nfc(writing ? NfcStage::WriteResult : NfcStage::Collecting,
+					BuildNfcOperation(writing ? NfcOperation::ResultCheck : NfcOperation::ReadT2T), now);
+			return;
+		}
+		if (m_nfc_stage == NfcStage::AbortWait)
+		{
+			// The aborted read still has to be collected before the reader
+			// accepts a shutdown.
+			if ((m_nfc_input_status.load() & barista::drh::kNfcStatusCommandDone) != 0 || now >= m_nfc_deadline)
+			{
+				send_nfc(NfcStage::Draining, barista::drh::BuildNfcOperation(m_nfc_aborted_operation), now);
+			}
+			return;
+		}
+
+		// A step whose query exhausted its retries returns to Idle unanswered.
+		if (transaction.stage == CommandStage::Idle && m_nfc_step_sent && now < transaction.next_due)
+		{
+			const bool shutting_down = m_nfc_stage == NfcStage::ShuttingDown;
+			m_nfc_step_sent = false;
+			if (shutting_down)
+			{
+				m_nfc_stage = NfcStage::Idle;
+				publish_nfc(m_nfc_outcome);
+			}
+			else
+				finish_nfc(NfcScanState::Failed, 0, "The GamePad didn't answer the NFC request.");
+			return;
+		}
+		// A lost ack must not cause a second physical write. Collect the result
+		// of the original command and verify its pages even if the ack was lost.
+		if (m_nfc_stage == NfcStage::RequestingWrite && transaction.stage != CommandStage::Idle && now >= transaction.next_due)
+		{
+			transaction.stage = CommandStage::Idle;
+			transaction.next_due = std::chrono::steady_clock::time_point::max();
+			m_nfc_stage = NfcStage::WaitingForWrite;
+			return;
+		}
+		if (transaction.stage == CommandStage::Idle && now >= transaction.next_due)
+		{
+			if (m_nfc_stage == NfcStage::RequestingWrite)
+			{
+				if (now >= m_nfc_write->commit_deadline)
+				{
+					finish_nfc(NfcScanState::Failed, 0, "The save timed out before writing to the amiibo.");
+					return;
+				}
+				m_nfc_write->submitted = true;
+				m_nfc_deadline = now + std::chrono::seconds(12);
+			}
+			m_nfc_step_sent = true;
+		}
+		service_command(transaction, now, false);
 	}
 
 	void service_brightness(std::chrono::steady_clock::time_point now)
@@ -1426,7 +1809,24 @@ private:
 	std::chrono::steady_clock::time_point m_last_input_report{};
 	std::chrono::steady_clock::time_point m_clock_origin{};
 	uint16_t m_next_sequence = 0;
-	std::array<CommandTransaction, 4> m_command_transactions{};
+	std::array<CommandTransaction, 5> m_command_transactions{};
+	// NFC scan, driven by service_nfc() on the worker thread.
+	NfcStage m_nfc_stage = NfcStage::Idle;
+	bool m_nfc_step_sent = false;
+	uint16_t m_nfc_discovery_ms = 0;
+	uint32_t m_nfc_active_generation = 0;
+	std::chrono::steady_clock::time_point m_nfc_deadline{};
+	barista::api::NfcScanStatus m_nfc_outcome;
+	std::optional<NfcWrite> m_nfc_write;
+	std::optional<NfcWrite> m_nfc_queued_write; // protected by m_nfc_mutex
+	std::chrono::steady_clock::time_point m_nfc_poll_after{};
+	NfcOperation m_nfc_aborted_operation = NfcOperation::ReadT2T;
+	std::atomic_uint32_t m_nfc_requested_generation{0};
+	std::atomic_uint64_t m_nfc_cancel_generation{UINT64_MAX};
+	uint16_t m_nfc_requested_timeout = 15000; // protected by m_nfc_mutex
+	std::atomic_uint8_t m_nfc_input_status{0};
+	mutable std::mutex m_nfc_mutex;
+	barista::api::NfcScanStatus m_nfc_status;
 	enum class CameraState
 	{
 		Off,
@@ -1469,5 +1869,14 @@ void RuntimeTransport::report_status(std::string status) { m_impl->report_status
 void RuntimeTransport::set_lcd_brightness(uint8_t level) { m_impl->set_lcd_brightness(level); }
 void RuntimeTransport::set_camera_enabled(bool enabled) { m_impl->set_camera_enabled(enabled); }
 void RuntimeTransport::set_microphone_enabled(bool enabled) { m_impl->set_microphone_enabled(enabled); }
+uint32_t RuntimeTransport::start_nfc_scan(uint16_t discovery_timeout_ms) { return m_impl->start_nfc_scan(discovery_timeout_ms); }
+std::optional<uint32_t> RuntimeTransport::try_start_nfc_scan(uint16_t timeout) { return m_impl->try_start_nfc_scan(timeout); }
+bool RuntimeTransport::start_nfc_write(uint32_t generation, std::span<const uint8_t> expected, std::span<const uint8_t> desired)
+{
+	return m_impl->start_nfc_write(generation, expected, desired);
+}
+void RuntimeTransport::cancel_nfc_scan() { m_impl->cancel_nfc_scan(); }
+void RuntimeTransport::cancel_nfc_scan(uint32_t generation) { m_impl->cancel_nfc_scan(generation); }
+barista::api::NfcScanStatus RuntimeTransport::nfc_scan() const { return m_impl->nfc_scan(); }
 uint32_t RuntimeTransport::timestamp_us() const { return m_impl->timestamp_us(); }
 }

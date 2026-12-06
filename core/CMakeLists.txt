@@ -151,6 +151,11 @@ if(BUILD_TESTING)
         target_link_libraries(drc_host_tests PRIVATE drc_host)
         add_test(NAME drc_host_tests COMMAND drc_host_tests)
 
+        add_executable(drc_nfc_tests tests/nfc_tests.cpp)
+        target_link_libraries(drc_nfc_tests PRIVATE drc_host)
+        add_test(NAME drc_nfc_tests COMMAND drc_nfc_tests)
+        set_tests_properties(drc_nfc_tests PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
         add_executable(drc_gamepad_media_tests tests/gamepad_media_tests.cpp)
         target_link_libraries(drc_gamepad_media_tests PRIVATE drc_host)
         add_test(NAME drc_gamepad_media_tests COMMAND drc_gamepad_media_tests)
