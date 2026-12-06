@@ -1,6 +1,7 @@
 #include "desktop_streamer.h"
 #include "desktop_backend.h"
 #include "api/controller.h"
+#include "api/app_hook_wire.h"
 #include <QGuiApplication>
 #include <QPainter>
 #ifdef BARISTA_QT_CAPTURE
@@ -171,12 +172,19 @@ void DesktopStreamer::Tick()
     if (active)
         m_hook->submit_rgb(m_rgb, 864, 480);
     std::array<uint8_t, 128> report{};
-    if (active && m_hook->read_input(report))
+    barista::GamePadMotion motion;
+    if (active && m_hook->read_input(report, motion))
     {
         const auto buttons = barista::DecodeInput(report).buttons;
         if (m_desktopControls && ((buttons & ~m_previousButtons) & 0x400000)) ShowKeyboard(); // Right stick click.
         m_previousButtons = buttons;
-        emit Input(QByteArray(reinterpret_cast<const char*>(report.data()), report.size()));
+        if (m_desktopControls)
+            emit Input(QByteArray(reinterpret_cast<const char*>(report.data()), report.size()));
+        else
+        {
+            const auto input = barista::api::mug::EncodeInput(report, motion);
+            emit Input(QByteArray(reinterpret_cast<const char*>(input.data()), input.size()));
+        }
     }
     else
     {

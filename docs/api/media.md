@@ -66,9 +66,11 @@ hook.submit_rgb(std::move(rgb24), width, height);
 hook.submit_pcm(stereoSamples);
 
 std::array<uint8_t, 128> report{};
-if (hook.read_input(report))
+barista::GamePadMotion motion;
+if (hook.read_input(report, motion))
 {
-    // Decode a fresh GamePad input report.
+    // motion.angularVelocityDegreesPerSecond and motion.accelerationG
+    // describe the same GamePad sample as the buttons in report.
 }
 ```
 
@@ -93,7 +95,7 @@ unavailable.
 | Conversion | RGB24 is scaled and converted to limited-range BT.601 I420 |
 | Audio | Interleaved signed 16-bit stereo, 48 kHz |
 | Audio bound | At most 9,600 samples, or 100 ms of stereo audio |
-| Input | Exactly 128 bytes; reads expire after 500 ms |
+| Input | 128 raw bytes, with an optional 24-byte motion extension on the wire. Reads expire after 500 ms. |
 | Video backpressure | Non-blocking submission; a busy converter may drop the new call |
 | Connection count | One connector client per endpoint |
 
@@ -120,11 +122,34 @@ little-endian 16-byte header followed by at most 16,384 payload bytes:
 | 8 | `uint32` | Frame/message ID |
 | 12 | `uint32` | Byte offset within a chunked frame |
 
-MUG1 is host-local and trusts Unix peer credentials and filesystem permissions;
-it has no network authentication, negotiation, or encryption and must not be
-exposed over TCP. The server accepts the configured desktop UID (or root), sets
-the socket mode to `0600`, and rejects duplicate clients. Companion `.lock` and
-`.idle.i420` files are implementation metadata, not separate public APIs.
+On Linux, MUG1 uses a local Unix socket. The server accepts the session owner's
+UID or root, sets the socket mode to `0600`, and rejects duplicate clients.
+The Windows host uses its authenticated loopback relay. Companion `.lock` and
+`.idle.i420` files hold implementation metadata.
+
+### GamePad motion
+
+Linux and Windows AppHook clients can read three-axis acceleration in g and
+angular velocity in degrees per second. Both vectors use SDL gamepad sensor
+coordinates. A stationary GamePad lying face up measures approximately +1 g
+on Y. The sequence identifies the original GamePad sample. Use
+`IsNewerMotionSequence` to compare nearby samples across counter rollover.
+Polling twice can return the same sample. Clients that integrate orientation
+can pass a motion callback to the AppHook constructor to process each received
+report on the input worker, with its monotonic receipt time and connection revision.
+
+Clients request calibrated motion by setting the Active record's message ID
+to `0x31554d49` (`IMU1`). The server can then append six little-endian
+IEEE 754 binary32 values to the original Input payload, in order of acceleration
+X/Y/Z followed by angular velocity X/Y/Z. The engine uses the pad's UIC
+calibration when available. Legacy clients continue to receive 128-byte reports.
+When a server supplies only the raw report, the client uses nominal sensor scales.
+The raw button, stick, touch and sensor bytes are available in either case.
+The nominal conversion follows the SDL axis mapping and input encoder in
+Vanilla. The calibration records and their units are documented by libdrc.
+[SDL input mapping](https://github.com/vanilla-wiiu/vanilla/blob/master/gui/ui/ui_sdl.c)
+· [DRC input encoding](https://github.com/vanilla-wiiu/vanilla/blob/master/lib/gamepad/input.c)
+· [UIC sensor calibration](https://garyodernichts.github.io/libdrc/docs/re/uic-eeprom.html)
 
 ## GamePad software keyboard
 

@@ -1323,6 +1323,8 @@ public:
 	{
 		const bool transport_event = m_runtime_transport && m_runtime_transport->consume_disconnected_event();
 		const bool hostapd_event = m_gamepad_disconnected_requested.exchange(false);
+		if (hostapd_event && m_runtime_transport)
+			m_runtime_transport->invalidate_motion_calibration();
 		if ((transport_event || hostapd_event) && m_media_streamer && m_media_streamer->running())
 		{
 			m_media_streamer->stop();

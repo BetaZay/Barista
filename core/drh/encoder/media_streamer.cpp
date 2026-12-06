@@ -9,6 +9,7 @@
 
 #include "drh/runtime_transport.h"
 #include "api/app_hook.h"
+#include "drh/motion_calibration.h"
 
 #include <algorithm>
 #include <array>
@@ -1038,7 +1039,8 @@ void MediaStreamer::input_loop()
 					if (update.play_sound)
 						play_home_menu_sound();
 				}
-				m_bridge->submit_input(packet->payload);
+				const auto motion = barista::drh::CalibrateMotion(packet->payload, m_transport.motion_calibration());
+				m_bridge->submit_input(packet->payload, motion);
 			}
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));

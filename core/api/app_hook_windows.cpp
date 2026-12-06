@@ -103,11 +103,12 @@ bool frame(SOCKET sock, uint32_t type, uint32_t id, const Rgb &rgb, const std::a
 class AppHook::Impl
 {
   public:
-    explicit Impl(bool server) : server(server) {}
+    Impl(bool server, MotionCallback onMotion) : server(server), onMotion(std::move(onMotion)) {}
     winrt::handle work{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     winrt::handle networkReady{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     SOCKET sessionSocket = INVALID_SOCKET; // Protected by mutex while the worker owns the socket.
     bool server;
+    const MotionCallback onMotion;
     mutable std::mutex mutex;
     std::thread worker;
     std::atomic_bool stopping{false}, linked{false};
@@ -116,6 +117,7 @@ class AppHook::Impl
     uint64_t revision = 0, idleRevision = 0;
     std::vector<int16_t> pcm;
     std::array<uint8_t, 128> input{};
+    GamePadMotion motion{};
     Clock::time_point inputTime{};
     std::deque<KeyboardCommand> commands;
     std::deque<KeyboardResult> results;
@@ -133,13 +135,26 @@ class AppHook::Impl
         if (!transfer(sock, stopping, record.data(), size, false) || get(record.data()) != 0x3147554d)
             return false;
         const uint32_t type = get(record.data() + 4);
-        std::lock_guard lock(mutex);
-        if (type == Input && size == 144)
+        if (type == Input)
         {
-            std::copy_n(record.data() + 16, 128, input.data());
-            inputTime = Clock::now();
+            const auto received = Clock::now();
+            const auto payload = std::span(record).subspan(16, size - 16);
+            GamePadMotion sample;
+            if (get(record.data() + 12) || !DecodeInput(payload, sample))
+                return false;
+            uint64_t sessionRevision;
+            {
+                std::lock_guard lock(mutex);
+                std::copy_n(payload.begin(), input.size(), input.begin());
+                motion = sample;
+                inputTime = received;
+                sessionRevision = revision;
+            }
+            if (onMotion) onMotion(sample, received, sessionRevision);
+            return true;
         }
-        else if (type == Reject)
+        std::lock_guard lock(mutex);
+        if (type == Reject)
         {
             reason.assign(reinterpret_cast<const char *>(record.data() + 16), size - 16);
             return false;
@@ -198,7 +213,7 @@ class AppHook::Impl
             if (now >= heartbeat || lastActive != on || lastRumble != vibrating)
             {
                 const uint8_t a = on, r = vibrating;
-                if (!packet(sock, stopping, Active, 0, 0, {&a, 1}) || !packet(sock, stopping, Rumble, 0, 0, {&r, 1}))
+                if (!packet(sock, stopping, Active, MotionCapability, 0, {&a, 1}) || !packet(sock, stopping, Rumble, 0, 0, {&r, 1}))
                     break;
                 lastActive = on;
                 lastRumble = vibrating;
@@ -306,7 +321,8 @@ class AppHook::Impl
     }
 };
 
-AppHook::AppHook(bool server) : m_impl(std::make_unique<Impl>(server)) {}
+AppHook::AppHook(bool server) : AppHook(server, {}) {}
+AppHook::AppHook(bool server, MotionCallback onMotion) : m_impl(std::make_unique<Impl>(server, std::move(onMotion))) {}
 AppHook::~AppHook()
 {
     stop();
@@ -397,10 +413,16 @@ void AppHook::submit_rumble(bool on)
 }
 bool AppHook::read_input(std::array<uint8_t, 128> &report) const
 {
+    GamePadMotion motion;
+    return read_input(report, motion);
+}
+bool AppHook::read_input(std::array<uint8_t, 128> &report, GamePadMotion& motion) const
+{
     std::lock_guard lock(m_impl->mutex);
     if (!m_impl->linked || Clock::now() - m_impl->inputTime > 500ms)
         return false;
     report = m_impl->input;
+    motion = m_impl->motion;
     return true;
 }
 bool AppHook::request_keyboard(const KeyboardRequest &r)
@@ -448,6 +470,7 @@ bool AppHook::set_idle_frame(std::span<const uint8_t>)
     return false;
 }
 void AppHook::submit_input(std::span<const uint8_t>) {}
+void AppHook::submit_input(std::span<const uint8_t>, const GamePadMotion&) {}
 bool AppHook::read_rumble() const
 {
     return false;

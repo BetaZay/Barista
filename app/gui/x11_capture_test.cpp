@@ -1,4 +1,5 @@
 #include "desktop_streamer.h"
+#include "api/app_hook_wire.h"
 #include "x11_capture.h"
 #include <QApplication>
 #include <QWidget>
@@ -75,11 +76,17 @@ int main(int argc, char** argv)
         return 3;
     }
     DesktopStreamer streamer;
-    bool inputReceived = false, released = false;
+    bool inputReceived = false, released = false, desktopControls = true;
     QObject::connect(&streamer, &DesktopStreamer::Input,
                      [&](const QByteArray& report)
                      {
-                         if (report.size() == 128 && static_cast<unsigned char>(report[2]) == 0x80)
+                         const std::span bytes(reinterpret_cast<const uint8_t*>(report.constData()), size_t(report.size()));
+                         barista::GamePadMotion motion;
+                         if (desktopControls && bytes.size() == 128 && bytes[2] == 0x80)
+                             inputReceived = true;
+                         if (!desktopControls && bytes.size() == barista::api::mug::MotionInputBytes &&
+                             bytes[2] == 0x80 && barista::api::mug::DecodeInput(bytes, motion) &&
+                             motion.angularVelocityDegreesPerSecond[1] == 42.0f)
                              inputReceived = true;
                          if (report.isEmpty() && inputReceived)
                              released = true;
@@ -94,7 +101,7 @@ int main(int argc, char** argv)
     for (int trial = 0; trial < 4; ++trial)
     {
         const bool application = trial % 2;
-        const bool desktopControls = trial < 2;
+        desktopControls = trial < 2;
         inputReceived = released = false;
         int gamingFrames = 0;
         bool passed = false, keyboardRequested = false, keyboardTextReceived = false;
@@ -110,7 +117,9 @@ int main(int argc, char** argv)
         QObject::connect(&poll, &QTimer::timeout,
                          [&]
                          {
-                             server.submit_input(input);
+                             barista::GamePadMotion motion;
+                             motion.angularVelocityDegreesPerSecond[1] = 42.0f;
+                             server.submit_input(input, motion);
                              bool active = false;
                              if (!server.read_video(frame, active) || !active)
                                  return;

@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <deque>
+#include <optional>
 #include <string_view>
 namespace barista {
 class UinputOutput final : public ControllerOutput {
@@ -28,6 +29,8 @@ private:
         std::chrono::steady_clock::time_point ends{};
     };
     bool StartDevice(std::string& error, bool desktop);
+    bool StartMotionDevice();
+    bool SubmitMotion(const std::optional<GamePadMotion>& motion);
     bool SubmitDesktop(const ControllerState& state);
     std::deque<char> m_text;
     bool m_desktop = false;
@@ -36,6 +39,8 @@ private:
     DesktopInput m_lastDesktop{};
     void ProcessForceFeedback();
     int m_fd = -1;
+    int m_motionFd = -1;
+    std::optional<uint16_t> m_motionSequence;
     std::array<RumbleEffect, 16> m_effects{};
 };
 }

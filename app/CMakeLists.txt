@@ -127,6 +127,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             BARISTA_MODPROBE="${BARISTA_MODPROBE_DIR}/${BARISTA_MODPROBE_NAME}"
             BARISTA_SYSTEMCTL="${BARISTA_SYSTEMCTL}")
         install(TARGETS barista-service RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/barista)
+        install(FILES ../packaging/linux/70-barista-motion.rules DESTINATION lib/udev/rules.d)
         add_executable(barista-capture service/capture_main.cpp)
         target_link_libraries(barista-capture PRIVATE Qt6::Core Qt6::DBus)
         target_compile_definitions(barista-capture PRIVATE

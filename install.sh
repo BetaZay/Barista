@@ -156,6 +156,7 @@ case "$package_manager" in
 /usr/bin/barista
 /usr/bin/barista-capture
 /usr/lib/systemd/system/barista.service
+/usr/lib/udev/rules.d/70-barista-motion.rules
 /usr/libexec/barista/barista-capture-helper
 /usr/libexec/barista/capture-analysis/analyze-media-capture.py
 /usr/libexec/barista/capture-analysis/analyze_clock.py

@@ -61,6 +61,10 @@ to right. To choose a pattern, add `--code 0123`: `0` is Spade, `1` Heart,
 
 `--start` reconnects using saved pairing data. The default mode is `real`, for
 applications using AppHook; `--mode controller` provides a virtual controller.
+On Linux, controller and game-mirroring modes also expose **Barista Wii U GamePad
+Motion Sensors** through evdev. Applications that support a separate motion
+device can select it to receive the gyroscope and accelerometer. On Windows,
+applications receive motion through AppHook.
 Use the GUI for desktop and game mirroring, which require its capture controls.
 `--country` is optional and must match your physical location; it is passed
 explicitly and does not change the GUI's saved country setting.
@@ -116,7 +120,7 @@ for the captured picture. Steam Input can map the controller for your game.
 Keep Barista running while playing. Stopping sharing, disconnecting the pad,
 or losing the input bridge releases held controls. Right stick click remains
 a controller button rather than opening the desktop keyboard. This mode shares
-video only; system audio, touch, motion and rumble are currently unavailable.
+video only. System audio, touch and rumble are currently unavailable in this mode.
 
 ## Desktop mode
 

@@ -5,6 +5,7 @@
 #include <bcrypt.h>
 #include "api/app_hook_windows_discovery.h"
 #include "api/app_hook_wire.h"
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -88,6 +89,7 @@ void fragmentedInput(AppHook& hook, SOCKET fd, uint8_t marker)
     put(message.data(), 144);
     put(message.data()+4, 0x3147554d);
     put(message.data()+8, Input);
+    message[20 + 21] = 64;
     message.back() = marker;
     sendAll(fd, std::span(message).first(2));
     std::this_thread::sleep_for(10ms);
@@ -98,10 +100,50 @@ void fragmentedInput(AppHook& hook, SOCKET fd, uint8_t marker)
     const auto deadline = Clock::now() + 2s;
     while (Clock::now() < deadline)
     {
-        if (hook.read_input(report) && report.back() == marker) return;
+        barista::GamePadMotion motion;
+        if (hook.read_input(report, motion) && report.back() == marker)
+        {
+            require(motion.angularVelocityDegreesPerSecond ==
+                barista::DecodeGamePadMotion(report).angularVelocityDegreesPerSecond, "legacy motion mismatch");
+            return;
+        }
         std::this_thread::sleep_for(2ms);
     }
     throw std::runtime_error("fragmented synthetic input did not arrive");
+}
+
+void calibratedInput(AppHook& hook, SOCKET fd)
+{
+    std::array<uint8_t, 21> active{};
+    receiveAll(fd, active);
+    require(get(active.data()) == 17 && get(active.data() + 8) == Active &&
+        get(active.data() + 12) == MotionCapability, "missing motion capability on first heartbeat");
+    std::array<uint8_t, 20 + MotionInputBytes> record{};
+    put(record.data(), 16 + MotionInputBytes);
+    put(record.data() + 4, 0x3147554d);
+    put(record.data() + 8, Input);
+    record[20 + 2] = 123;
+    const std::array<float, 6> channels = {-0.75f, 0.125f, 1.0f, 90.0f, -45.5f, 0.25f};
+    for (size_t i = 0; i < channels.size(); ++i)
+        put(record.data() + 20 + 128 + i * 4, std::bit_cast<uint32_t>(channels[i]));
+    sendAll(fd, std::span(record).first(20 + 129));
+    std::this_thread::sleep_for(10ms);
+    sendAll(fd, std::span(record).subspan(20 + 129));
+    std::array<uint8_t, 128> report;
+    barista::GamePadMotion motion;
+    const auto deadline = Clock::now() + 2s;
+    while (Clock::now() < deadline)
+    {
+        if (hook.read_input(report, motion) && report[2] == 123)
+        {
+            require(std::equal(channels.begin(), channels.begin() + 3, motion.accelerationG.begin()) &&
+                std::equal(channels.begin() + 3, channels.end(), motion.angularVelocityDegreesPerSecond.begin()),
+                "joint motion and HID snapshot mismatch");
+            return;
+        }
+        std::this_thread::sleep_for(2ms);
+    }
+    throw std::runtime_error("calibrated input did not arrive");
 }
 
 void media(AppHook& hook, SOCKET fd)
@@ -166,13 +208,18 @@ void run()
     require(getsockname(listener.fd, reinterpret_cast<sockaddr*>(&local), &size) == 0, "cannot find test port");
     endpoint.port = ntohs(local.sin_port);
 
-    AppHook hook(false);
+    std::atomic<uint64_t> lastRevision{0};
+    AppHook hook(false, [&](const barista::GamePadMotion&, Clock::time_point received, uint64_t revision) {
+        if (hook.connection_revision() == revision && received <= Clock::now())
+            lastRevision = revision;
+    });
     hook.set_active(true);
     std::string error;
     require(hook.start("", error), "cannot start AppHook");
     {
         Socket first(accept(listener.fd, nullptr, nullptr));
         handshake(first.fd);
+        calibratedInput(hook, first.fd);
         fragmentedInput(hook, first.fd, 31);
         media(hook, first.fd);
         // Disconnect in the middle of the following record header.
@@ -182,6 +229,10 @@ void run()
     handshake(second.fd);
     fragmentedInput(hook, second.fd, 42);
     require(hook.connection_revision() >= 3, "reconnection was not published");
+    const auto deadline = Clock::now() + 2s;
+    while (lastRevision != hook.connection_revision() && Clock::now() < deadline)
+        std::this_thread::sleep_for(2ms);
+    require(lastRevision == hook.connection_revision(), "motion callback retained previous session");
     sendAll(second.fd, std::array<uint8_t, 1>{144});
     std::this_thread::sleep_for(40ms);
     const auto start = Clock::now();

@@ -27,6 +27,26 @@ int main()
     check(barista::DecodeInput(raw).sticks[0] == -32767);
     check(barista::DecodeInput(raw).sticks[1] == -32767);
     check(barista::DecodeInput(std::span(raw).first(80)).buttons == 0);
+    check(!barista::DecodeInput(std::span(raw).first(127)).motion);
+    raw[0] = 0xab; raw[1] = 0xcd;
+    // Independent DRC byte fixture: acceleration Z/X/Y, then rotation Z/X/Y.
+    const std::array<uint8_t, 15> sensors{
+        0xa0, 0x0f, 0xc0, 0xe0, 0xa0, 0x0f, // 4000, -8000, 4000
+        0x58, 0xa6, 0x02, 0x6c, 0x69, 0xff, 0x64, 0x96, 0x00 // 173656, -38548, 38500
+    };
+    std::copy(sensors.begin(), sensors.end(), raw.begin() + 15);
+    const auto motion = *barista::DecodeInput(raw).motion;
+    check(motion.sequence == 0xabcd);
+    check(barista::IsNewerMotionSequence(0x2f00, 0x2fff));
+    check(!barista::IsNewerMotionSequence(0x2fff, 0x2f00));
+    check(barista::IsNewerMotionSequence(0x3000, 0x2fff));
+    check(!barista::IsNewerMotionSequence(0x2fff, 0x3000));
+    check(motion.accelerationG[0] > 1.01f && motion.accelerationG[0] < 1.03f);
+    check(motion.accelerationG[1] < -0.50f && motion.accelerationG[1] > -0.52f);
+    check(motion.accelerationG[2] == -motion.accelerationG[1]);
+    check(motion.angularVelocityDegreesPerSecond[0] < -300.0f && motion.angularVelocityDegreesPerSecond[0] > -301.0f);
+    check(motion.angularVelocityDegreesPerSecond[1] == 300.0f);
+    check(motion.angularVelocityDegreesPerSecond[2] > 1353.0f && motion.angularVelocityDegreesPerSecond[2] < 1354.0f);
     const barista::api::SessionStatus status;
     check(status.apiVersion == barista::api::ApiVersion);
     check(barista::api::ParseSessionMode("real") == barista::api::SessionMode::Real);

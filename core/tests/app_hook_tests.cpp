@@ -1,5 +1,7 @@
 #include "api/app_hook.h"
+#include "api/app_hook_wire.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -35,7 +37,13 @@ int main()
         check(scaled[172] == 82 && scaled[173] == 144 && scaled[lumaBytes - 1] == 41, "scaled RGB luma");
         check(scaled[lumaBytes + 86] == 72 && scaled[lumaBytes * 5 / 4 + 86] == 137, "averaged chroma");
         check(scaled[lumaBytes * 5 / 4 - 1] == 240 && scaled.back() == 110, "blue chroma planes");
-        barista::api::AppHook server(true), client(false), duplicate(true);
+        std::atomic<uint64_t> calibratedRevision{0};
+        barista::api::AppHook client(false, [&](const barista::GamePadMotion& motion, auto received, uint64_t revision) {
+            if (motion.angularVelocityDegreesPerSecond[1] == -45.5f &&
+                received <= std::chrono::steady_clock::now() && client.connection_revision() == revision)
+                calibratedRevision = revision;
+        });
+        barista::api::AppHook server(true), duplicate(true);
         std::string error;
         const bool server_started = server.start(path, error);
         check(server_started, error.c_str());
@@ -64,6 +72,29 @@ int main()
         check(audio[2] == 0x38 && audio[3] == 0xfe, "PCM endian/stereo");
         std::array<uint8_t, 128> input{}; input[2] = 42; server.submit_input(input);
         wait_for([&] { return client.read_input(input) && input[2] == 42; });
+        barista::GamePadMotion calibrated{};
+        calibrated.accelerationG = {-0.25f, 0.75f, 1.5f};
+        calibrated.angularVelocityDegreesPerSecond = {12.25f, -45.5f, 90.0f};
+        input[2] = 43;
+        server.submit_input(input, calibrated);
+        barista::GamePadMotion motion;
+        std::array<uint8_t, 128> receivedReport;
+        wait_for([&] { return client.read_input(receivedReport, motion) && receivedReport == input; });
+        check(motion.accelerationG == calibrated.accelerationG &&
+            motion.angularVelocityDegreesPerSecond == calibrated.angularVelocityDegreesPerSecond,
+            "calibrated motion must accompany its original report");
+        wait_for([&] { return calibratedRevision == client.connection_revision(); });
+        auto invalidMotion = barista::api::mug::EncodeInput(input, calibrated);
+        // Malformed IEEE floats and implausible finite values use raw report calibration.
+        for (uint32_t bad : {0x7fc00000u, 0x7f800000u, 0x7f7fffffu})
+        {
+            barista::api::mug::put(invalidMotion.data() + 140, bad);
+            check(barista::api::mug::DecodeInput(invalidMotion, motion) &&
+                motion.angularVelocityDegreesPerSecond == barista::DecodeGamePadMotion(input).angularVelocityDegreesPerSecond,
+                "ignore invalid calibration");
+        }
+        check(!barista::api::mug::DecodeInput(std::span(invalidMotion).first(151), motion),
+            "reject truncated extension");
         check(!server.read_rumble(), "rumble defaults off");
         client.submit_rumble(true);
         wait_for([&] { return server.read_rumble(); });
@@ -85,6 +116,13 @@ int main()
         std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
         check(connect(raw, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "raw connect");
         wait_for([&] { return server.connected(); });
+        const timeval timeout{2, 0};
+        setsockopt(raw, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        server.submit_input(input, calibrated);
+        std::array<uint8_t, 200> packet{};
+        check(recv(raw, packet.data(), packet.size(), 0) == 16 + 128 &&
+            std::equal(input.begin(), input.end(), packet.begin() + 16),
+            "legacy client receives only original HID report after reconnect");
         const std::array<uint8_t, 16> invalid{};
         check(send(raw, invalid.data(), invalid.size(), MSG_NOSIGNAL) == 16, "invalid send");
         wait_for([&] { return !server.connected(); });

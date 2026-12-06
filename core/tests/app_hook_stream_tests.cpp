@@ -83,6 +83,7 @@ int main()
     unsigned predicted_frames = 0;
     bool activated = false, input_received = false, audible_pcm = false;
     std::array<uint8_t, 128> input{}; input[2] = 0x80;
+    input[27] = 0x64; input[28] = 0x96; // Nominal yaw at 300 degrees/second.
     sockaddr_in console{}; console.sin_family = AF_INET; console.sin_port = htons(50022);
     inet_pton(AF_INET, "127.0.0.1", &console.sin_addr);
     std::array<int16_t, 832> samples{}; samples.fill(1234);
@@ -132,7 +133,9 @@ int main()
             resumed_request_sent = Clock::now();
         }
         std::array<uint8_t, 128> received{};
-        input_received |= client.read_input(received) && received[2] == 0x80;
+        barista::GamePadMotion motion;
+        input_received |= client.read_input(received, motion) && received == input &&
+            std::abs(motion.angularVelocityDegreesPerSecond[1] - 300.0f) < 0.01f;
         for (int fd : {video, audio})
         {
             uint8_t packet[2048]; ssize_t n;

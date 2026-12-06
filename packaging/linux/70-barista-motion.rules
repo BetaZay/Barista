@@ -1,0 +1,2 @@
+# Allow the active local seat to read Barista's virtual GamePad sensors.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="barista/gamepad0", ATTRS{name}=="Barista Wii U GamePad Motion Sensors", TAG+="uaccess"

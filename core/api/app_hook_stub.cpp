@@ -4,6 +4,7 @@ namespace barista::api
 {
 class AppHook::Impl {};
 AppHook::AppHook(bool) : m_impl(std::make_unique<Impl>()) {}
+AppHook::AppHook(bool server, MotionCallback) : AppHook(server) {}
 AppHook::~AppHook() = default;
 bool AppHook::start(const std::string&, std::string& error) { error = "local media IPC requires Linux"; return false; }
 void AppHook::stop() {}
@@ -14,7 +15,9 @@ void AppHook::submit_rgb(std::vector<uint8_t>, unsigned, unsigned, bool) {}
 void AppHook::submit_pcm(std::span<const int16_t>) {}
 void AppHook::submit_rumble(bool) {}
 void AppHook::submit_input(std::span<const uint8_t>) {}
+void AppHook::submit_input(std::span<const uint8_t>, const GamePadMotion&) {}
 bool AppHook::read_input(std::array<uint8_t, 128>&) const { return false; }
+bool AppHook::read_input(std::array<uint8_t, 128>&, GamePadMotion&) const { return false; }
 bool AppHook::request_keyboard(const KeyboardRequest&) { return false; }
 bool AppHook::cancel_keyboard(uint32_t) { return false; }
 bool AppHook::read_keyboard_result(KeyboardResult&) { return false; }

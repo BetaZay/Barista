@@ -1,7 +1,10 @@
 #pragma once
 
+#include "api/gamepad_motion.h"
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -40,7 +43,11 @@ struct KeyboardCommand
 class AppHook
 {
 public:
+    // Runs on the receive thread, once per delivered report. The timestamp is
+    // local monotonic receive time. The revision changes across reconnects.
+    using MotionCallback = std::function<void(const GamePadMotion&, std::chrono::steady_clock::time_point, uint64_t)>;
     explicit AppHook(bool server);
+    AppHook(bool server, MotionCallback onMotion);
     ~AppHook();
     bool start(const std::string& path, std::string& error);
     void stop();
@@ -55,7 +62,9 @@ public:
     // disconnected or inactive client as not requesting rumble.
     void submit_rumble(bool active);
     void submit_input(std::span<const uint8_t> report);
+    void submit_input(std::span<const uint8_t> report, const GamePadMotion& motion);
     bool read_input(std::array<uint8_t, 128>& report) const;
+    bool read_input(std::array<uint8_t, 128>& report, GamePadMotion& motion) const;
     bool read_rumble() const;
     // Optional client text-entry API. Poll results on the application's UI thread.
     bool request_keyboard(const KeyboardRequest& request);

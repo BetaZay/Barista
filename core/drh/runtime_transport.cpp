@@ -543,7 +543,6 @@ public:
 			{.kind = CommandKind::CameraSetup, .query_type = 0,
 				.next_due = std::chrono::steady_clock::time_point::max()},
 		}};
-		m_uic_response.clear();
 		m_uvc_uac_response.clear();
 		const char* ap_clock = std::getenv("DRCD_AP_TSF_CLOCK");
 		std::error_code driver_error;
@@ -581,6 +580,20 @@ public:
 		close_sockets();
 		m_running.store(false);
 		m_protocol_ready.store(false);
+		invalidate_motion_calibration();
+	}
+
+	MotionCalibration motion_calibration() const
+	{
+		std::lock_guard lock(m_calibration_mutex);
+		return m_motion_calibration;
+	}
+
+	void invalidate_motion_calibration()
+	{
+		std::lock_guard lock(m_calibration_mutex);
+		m_motion_calibration = {};
+		m_uic_refresh_requested.store(true);
 	}
 
 	bool send(RuntimeChannel channel, std::span<const uint8_t> payload, std::string& error)
@@ -775,6 +788,13 @@ private:
 				next_clock_report = now + seconds(5);
 			}
 #endif
+			if (m_uic_refresh_requested.exchange(false))
+			{
+				auto& uic = m_command_transactions[0];
+				uic.stage = CommandStage::Idle;
+				uic.next_due = now;
+				m_uic_reply_seen.store(false);
+			}
 			service_command(m_command_transactions[0], now, m_uic_reply_seen.load());
 			service_command(m_command_transactions[1], now, false);
 			service_brightness(now);
@@ -787,6 +807,7 @@ private:
 				m_input_seen.store(false);
 				m_uvc_uac_reply_seen.store(false);
 				m_waiting_for_streaming.store(true);
+				invalidate_motion_calibration();
 				m_disconnected_event.store(true);
 				m_camera_state = CameraState::Off;
 				queue_status("DRC protocol traffic timed out");
@@ -928,7 +949,14 @@ private:
 			transaction->next_due = now + kCommandTimeout;
 			if (transaction->kind == CommandKind::UicConfig)
 			{
-				m_uic_response.assign(response.begin(), response.end());
+				// The generic header (12 bytes) and UIC firmware version
+				// (4 bytes) precede the EEPROM. Retain only sensor coefficients.
+				const auto calibration = ReadMotionCalibration(response.subspan(16));
+				{
+					std::lock_guard lock(m_calibration_mutex);
+					if (!m_uic_refresh_requested.load())
+						m_motion_calibration = calibration;
+				}
 				if (!m_uic_reply_seen.exchange(true))
 					queue_status("UIC configuration synchronized");
 			}
@@ -1410,7 +1438,9 @@ private:
 	std::atomic_uint8_t m_requested_brightness{3};
 	std::atomic_uint64_t m_brightness_request_generation{0};
 	uint64_t m_brightness_completed_generation = 0;
-	std::vector<uint8_t> m_uic_response;
+	mutable std::mutex m_calibration_mutex;
+	MotionCalibration m_motion_calibration;
+	std::atomic_bool m_uic_refresh_requested{false};
 	std::vector<uint8_t> m_uvc_uac_response;
 	mutable std::mutex m_queue_mutex;
 	std::deque<RuntimePacket> m_packets;
@@ -1428,6 +1458,8 @@ bool RuntimeTransport::consume_ready_event() { return m_impl->consume_ready_even
 bool RuntimeTransport::consume_disconnected_event() { return m_impl->consume_disconnected_event(); }
 bool RuntimeTransport::consume_video_resync_event() { return m_impl->consume_video_resync_event(); }
 RuntimeTransportStats RuntimeTransport::stats() const { return m_impl->stats(); }
+MotionCalibration RuntimeTransport::motion_calibration() const { return m_impl->motion_calibration(); }
+void RuntimeTransport::invalidate_motion_calibration() { m_impl->invalidate_motion_calibration(); }
 void RuntimeTransport::report_status(std::string status) { m_impl->report_status(std::move(status)); }
 void RuntimeTransport::set_lcd_brightness(uint8_t level) { m_impl->set_lcd_brightness(level); }
 void RuntimeTransport::set_camera_enabled(bool enabled) { m_impl->set_camera_enabled(enabled); }

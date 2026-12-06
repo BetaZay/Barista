@@ -4,7 +4,9 @@
 #include <unistd.h>
 #include <cerrno>
 #include <algorithm>
+#include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <vector>
 namespace barista {
@@ -26,6 +28,14 @@ constexpr int TextCodes[] = {
 static_assert(sizeof(TextPlain) == sizeof(TextShifted));
 static_assert(sizeof(TextPlain) - 1 == std::size(TextCodes));
 constexpr int Axes[] = {ABS_X,ABS_Y,ABS_RX,ABS_RY,ABS_Z,ABS_RZ,ABS_HAT0X,ABS_HAT0Y};
+constexpr char GamePadPhys[] = "barista/gamepad0";
+constexpr input_id GamePadId{BUS_VIRTUAL, 0x057e, 0, 1};
+// INPUT_PROP_ACCELEROMETER defines these resolutions as counts/g and counts/(degree/s).
+constexpr int AccelResolution = 8192;
+constexpr int GyroResolution = 256;
+// Cover the entire signed-16 acceleration and signed-24 angular rate fields after decoding.
+constexpr int AccelRangeG = 8;
+constexpr int GyroRangeDegreesPerSecond = 65536;
 }
 bool UinputOutput::Start(std::string& error) { return StartDevice(error, false); }
 bool UinputOutput::StartDesktop(std::string& error) { return StartDevice(error, true); }
@@ -62,10 +72,69 @@ bool UinputOutput::StartDevice(std::string& error, bool desktop)
     }
     uinput_setup device{};
     std::strcpy(device.name, desktop ? "Barista GamePad Desktop" : "Barista Wii U GamePad");
-    device.id.bustype = BUS_VIRTUAL; device.id.vendor = 0x057e; device.id.product = 0; device.id.version = 1;
+    device.id = GamePadId;
     device.ff_effects_max = desktop ? 0 : m_effects.size();
+    if (!desktop && (ioctl(m_fd, UI_SET_PHYS, GamePadPhys) < 0 || !StartMotionDevice())) return fail();
     if (ioctl(m_fd, UI_DEV_SETUP, &device) < 0 || ioctl(m_fd, UI_DEV_CREATE) < 0) return fail();
     return Submit({});
+}
+
+bool UinputOutput::StartMotionDevice()
+{
+    m_motionFd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (m_motionFd < 0 || ioctl(m_motionFd, UI_SET_PHYS, GamePadPhys) < 0 ||
+        ioctl(m_motionFd, UI_SET_PROPBIT, INPUT_PROP_ACCELEROMETER) < 0 ||
+        ioctl(m_motionFd, UI_SET_EVBIT, EV_ABS) < 0 || ioctl(m_motionFd, UI_SET_EVBIT, EV_MSC) < 0 ||
+        ioctl(m_motionFd, UI_SET_MSCBIT, MSC_TIMESTAMP) < 0) return false;
+
+    for (int axis : {ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ}) {
+        uinput_abs_setup setup{};
+        setup.code = axis;
+        setup.absinfo.resolution = axis < ABS_RX ? AccelResolution : GyroResolution;
+        setup.absinfo.maximum = axis < ABS_RX ? AccelRangeG * AccelResolution : GyroRangeDegreesPerSecond * GyroResolution;
+        setup.absinfo.minimum = -setup.absinfo.maximum;
+        if (ioctl(m_motionFd, UI_ABS_SETUP, &setup) < 0) return false;
+    }
+    uinput_setup device{};
+    device.id = GamePadId;
+    std::strcpy(device.name, "Barista Wii U GamePad Motion Sensors");
+    return ioctl(m_motionFd, UI_DEV_SETUP, &device) >= 0 && ioctl(m_motionFd, UI_DEV_CREATE) >= 0;
+}
+
+bool UinputOutput::SubmitMotion(const std::optional<GamePadMotion>& motion)
+{
+    if (motion && m_motionSequence && !IsNewerMotionSequence(motion->sequence, *m_motionSequence))
+        return true;
+    if (!motion && !m_motionSequence) return true;
+
+    std::array<input_event, 8> events{};
+    size_t count = 0;
+    auto add = [&](uint16_t type, uint16_t code, int value) {
+        auto& event = events[count++];
+        event.type = type;
+        event.code = code;
+        event.value = value;
+    };
+    // Follow the Linux Nintendo driver's axis order: SDL X/Y/Z = -evdev Y, +Z, -X.
+    auto addAxes = [&](int firstAxis, const std::array<float, 3>& axes, int resolution, float limit) {
+        for (float value : {-axes[2], -axes[0], axes[1]}) {
+            const auto bounded = std::isfinite(value) ? std::clamp(value, -limit, limit) : 0.0f;
+            add(EV_ABS, firstAxis++, static_cast<int>(std::lround(bounded * resolution)));
+        }
+    };
+    // A neutral submission on disconnect clears the last latched values exactly once.
+    const GamePadMotion neutral{};
+    const auto& sample = motion ? *motion : neutral;
+    addAxes(ABS_X, sample.accelerationG, AccelResolution, AccelRangeG);
+    addAxes(ABS_RX, sample.angularVelocityDegreesPerSecond, GyroResolution, GyroRangeDegreesPerSecond);
+    const auto elapsed = std::chrono::steady_clock::now() - m_lastSubmit;
+    const auto usec = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+    add(EV_MSC, MSC_TIMESTAMP, std::bit_cast<int32_t>(usec));
+    add(EV_SYN, SYN_REPORT, 0);
+    if (write(m_motionFd, events.data(), sizeof(events)) != static_cast<ssize_t>(sizeof(events))) return false;
+    if (motion) m_motionSequence = motion->sequence;
+    else m_motionSequence.reset();
+    return true;
 }
 bool UinputOutput::Submit(const ControllerState& state)
 {
@@ -83,7 +152,7 @@ bool UinputOutput::Submit(const ControllerState& state)
     add(EV_ABS, ABS_HAT0Y, !!(state.buttons & 0x100) - !!(state.buttons & 0x200));
     add(EV_SYN, SYN_REPORT, 0);
     const auto bytes = events.size() * sizeof(input_event);
-    if (write(m_fd, events.data(), bytes) != static_cast<ssize_t>(bytes)) { Stop(); return false; }
+    if (write(m_fd, events.data(), bytes) != static_cast<ssize_t>(bytes) || !SubmitMotion(state.motion)) { Stop(); return false; }
     return true;
 }
 
@@ -203,6 +272,8 @@ bool UinputOutput::RumbleActive()
 
 void UinputOutput::Stop()
 {
+    if (m_motionFd >= 0) { ioctl(m_motionFd, UI_DEV_DESTROY); close(m_motionFd); m_motionFd = -1; }
+    m_motionSequence.reset();
     if (m_fd >= 0) { ioctl(m_fd, UI_DEV_DESTROY); close(m_fd); m_fd = -1; }
     m_effects = {};
     m_text.clear();

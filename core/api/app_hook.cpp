@@ -14,6 +14,7 @@
 #include <signal.h>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <cerrno>
 #include <poll.h>
 #include <sys/socket.h>
@@ -148,8 +149,9 @@ bool check_and_clean_stale_lock(const std::string& lock_path, uint64_t max_age_s
 class AppHook::Impl
 {
 public:
-    explicit Impl(bool server) : server(server) {}
+    Impl(bool server, MotionCallback onMotion) : server(server), onMotion(std::move(onMotion)) {}
     bool server;
+    const MotionCallback onMotion;
     std::atomic_bool stopping{false}, linked{false};
     std::thread worker;
     mutable std::mutex mutex;
@@ -157,8 +159,11 @@ public:
     std::vector<uint8_t> video, idle, server_idle;
     std::deque<int16_t> audio;
     std::array<uint8_t, 128> input{};
+    GamePadMotion motion{};
+    std::array<uint8_t, MotionInputBytes> pendingInput{};
+    size_t pendingInputSize = 0;
     Clock::time_point input_time{}, video_time{}, heartbeat{};
-    bool active = false, rumble = false, input_pending = false;
+    bool active = false, rumble = false;
     uint64_t idle_revision = 0, connection_revision = 0;
     std::deque<KeyboardCommand> keyboard_commands;
     std::deque<KeyboardResult> keyboard_results;
@@ -203,6 +208,7 @@ public:
         std::vector<uint8_t> assembly;
         uint32_t assembly_id = 0, assembly_type = 0, frame_id = 0;
         uint64_t sent_idle = 0;
+        bool peerSupportsMotion = false;
         auto next_heartbeat = Clock::time_point{};
         auto last_received = Clock::now();
         const std::string lock_path = path + ".lock";
@@ -292,7 +298,7 @@ public:
                 if (Clock::now() >= next_heartbeat)
                 {
                     const std::array<uint8_t, 1> flag{static_cast<uint8_t>(game_active)};
-                    if (!send_packet(fd, Active, 0, 0, flag)) break;
+                    if (!send_packet(fd, Active, MotionCapability, 0, flag)) break;
                     const std::array<uint8_t, 1> vibration{static_cast<uint8_t>(game_rumble)};
                     if (!send_packet(fd, Rumble, 0, 0, vibration)) break;
                     next_heartbeat = Clock::now() + std::chrono::milliseconds(100);
@@ -305,13 +311,18 @@ public:
             }
             else
             {
-                std::array<uint8_t, 128> report;
-                bool available;
+                std::array<uint8_t, MotionInputBytes> report;
+                size_t size;
                 {
                     std::lock_guard lock(mutex);
-                    report = input; available = input_pending; input_pending = false;
+                    size = std::exchange(pendingInputSize, 0);
+                    if (size)
+                    {
+                        if (!peerSupportsMotion) size = 128;
+                        std::copy_n(pendingInput.begin(), size, report.begin());
+                    }
                 }
-                if (available && !send_packet(fd, Input, 0, 0, report)) break;
+                if (size && !send_packet(fd, Input, 0, 0, std::span(report).first(size))) break;
                 if (Clock::now() - last_received > std::chrono::seconds(2)) break;
 
                 auto now_sec = static_cast<uint64_t>(std::time(nullptr));
@@ -417,6 +428,7 @@ public:
                 }
                 else if (server && type == Active && payload.size() == 1 && payload[0] <= 1)
                 {
+                    peerSupportsMotion = id == MotionCapability;
                     std::lock_guard lock(mutex);
                     active = payload[0]; heartbeat = Clock::now();
                     if (!active) { audio.clear(); video.clear(); }
@@ -434,10 +446,19 @@ public:
                     std::lock_guard lock(mutex);
                     rumble = payload[0] != 0;
                 }
-                else if (!server && type == Input && payload.size() == 128)
+                else if (!server && type == Input)
                 {
-                    std::lock_guard lock(mutex);
-                    std::copy(payload.begin(), payload.end(), input.begin()); input_time = Clock::now();
+                    GamePadMotion sample;
+                    if (offset || !DecodeInput(payload, sample)) { valid = false; break; }
+                    uint64_t revision;
+                    {
+                        std::lock_guard lock(mutex);
+                        std::copy_n(payload.begin(), input.size(), input.begin());
+                        motion = sample;
+                        input_time = last_received;
+                        revision = connection_revision;
+                    }
+                    if (onMotion) onMotion(sample, last_received, revision);
                 }
                 else if (server && (type == KeyboardOpen || type == KeyboardCancel))
                 {
@@ -491,7 +512,7 @@ public:
             keyboard_commands.clear(); keyboard_results.clear();
             outgoing_keyboard.clear(); outgoing_results.clear();
             client_info = {};
-            audio.clear(); video.clear(); input_time = {}; input_pending = false;
+            audio.clear(); video.clear(); input_time = {}; pendingInputSize = 0;
             if (server) { active = false; rumble = false; heartbeat = {}; }
         }
         linked = false;
@@ -554,7 +575,8 @@ public:
     }
 };
 
-AppHook::AppHook(bool server) : m_impl(std::make_unique<Impl>(server)) {}
+AppHook::AppHook(bool server) : AppHook(server, {}) {}
+AppHook::AppHook(bool server, MotionCallback onMotion) : m_impl(std::make_unique<Impl>(server, std::move(onMotion))) {}
 AppHook::~AppHook() { stop(); }
 bool AppHook::start(const std::string& path, std::string& error)
 {
@@ -643,13 +665,29 @@ void AppHook::submit_input(std::span<const uint8_t> report)
 {
     if (report.size() != 128) return;
     std::lock_guard lock(m_impl->mutex);
-    std::copy(report.begin(), report.end(), m_impl->input.begin()); m_impl->input_pending = true;
+    std::copy(report.begin(), report.end(), m_impl->pendingInput.begin());
+    m_impl->pendingInputSize = report.size();
+}
+void AppHook::submit_input(std::span<const uint8_t> report, const GamePadMotion& motion)
+{
+    if (report.size() != 128) return;
+    const auto bytes = EncodeInput(report.first<128>(), motion);
+    std::lock_guard lock(m_impl->mutex);
+    m_impl->pendingInput = bytes;
+    m_impl->pendingInputSize = bytes.size();
 }
 bool AppHook::read_input(std::array<uint8_t, 128>& report) const
 {
+    GamePadMotion motion;
+    return read_input(report, motion);
+}
+bool AppHook::read_input(std::array<uint8_t, 128>& report, GamePadMotion& motion) const
+{
     std::lock_guard lock(m_impl->mutex);
     if (!m_impl->linked || Clock::now() - m_impl->input_time > std::chrono::milliseconds(500)) return false;
-    report = m_impl->input; return true;
+    report = m_impl->input;
+    motion = m_impl->motion;
+    return true;
 }
 bool AppHook::request_keyboard(const KeyboardRequest& request)
 {

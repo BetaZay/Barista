@@ -4,6 +4,7 @@
 #include "../branding/idle_screen.h"
 #include "api/diagnostics.h"
 #include "api/controller.h"
+#include "api/app_hook_wire.h"
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusReply>
@@ -232,7 +233,12 @@ Service::Service(QObject* parent) : QObject(parent)
         }
         if (!m_input) return;
         std::array<uint8_t,128> raw{};
-        const auto state = m_input->read_input(raw) ? barista::DecodeInput(raw) : barista::ControllerState{};
+        barista::ControllerState state;
+        barista::GamePadMotion motion;
+        if (m_input->read_input(raw, motion)) {
+            state = barista::DecodeInput(raw);
+            state.motion = motion;
+        }
         m_input->submit_rumble(m_controller.RumbleActive());
         if (!m_controller.Submit(state)) {
             m_error = "Virtual controller write failed; session stopped";
@@ -848,12 +854,20 @@ void Service::SubmitDesktopInput(const QByteArray& report)
     // Session ownership authorizes this fixed input bridge, not arbitrary events.
     if (!calledFromDBus() || message().service() != m_owner ||
         (!m_mode || !barista::api::IsMirroringMode(*m_mode)) || m_stopping ||
-        m_worker.state() == QProcess::NotRunning || (report.size() != 128 && !report.isEmpty())) {
+        m_worker.state() == QProcess::NotRunning || (report.size() != 128 &&
+        report.size() != barista::api::mug::MotionInputBytes && !report.isEmpty())) {
         if (calledFromDBus()) sendErrorReply(QDBusError::AccessDenied, "No owned mirroring session");
         return;
     }
-    if (report.isEmpty()) m_controller.CancelDesktopText();
-    m_desktopState = barista::DecodeInput({reinterpret_cast<const uint8_t*>(report.constData()), size_t(report.size())});
+    if (report.isEmpty()) {
+        m_controller.CancelDesktopText();
+        m_desktopState = {};
+    } else {
+        const std::span bytes(reinterpret_cast<const uint8_t*>(report.constData()), size_t(report.size()));
+        m_desktopState = barista::DecodeInput(bytes.first<128>());
+        if (bytes.size() == barista::api::mug::MotionInputBytes)
+            barista::api::mug::DecodeInput(bytes, *m_desktopState.motion);
+    }
     m_desktopReceived = std::chrono::steady_clock::now();
 }
 void Service::SubmitDesktopText(const QString& text)

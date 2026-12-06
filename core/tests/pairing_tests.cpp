@@ -120,6 +120,10 @@ bool receive_and_answer_command(int fd, int timeout_ms, uint16_t wanted_query,
 		payload[7] = 0x06;
 		payload[10] = 0x03;
 		payload[11] = 0x04;
+		constexpr std::array<uint8_t, 21> gyro{
+			0xfd, 0xfd, 0xfe, 0x01, 0x02, 0x00, 0xef, 0xff, 0xff, 0xc0, 0xd4, 0x01,
+			0xf0, 0x49, 0x02, 0x20, 0xbf, 0x02, 0xc8, 0x1a, 0xee};
+		std::copy(gyro.begin(), gyro.end(), payload.begin() + 16 + 0x12c);
 	}
 	else
 	{
@@ -246,6 +250,8 @@ void test_runtime_keepalive()
 	expect(stats.uvc_uac_replies >= 1, "transport did not retain the UVC/UAC reply");
 	expect(stats.waiting_for_streaming, "HID waiting-for-streaming bit was not decoded");
 	expect(stats.battery_charge_valid && stats.battery_charge == 73, "HID battery charge was not decoded");
+	expect(transport.motion_calibration().gyroOffset[0] == -0x10203,
+		"validated UIC reply did not reach the motion decoder");
 
 	transport.set_lcd_brightness(5);
 	bool brightness_answered = false;
@@ -277,7 +283,18 @@ void test_runtime_keepalive()
 	expect(second_uvc_answered, "transport did not issue the periodic UVC/UAC keepalive");
 	expect(second_uvc_sequence != uvc_sequence, "UVC/UAC keepalive reused its sequence ID");
 
+	transport.invalidate_motion_calibration();
+	expect(transport.motion_calibration().gyroOffset[0] == 0, "old GamePad calibration survived disconnect");
+	bool refreshed = false;
+	const auto refresh_deadline = steady_clock::now() + seconds(2);
+	while (!refreshed && steady_clock::now() < refresh_deadline)
+	{
+		uint16_t sequence = 0;
+		refreshed = receive_and_answer_command(command_fd, 100, 0, sequence) && sequence != uic_sequence;
+	}
+	expect(refreshed, "reconnecting GamePad did not receive a fresh UIC configuration query");
 	transport.stop();
+	expect(transport.motion_calibration().gyroOffset[0] == 0, "GamePad calibration survived transport stop");
 	::close(input_fd);
 	::close(command_fd);
 }
