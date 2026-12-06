@@ -59,12 +59,19 @@ Both jobs feed **CI required**. The `package-windows` Actions artifact contains
 Run the executable to test the installer before publication. A physical GamePad, wireless driver behavior
 and sustained playback still require a hardware test.
 
-The provisioning recipe carries two hashes. `seedSha256` verifies the exact
-installer payload. `backendId` identifies the Linux environment that payload
-creates. The Debian build fingerprints the tested Linux backend independently
-of its release number and source revision. The guest build combines that result
-with the Ubuntu image, APT snapshot and guest provisioning inputs. Windows
-reuses the installed disk when `backendId` matches across releases.
+The provisioning recipe carries three hashes. `seedSha256` verifies the exact
+installer payload. `backendId` identifies the tested backend independently of
+its display version and source revision. `environmentId` identifies the Ubuntu
+image, APT snapshot, package dependency requirements, installation hooks and
+guest bootstrap needed to run it. The installer tracks the base disk and the
+backend layer as separate Windows Installer components.
+
+A matching backend reuses both disks. When only the backend changes, first
+launch creates a qcow2 layer backed by the matching environment, boots it with
+the read-only seed and no network or pairing disk, and checks the installed
+version and service before publishing the layer. A missing or changed
+environment requires full provisioning. The guest CI job exercises the offline
+update boot and calls the updated service over its control channel.
 For reproducible local builds, set `QT_RCC_SOURCE_DATE_OVERRIDE=1` before
 building in a fresh checkout, as CI does for Qt resources. In WSL, point
 `cpack -B` at a Linux filesystem to keep Unix file permissions, then copy the
@@ -75,7 +82,8 @@ DEB, `seed.iso` and `recipe.json`. On the Linux packaging machine, pass the old
 DEB to `windows-guest-build-inputs.py --legacy-package` and the directory
 containing that ISO and recipe to `windows-guest-smoke.py seed --legacy-provision`.
 The new installer can then migrate that exact disk if its Linux backend and
-provisioning inputs match. Subsequent upgrades use `backendId` directly.
+provisioning inputs match. Disks provisioned before the offline update bootstrap
+require a fresh environment when moving to a layered release.
 
 1. A successful full Continuous build on `main` publishes Windows Preview
    through the same enabled repository publisher and OpenPGP signing subkey

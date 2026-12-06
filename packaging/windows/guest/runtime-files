@@ -1,0 +1,9 @@
+/opt/barista-test/check.sh
+/opt/barista-test/engine.sh
+/opt/barista-test/configure-engine.sh
+/opt/barista-test/home-menu-assets.sh
+/opt/barista-test/status.py
+/opt/barista-test/media.py
+/opt/barista-test/radio.py
+/opt/barista-test/package-version
+/etc/barista/gamepad-video-qp

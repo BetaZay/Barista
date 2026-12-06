@@ -30,6 +30,11 @@ const QStringList EnvironmentStages = {
     "Creating Linux environment",
     "Setting up Barista in Linux",
 };
+const QStringList BackendUpdateStages = {
+    "Preparing the backend update",
+    "Updating Barista in Linux",
+    "Checking the updated backend",
+};
 
 struct SetupOutput
 {
@@ -278,11 +283,12 @@ void WindowsSetup::page(const QString& heading, const QString& body, const QStri
 
 void WindowsSetup::showProgress(const SetupProgress& step)
 {
-    if (step.stage >= 1 && step.stage <= EnvironmentStages.size())
+    const auto& stages = m_updatingBackend ? BackendUpdateStages : EnvironmentStages;
+    if (step.stage >= 1 && step.stage <= stages.size())
     {
-        m_stage->setText(QString("Step %1 of %2").arg(step.stage).arg(EnvironmentStages.size()));
+        m_stage->setText(QString("Step %1 of %2").arg(step.stage).arg(stages.size()));
         m_stage->show();
-        m_heading->setText(EnvironmentStages.at(step.stage - 1));
+        m_heading->setText(stages.at(step.stage - 1));
         for (size_t i = 0; i < m_trackDots.size(); ++i)
         {
             m_trackDots[i]->setProperty("lit", int(i) < step.stage);
@@ -337,7 +343,10 @@ void WindowsSetup::inspect()
     const auto image = m_operations.image();
     if (!image.present())
     {
-        if (!image.backendId.isEmpty())
+        m_updatingBackend = image.environmentPresent();
+        if (m_updatingBackend)
+            begin(SetupAction::ProvisionGuest);
+        else if (!image.backendId.isEmpty())
             page("Create the Linux environment",
                  "Barista downloads Ubuntu to run its GamePad pairing software and Linux Wi-Fi drivers in the background. "
                  "This lets your USB Wi-Fi adapter create the private network your GamePad joins.\n\n"
@@ -389,7 +398,8 @@ void WindowsSetup::begin(SetupAction action)
     if (action == SetupAction::ProvisionGuest)
     {
         page({}, {}, {}, {}, "Cancel setup", [this] { reject(); });
-        showProgress({"Checking for an existing download…", 0, 0, 1});
+        showProgress({m_updatingBackend ? "Using the Linux environment already on this PC."
+                                        : "Checking for an existing download…", 0, 0, 1});
     }
     else if (action == SetupAction::InitializeGuest)
     {

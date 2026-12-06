@@ -4,7 +4,7 @@ After=dbus.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh /opt/barista-test/check.sh
+ExecStart=/bin/sh /opt/barista-test/dispatch.sh
 StandardOutput=journal+console
 StandardError=journal+console
 

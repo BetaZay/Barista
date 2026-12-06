@@ -95,7 +95,7 @@ def package_inputs(package):
     return metadata, version, runtime
 
 
-def backend_id(recipe, config, meta, package, witness):
+def guest_ids(recipe, config, meta, package, witness):
     metadata, package_version, runtime = package_inputs(package)
     if (recipe["source"] != metadata["revision"] or recipe["version"] != metadata["version"]
             or recipe["packageVersion"] != package_version):
@@ -119,6 +119,27 @@ def backend_id(recipe, config, meta, package, witness):
     # metadata (such as hostname), all provisioning instructions and base bytes.
     meta = dict(meta)
     del meta["instance-id"]
-    return object_digest({"identityFormat": 1, "baseSha256": recipe["baseSha256"],
-                          "aptSnapshot": recipe["aptSnapshot"], "gamepadQp": recipe["gamepadQp"],
-                          "cloudConfig": config, "machine": meta, "package": runtime})
+    backend = object_digest({"identityFormat": 1, "baseSha256": recipe["baseSha256"],
+                             "aptSnapshot": recipe["aptSnapshot"], "gamepadQp": recipe["gamepadQp"],
+                             "cloudConfig": config, "machine": meta, "package": runtime})
+    manifests = [item for item in config["write_files"] if item["path"] == "/opt/barista-test/runtime-files"]
+    if not manifests:
+        return backend, None  # Older disks cannot boot an offline update.
+    mutable = set(manifests[0]["content"].splitlines())
+    for item in config["write_files"]:
+        if item["path"] in mutable:
+            # These exact files and their contents are reapplied by update.py.
+            item["content"] = "<installed from update seed>"
+    # Pin the dependency declarations and package install/upgrade hooks along
+    # with Ubuntu, its snapshot, the provisioning steps and maintenance code.
+    # An updated DEB supplies the application files without fetching packages.
+    environment = object_digest({"environmentFormat": 1, "baseSha256": recipe["baseSha256"],
+                                 "aptSnapshot": recipe["aptSnapshot"], "cloudConfig": config, "machine": meta,
+                                 "control": runtime["control"], "maintainerFiles": {
+                                     name: item for name, item in runtime["payload"].items() if name.startswith("DEBIAN/")
+                                 }})
+    return backend, environment
+
+
+def backend_id(recipe, config, meta, package, witness):
+    return guest_ids(recipe, config, meta, package, witness)[0]

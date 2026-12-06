@@ -64,7 +64,7 @@ jobs:
           /usr/bin/python3 scripts/windows-guest-smoke.py \
             --base "$RUNNER_TEMP/noble.img" --sha256 "$(jq -er .baseSha256 "$recipe")" \
             --seed "$RUNNER_TEMP/windows-provision/seed.iso" --package-version "$DEB_VERSION" \
-            --output "$RUNNER_TEMP/guest-build" --standalone "$RUNNER_TEMP/test-guest.qcow2"
+            --output "$RUNNER_TEMP/guest-build" --standalone "$RUNNER_TEMP/test-guest.qcow2" --check-update
       - name: Verify USB Wi-Fi drivers and firmware in the finished guest
         run: |
           kernel=$(head -n 1 "$RUNNER_TEMP/guest-build/check-result.txt" | tr -d '\r')
@@ -85,5 +85,7 @@ jobs:
           path: |
             ${{ runner.temp }}/guest-build/*-console.log
             ${{ runner.temp }}/guest-build/*-result.txt
+            ${{ runner.temp }}/guest-build/update-test/*-console.log
+            ${{ runner.temp }}/guest-build/update-test/*-result.txt
           if-no-files-found: ignore
           retention-days: 7

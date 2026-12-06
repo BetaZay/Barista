@@ -25,12 +25,9 @@ else
         linux-firmware-realtek linux-firmware-mediatek wireless-regdb
 fi
 if [ -f /opt/barista-test/package-version ] || [ -f "$seed/barista-engine" ]; then
-    sh /opt/barista-test/home-menu-assets.sh
-    engine=$(dpkg-query -L barista | grep '/barista-engine$')
-    source=$engine
+    source=
     if [ -f "$seed/barista-engine" ]; then source="$seed/barista-engine"; fi
-    install -m 0755 "$source" "$engine.guest"
-    install -m 0755 /opt/barista-test/engine.sh "$engine"
+    sh /opt/barista-test/configure-engine.sh "$source"
 fi
 umount "$seed"
 rmdir "$seed"

@@ -90,7 +90,7 @@ try {
     } finally { $JobHandle.Dispose() }
 
     function Invoke-SetupTool([string]$Executable, [string[]]$Arguments, [int]$Timeout, [string]$Status,
-            [scriptblock]$Poll, [switch]$ImageProgress) {
+            [scriptblock]$Poll, [switch]$ImageProgress, [string]$Directory = $WorkDir) {
         if ($Executable.EndsWith('curl.exe')) {
             $fixture.downloads++
             $bytes = if ($fixture.badDownload) { 'wrong bytes' } else { 'ubuntu base' }
@@ -98,18 +98,39 @@ try {
             & $Poll
         } elseif ($Executable.EndsWith('qemu-system-x86_64.exe')) {
             $fixture.boots++
-            $stage = if ($Arguments -contains 'user,model=virtio-net-pci') { 'prepare' } else { 'check' }
+            $stage = if ($Arguments -contains 'user,model=virtio-net-pci') { 'prepare' }
+                elseif ($Arguments -contains 'name=opt/barista/update,string=1') { 'update' } else { 'check' }
             $expectedSeed = if ($null -ne $recipe.PSObject.Properties['backendId']) { 'backend-seed.iso' } else { 'seed.iso' }
-            if ($stage -eq 'prepare' -and ($Arguments -notcontains "file=$expectedSeed,media=cdrom,readonly=on")) { throw 'Unexpected provisioning seed.' }
+            if ($stage -in 'prepare','update' -and ($Arguments -notcontains "file=$expectedSeed,media=cdrom,readonly=on")) { throw 'Unexpected provisioning seed.' }
+            if ($stage -eq 'update' -and ($Arguments -notcontains 'file=../backend-candidate.qcow2,if=virtio,format=qcow2,discard=unmap' -or
+                    $Arguments[$Arguments.IndexOf('-nic') + 1] -ne 'none' -or @($Arguments -eq '-drive').Count -ne 2)) {
+                throw 'Update must use only an isolated candidate disk and read-only seed.'
+            }
             if ($stage -eq 'check' -and (($Arguments -notcontains 'none') -or ($Arguments -like '*seed.iso*'))) { throw 'Unexpected offline boot arguments.' }
             if ($fixture.stage -ne $stage) {
-                [IO.File]::WriteAllText((Join-Path $WorkDir "$stage-result.txt"), "BARISTA $stage OK")
+                $versionLine = if ($stage -eq 'check' -and !$fixture.badVersion) { "barista`t$($recipe.packageVersion)`n" }
+                [IO.File]::WriteAllText((Join-Path $WorkDir "$stage-result.txt"), "$($versionLine)BARISTA $stage OK")
             }
         } elseif ($Arguments[0] -eq 'create') {
-            [IO.File]::WriteAllText((Join-Path $WorkDir 'overlay.qcow2'), 'writable overlay')
+            if ($Arguments[-1] -eq 'backend-candidate.qcow2') {
+                $expectedName = "environment-$($recipe.environmentId).qcow2"
+                if ($Directory -ne $root -or $Arguments[$Arguments.IndexOf('-b') + 1] -cne $expectedName) {
+                    throw 'A movable overlay requires a relative backing filename in the runtime directory.'
+                }
+                if ($fixture.failOverlay) { throw 'Overlay creation failed.' }
+                [IO.File]::WriteAllText((Join-Path $Directory $Arguments[-1]), 'backend overlay')
+            } else {
+                [IO.File]::WriteAllText((Join-Path $WorkDir 'overlay.qcow2'), 'writable overlay')
+            }
         } elseif ($Arguments[0] -eq 'convert') {
             [IO.File]::WriteAllText((Join-Path $WorkDir 'candidate.qcow2'), 'standalone guest')
         } elseif ($Arguments[0] -eq 'info') {
+            if ([IO.Path]::GetFileName($Arguments[-1]) -eq 'backend-candidate.qcow2') {
+                $name = "environment-$($recipe.environmentId).qcow2"
+                if ($fixture.wrongBacking) { $name = 'other.qcow2' }
+                return (@{ format = 'qcow2'; 'backing-filename-format' = 'qcow2'; 'backing-filename' = $name
+                    'full-backing-filename' = (Join-Path $root $name) } | ConvertTo-Json -Compress)
+            }
             return '{"format":"qcow2","format-specific":{"data":{}}}'
         } elseif ($Arguments[0] -eq 'check' -and $fixture.failCheck) {
             throw 'Disk check failed.'
@@ -184,6 +205,59 @@ try {
     $recipe.baseUrl = 'https://example.org/unexpected.img'
     [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
     Assert-Failure { Install-BaristaGuest $WorkDir } 'Invalid Ubuntu provisioning recipe'
+
+    # A fresh layered guest creates a verified base and publishes an empty writable overlay.
+    $recipe.baseUrl = 'https://cloud-images.ubuntu.com/releases/noble/release-20261017/test.img'
+    $recipe.backendId = 'e' * 64
+    $recipe.environmentId = 'f' * 64
+    $recipe.packageVersion = '0.1.92-1'
+    [IO.File]::Move((Join-Path $WorkDir 'seed.iso'), $seed)
+    [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
+    $environment = Join-Path $root ("environment-" + $recipe.environmentId + '.qcow2')
+    $first = Join-Path $root ("guest-" + $recipe.backendId + '.qcow2')
+    $priorBoots = $fixture.boots
+    $priorDownloads = $fixture.downloads
+    Install-BaristaGuest $WorkDir
+    if ($fixture.boots -ne $priorBoots + 2 -or $fixture.downloads -ne $priorDownloads + 1 -or
+            [IO.File]::ReadAllText($environment) -ne 'standalone guest' -or [IO.File]::ReadAllText($first) -ne 'backend overlay') {
+        throw 'Fresh layered install did not publish its base and backend.'
+    }
+    # A failed or cancelled backend update can be retried against the original, immutable base.
+    $priorDownloads = $fixture.downloads
+    $recipe.backendId = '9' * 64
+    $recipe.packageVersion = '0.1.93-1'
+    [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
+    $updated = Join-Path $root ("guest-" + $recipe.backendId + '.qcow2')
+    $fixture.stage = 'update'
+    Assert-Failure { Install-BaristaGuest $WorkDir } 'failed its update check'
+    $fixture.stage = ''
+    $fixture.badVersion = $true
+    Assert-Failure { Install-BaristaGuest $WorkDir } 'expected Barista package'
+    $fixture.badVersion = $false
+    $fixture.wrongBacking = $true
+    Assert-Failure { Install-BaristaGuest $WorkDir } 'reference its expected environment'
+    $fixture.wrongBacking = $false
+    if ([IO.File]::Exists($updated) -or [IO.File]::Exists((Join-Path $root 'backend-candidate.qcow2'))) {
+        throw 'An invalid backend disk was published or retained.'
+    }
+    $priorBoots = $fixture.boots
+    $null = Get-SetupEvents { Install-BaristaGuest $WorkDir }
+    Install-BaristaGuest $WorkDir
+    if ($fixture.downloads -ne $priorDownloads -or $fixture.boots -ne $priorBoots + 2 -or
+            [IO.File]::ReadAllText($environment) -ne 'standalone guest' -or [IO.File]::ReadAllText($first) -ne 'backend overlay' -or
+            [IO.File]::ReadAllText($updated) -ne 'backend overlay') { throw 'Offline guest update or idempotent retry failed.' }
+    # If the base was lost, reject its orphaned layer and retry an interrupted publication.
+    [IO.File]::Delete($environment)
+    $fixture.failOverlay = $true
+    Assert-Failure { Install-BaristaGuest $WorkDir } 'Overlay creation failed'
+    if (![IO.File]::Exists($environment) -or [IO.File]::Exists($updated)) { throw 'Orphan overlay unexpectedly survived recovery.' }
+    $fixture.failOverlay = $false
+    $priorDownloads = $fixture.downloads
+    Install-BaristaGuest $WorkDir
+    if ($fixture.downloads -ne $priorDownloads -or ![IO.File]::Exists($updated)) { throw 'Did not reuse the completed base on retry.' }
+    $recipe.environmentId = '../invalid'
+    [IO.File]::WriteAllText($recipePath, ($recipe | ConvertTo-Json))
+    Assert-Failure { Install-BaristaGuest $WorkDir } 'Invalid Linux environment identity'
     Write-Output 'Windows guest provisioning tests passed.'
 } finally {
     if ([IO.Directory]::Exists($root) -and [IO.Path]::GetDirectoryName($root) -eq [IO.Path]::GetTempPath().TrimEnd('\')) {

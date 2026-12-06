@@ -170,11 +170,12 @@ int main(int argc, char** argv)
         CHECK(!needsSetup());
     }
     CHECK(QDir(temp.path()).mkdir("provision"));
-    auto setRecipe = [&](const QString& digest, QJsonValue backendId = QJsonValue::Undefined, QJsonArray compatibleSeeds = {}) {
+    auto setRecipe = [&](const QString& digest, QJsonValue backendId = QJsonValue::Undefined,
+                         QJsonArray compatibleSeeds = {}, QJsonValue environmentId = QJsonValue::Undefined) {
         QFile f(temp.filePath("provision/recipe.json"));
         if (!f.open(QIODevice::WriteOnly)) return false;
         f.write(QJsonDocument(QJsonObject{{"seedSha256",digest}, {"backendId",backendId},
-                                          {"compatibleSeedSha256",compatibleSeeds}}).toJson());
+                                          {"compatibleSeedSha256",compatibleSeeds}, {"environmentId",environmentId}}).toJson());
         f.close();
         fixture.disk = FindGuestImage(QDir(temp.path()));
         return true;
@@ -253,6 +254,28 @@ int main(int argc, char** argv)
     settings.setValue("windowsSetup/guestSeed", seed);
     CHECK(!needsSetup() && settings.value("windowsSetup/guestSeed").toString() == backendId);
     CHECK(setRecipe(QString(64, 'c'), backendId) && !needsSetup());
+    // A retained environment applies a new backend automatically on first launch.
+    const QString environmentId(64, 'e');
+    const QString nextBackend(64, 'd');
+    CHECK(setRecipe(seed, nextBackend, {}, "../invalid") && !fixture.disk.error.isEmpty());
+    CHECK(setRecipe(seed, nextBackend, {}, environmentId));
+    CHECK(fixture.disk.environmentPath == temp.filePath("environment-" + environmentId + ".qcow2"));
+    CHECK(touch(fixture.disk.environmentPath) && !fixture.disk.present());
+    {
+        const auto count = fixture.requests.size();
+        WindowsSetup setup(settings, fixture.operations());
+        open(setup);
+        CHECK(fixture.requests.size() == count + 1 && fixture.requests.last() == SetupAction::ProvisionGuest);
+        CHECK(setup.findChild<QLabel*>("setupHeading")->text() == "Preparing the backend update");
+        fixture.progress({"Installing the bundled Barista package", 0, 0, 2});
+        CHECK(setup.findChild<QLabel*>("setupHeading")->text() == "Updating Barista in Linux");
+        CHECK(touch(fixture.disk.path));
+        fixture.finish(0);
+        CHECK(fixture.requests.last() == SetupAction::InitializeGuest);
+        fixture.finish(0);
+        CHECK(!needsSetup());
+        CHECK(QFile::remove(fixture.disk.environmentPath) && needsSetup());
+    }
     {
         QDir stage(temp.filePath("Barista helper fixture"));
         CHECK(stage.mkpath("bin") && stage.mkpath("runtime/provision"));

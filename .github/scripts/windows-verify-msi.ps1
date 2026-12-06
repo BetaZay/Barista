@@ -58,6 +58,9 @@ if ($recipe.backendId -cnotmatch '^[0-9a-f]{64}$' -or $recipe.seedSha256 -cne $s
     $recipe.version -cne $Version -or $recipe.source -cne $Source) {
     throw 'Provisioning recipe does not match the packaged version, source and seed'
 }
+if ($null -ne $recipe.PSObject.Properties['environmentId'] -and $recipe.environmentId -cnotmatch '^[0-9a-f]{64}$') {
+    throw 'Invalid base environment identity'
+}
 function Assert-OnlineMsi([string]$path) {
     $db = $installer.OpenDatabase($path, 0)
     $upgradeFamily = '{B5D551E3-4526-44E6-893E-A71355CB6A7F}'
@@ -119,20 +122,33 @@ function Assert-OnlineMsi([string]$path) {
 
     if ($files -match '\.qcow2$') { throw 'Online package must not contain a guest disk' }
     $diskName = "guest-$($recipe.backendId).qcow2"
+    $owners = @{ $diskName = 'BaristaGuestDisk'; 'backend-candidate.qcow2' = 'CM_CP_runtime.provision.backend_seed.iso' }
+    if ($recipe.environmentId) {
+        $owners["environment-$($recipe.environmentId).qcow2"] = 'BaristaBaseEnvironment'
+        $view = $db.OpenView('SELECT `Root`, `Key`, `Name`, `Component_` FROM `Registry` WHERE `Registry`=''BaristaBaseRegistration''')
+        [void]$view.Execute()
+        $base = $view.Fetch()
+        if (!$base -or $base.IntegerData(1) -ne 2 -or $base.StringData(2) -cne 'Software\Barista\BaseEnvironments' -or
+            $base.StringData(3) -cne $recipe.environmentId -or $base.StringData(4) -cne 'BaristaBaseEnvironment' -or
+            (Read-MsiColumn 'SELECT `KeyPath` FROM `Component` WHERE `Component`=''BaristaBaseEnvironment''') -cne 'BaristaBaseRegistration') {
+            throw 'The cached environment must have its own registry key path'
+        }
+        [void]$view.Close()
+    }
     $cleanup = $db.OpenView('SELECT `Component_`, `FileName`, `DirProperty`, `InstallMode` FROM `RemoveFile`')
     [void]$cleanup.Execute()
     $diskRemovals = @(while ($row = $cleanup.Fetch()) {
         $name = ($row.StringData(2) -split '\|')[-1]
         if ($row.StringData(3) -ceq 'CM_DP_runtime' -and $name -like '*.qcow2') {
-            if ($row.StringData(1) -cne 'BaristaGuestDisk' -or $row.IntegerData(4) -ne 2) {
+            if (!$owners.ContainsKey($name) -or $row.StringData(1) -cne $owners[$name] -or $row.IntegerData(4) -ne 2) {
                 throw "Invalid uninstall ownership for $name"
             }
             $name
         }
     })
     [void]$cleanup.Close()
-    if ($diskRemovals.Count -ne 1 -or $diskRemovals[0] -cne $diskName) {
-        throw 'Guest uninstall must target exactly the installed backend'
+    if (Compare-Object @($owners.Keys) $diskRemovals -CaseSensitive) {
+        throw 'Guest uninstall rules differ from the files owned by this recipe'
     }
     $legacy = @($recipe.compatibleSeedSha256 | Where-Object { $_ -and $_ -cne $recipe.backendId })
     if ('MoveFile' -in @(Read-MsiColumn 'SELECT `Name` FROM `_Tables`')) {

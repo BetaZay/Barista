@@ -109,6 +109,10 @@ if(WIN32)
                 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                     "${BARISTA_WINDOWS_PROVISION}/recipe.json" "${BARISTA_WINDOWS_PROVISION}/seed.iso")
                 string(JSON backend_id ERROR_VARIABLE backend_id_error GET "${recipe}" backendId)
+                string(JSON environment_id ERROR_VARIABLE environment_id_error GET "${recipe}" environmentId)
+                if(NOT environment_id_error AND backend_id_error)
+                    message(FATAL_ERROR "An environmentId requires a backendId in the provisioning recipe")
+                endif()
                 if(backend_id_error)
                     set(seed_name seed.iso)
                     set(seed_component CM_CP_runtime.provision.seed.iso)
@@ -126,6 +130,20 @@ if(WIN32)
                     set(seed_component CM_CP_runtime.provision.backend_seed.iso)
                     string(UUID disk_guid NAMESPACE "b5d551e3-4526-44e6-893e-a71355cb6a7f"
                         NAME "environment/${backend_id}" TYPE SHA1 UPPER)
+                    set(environment_component "")
+                    set(environment_ref "")
+                    if(NOT environment_id_error)
+                        validate_backend_digest("${environment_id}")
+                        string(UUID environment_guid NAMESPACE "b5d551e3-4526-44e6-893e-a71355cb6a7f"
+                            NAME "base-environment/${environment_id}" TYPE SHA1 UPPER)
+                        string(CONFIGURE [=[
+        <Component Id="BaristaBaseEnvironment" Guid="@environment_guid@">
+            <RegistryValue Id="BaristaBaseRegistration" Root="HKLM" Key="Software\Barista\BaseEnvironments"
+                Name="@environment_id@" Value="1" Type="integer" KeyPath="yes"/>
+            <RemoveFile Id="BaristaProvisionedBase" Name="environment-@environment_id@.qcow2" On="uninstall"/>
+        </Component>]=] environment_component @ONLY)
+                        set(environment_ref "<ComponentRef Id=\"BaristaBaseEnvironment\"/>")
+                    endif()
                     string(JSON legacy_count ERROR_VARIABLE legacy_error LENGTH "${recipe}" compatibleSeedSha256)
                     set(migrate_legacy_disks "")
                     if(NOT legacy_error AND legacy_count GREATER 0)

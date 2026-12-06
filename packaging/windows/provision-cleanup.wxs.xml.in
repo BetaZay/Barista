@@ -6,6 +6,9 @@
         <RemoveFile Id="BaristaUbuntuPartial" Name="download.partial" On="uninstall"/>
         <RemoveFile Id="BaristaBuildOverlay" Name="overlay.qcow2" On="uninstall"/>
         <RemoveFile Id="BaristaBuildCandidate" Name="candidate.qcow2" On="uninstall"/>
+        <RemoveFile Id="BaristaBackendCandidate" Directory="CM_DP_runtime" Name="backend-candidate.qcow2" On="uninstall"/>
+        <RemoveFile Id="BaristaUpdateConsole" Name="update-console.log" On="uninstall"/>
+        <RemoveFile Id="BaristaUpdateResult" Name="update-result.txt" On="uninstall"/>
         <RemoveFile Id="BaristaBuildConsole" Name="prepare-console.log" On="uninstall"/>
         <RemoveFile Id="BaristaBuildResult" Name="prepare-result.txt" On="uninstall"/>
         <RemoveFile Id="BaristaCheckConsole" Name="check-console.log" On="uninstall"/>

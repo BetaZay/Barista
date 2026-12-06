@@ -11,6 +11,8 @@ struct GuestImage
     QString backendId;
     QString error;
     QStringList compatibleSeedHashes;
+    QString environmentPath;
+    bool environmentPresent() const;
     bool present() const;
     QString unavailableMessage() const;
 };

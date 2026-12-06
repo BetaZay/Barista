@@ -16,7 +16,7 @@ import uuid
 
 import pycdlib
 
-from windows_guest_identity import UnprovenPackage, backend_id, file_digest
+from windows_guest_identity import UnprovenPackage, file_digest, guest_ids
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,8 +26,11 @@ GUEST = ROOT / "packaging" / "windows" / "guest"
 def make_seed(output, engine=None, gamepad_qp=None, package=None, version=None, snapshot=None):
     files = []
     for source, destination in (
-        (ROOT / "install.sh", "/opt/barista-test/install.sh"),
         (GUEST / "prepare.sh", "/opt/barista-test/prepare.sh"),
+        (GUEST / "dispatch.sh", "/opt/barista-test/dispatch.sh"),
+        (GUEST / "update.py", "/opt/barista-test/update.py"),
+        (GUEST / "runtime-files", "/opt/barista-test/runtime-files"),
+        (GUEST / "configure-engine.sh", "/opt/barista-test/configure-engine.sh"),
         (GUEST / "engine.sh", "/opt/barista-test/engine.sh"),
         (GUEST / "home-menu-assets.sh", "/opt/barista-test/home-menu-assets.sh"),
         (GUEST / "check.sh", "/opt/barista-test/check.sh"),
@@ -38,6 +41,9 @@ def make_seed(output, engine=None, gamepad_qp=None, package=None, version=None, 
     ):
         files.append({"path": destination, "permissions": "0644",
                       "content": source.read_text(encoding="utf-8")})
+    if not package:
+        files.append({"path": "/opt/barista-test/install.sh", "permissions": "0644",
+                      "content": (ROOT / "install.sh").read_text(encoding="utf-8")})
     if gamepad_qp is not None:
         files.append({"path": "/etc/barista/gamepad-video-qp", "permissions": "0644",
                       "content": f"{gamepad_qp}\n"})
@@ -71,7 +77,7 @@ def make_seed(output, engine=None, gamepad_qp=None, package=None, version=None, 
     image.close()
 
 
-def seed_backend_id(seed, recipe, witness, work):
+def seed_guest_ids(seed, recipe, witness, work):
     """Verify and fingerprint the files actually present on a provisioning ISO."""
     if file_digest(seed) != recipe["seedSha256"]:
         raise ValueError(f"seed digest differs from {seed.parent / 'recipe.json'}")
@@ -91,7 +97,7 @@ def seed_backend_id(seed, recipe, witness, work):
         package = work / "seed-package.deb"
         with package.open("wb") as stream:
             iso.get_file_from_iso_fp(stream, rr_path="/barista.deb")
-        return backend_id(recipe, json.loads(data), json.loads(meta.getvalue()), package, witness)
+        return guest_ids(recipe, json.loads(data), json.loads(meta.getvalue()), package, witness)
     finally:
         iso.close()
 
@@ -135,12 +141,12 @@ def build_provision_seed(argv):
         recipe = {**pins, "seedSha256": file_digest(seed), "version": args.version, "source": args.source,
                   "packageVersion": package_version}
         witness = json.loads(args.build_inputs.read_text(encoding="utf-8"))
-        recipe["backendId"] = seed_backend_id(seed, recipe, witness, work)
+        recipe["backendId"], recipe["environmentId"] = seed_guest_ids(seed, recipe, witness, work)
         compatible = set()
         for legacy in args.legacy_provision:
             old = json.loads((legacy / "recipe.json").read_text(encoding="utf-8"))
             try:
-                old_backend = seed_backend_id(legacy / "seed.iso", old, witness, work)
+                old_backend, _ = seed_guest_ids(legacy / "seed.iso", old, witness, work)
             except UnprovenPackage:
                 print(f"Skipping {legacy}: no matching native package witness.", flush=True)
                 continue
@@ -168,6 +174,8 @@ def boot(qemu, accel, work, stage, network):
         args += ["-drive", "file=seed.iso,media=cdrom,readonly=on", "-nic", "user,model=virtio-net-pci"]
     else:
         args += ["-nic", "none"]
+        if stage == "update":
+            args += ["-drive", "file=seed.iso,media=cdrom,readonly=on", "-fw_cfg", "name=opt/barista/update,string=1"]
     print(f"Booting {stage} with {accel}. Console: {work / (stage + '-console.log')}", flush=True)
     subprocess.run(args, cwd=work, check=True, timeout=5400 if network else 900)
     lines = report.read_text(errors="replace").splitlines()
@@ -238,6 +246,8 @@ def main():
     parser.add_argument("--package-version", help="expected version of --package")
     parser.add_argument("--apt-snapshot", help="UTC Ubuntu archive snapshot used with --package")
     parser.add_argument("--standalone", type=Path, help="new standalone compressed qcow2 path")
+    parser.add_argument("--check-update", action="store_true",
+                        help="apply the supplied backend seed offline to an overlay of the finished environment")
     parser.add_argument("--gamepad-qp", type=int, choices=(28, 30, 32),
                         help="set the guest encoder quantizer for a hardware comparison")
     args = parser.parse_args()
@@ -251,6 +261,8 @@ def main():
     elif args.apt_snapshot or (args.package_version and not args.seed):
         parser.error("--apt-snapshot requires --package; --package-version requires --package or --seed")
     standalone = args.standalone.resolve() if args.standalone else None
+    if args.check_update and not (args.seed and args.package_version and standalone):
+        parser.error("--check-update requires --seed, --package-version and --standalone")
     if standalone and standalone.exists():
         parser.error("standalone output already exists")
     base = args.base.resolve(strict=True)
@@ -294,6 +306,14 @@ def main():
                 raise RuntimeError("standalone output requires all qcow2 data in one file")
             subprocess.run([qemu_img, "check", "-q", str(disk)], check=True)
             check_standalone(qemu, accel, work, disk, args.package_version)
+            if args.check_update:
+                update = work / "update-test"
+                update.mkdir()
+                shutil.copyfile(work / "seed.iso", update / "seed.iso")
+                subprocess.run([qemu_img, "create", "-q", "-f", "qcow2", "-F", "qcow2",
+                                "-b", str(disk), "guest.qcow2"], cwd=update, check=True)
+                boot(qemu, accel, update, "update", network=False)
+                check_standalone(qemu, accel, update, update / "guest.qcow2", args.package_version)
             disk.replace(standalone)
 
 

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from windows_guest_identity import PROGRAMS, UnprovenPackage, backend_id, file_digest
+from windows_guest_identity import PROGRAMS, UnprovenPackage, file_digest, guest_ids
 
 
 @unittest.skipUnless(sys.platform == "linux" and all(shutil.which(tool) for tool in ("c++", "ar", "ranlib")),
@@ -53,7 +53,10 @@ class BackendIdentityTests(unittest.TestCase):
         self.recipe = {"baseSha256": "0" * 64, "aptSnapshot": "20261201T000000Z", "gamepadQp": 28,
                        "version": "0.1.9", "packageVersion": "0.1.9-1", "source": "a" * 40}
         self.config = {"write_files": [{"path": "/opt/barista-test/package-version", "content": "0.1.9-1\n"},
-                                       {"path": "/opt/barista-test/radio.py", "content": "guest radio"}]}
+                                       {"path": "/opt/barista-test/radio.py", "content": "guest radio"},
+                                       {"path": "/opt/barista-test/runtime-files",
+                                        "content": "/opt/barista-test/package-version\n/opt/barista-test/radio.py\n"},
+                                       {"path": "/opt/barista-test/dispatch.sh", "content": "maintenance entry"}]}
         self.meta = {"instance-id": "first", "local-hostname": "barista"}
         self.programs = {name: "d" * 64 for name in PROGRAMS}
         self.witness = {"schema": 1, "packages": {}}
@@ -81,10 +84,14 @@ class BackendIdentityTests(unittest.TestCase):
         self.witness["packages"][file_digest(self.package)] = self.programs.copy()
 
     def identity(self):
-        return backend_id(self.recipe, self.config, self.meta, self.package, self.witness)
+        return guest_ids(self.recipe, self.config, self.meta, self.package, self.witness)[0]
+
+    def environment(self):
+        return guest_ids(self.recipe, self.config, self.meta, self.package, self.witness)[1]
 
     def test_host_release_and_desktop_do_not_change_guest(self):
         original = self.identity()
+        environment = self.environment()
         self.recipe.update(version="0.1.1000", packageVersion="0.1.1000-2", source="b" * 40)
         self.config["write_files"][0]["content"] = "0.1.1000-2\n"
         self.meta["instance-id"] = "second"
@@ -92,6 +99,36 @@ class BackendIdentityTests(unittest.TestCase):
         self.write("usr/share/icons/new-icon.svg", "new desktop branding")
         self.build()
         self.assertEqual(self.identity(), original)
+        self.assertEqual(self.environment(), environment)
+
+    def test_engine_bridge_and_assets_update_in_same_environment(self):
+        original = self.identity()
+        environment = self.environment()
+        self.assertRegex(environment, r"^[0-9a-f]{64}$")
+        self.config["write_files"][1]["content"] += " updated"
+        self.programs[next(iter(PROGRAMS))] = "e" * 64
+        self.write("usr/share/barista/fonts/Jost-Regular.ttf", "new runtime asset")
+        self.build()
+        self.assertNotEqual(self.identity(), original)
+        self.assertEqual(self.environment(), environment)
+
+    def test_image_compatibility_rejects_system_or_bootstrap_changes(self):
+        original = self.environment()
+        for field in ("baseSha256", "aptSnapshot"):
+            value = self.recipe[field]
+            self.recipe[field] += "1"
+            self.assertNotEqual(self.environment(), original)
+            self.recipe[field] = value
+        self.config["write_files"][3]["content"] += " changed"
+        self.assertNotEqual(self.environment(), original)
+        self.config["write_files"][3]["content"] = "maintenance entry"
+        self.build(dependency="libc6, iw")
+        self.assertNotEqual(self.environment(), original)
+        self.write("DEBIAN/postinst", "#!/bin/sh\nexit 1\n")
+        self.build()
+        self.assertNotEqual(self.environment(), original)
+        del self.config["write_files"][2]
+        self.assertIsNone(self.environment())
 
     def test_runtime_changes_require_a_new_guest(self):
         original = self.identity()
@@ -148,6 +185,7 @@ class BackendIdentityTests(unittest.TestCase):
 
         old = seed("old")
         old.pop("backendId")
+        old.pop("environmentId")
         (self.root / "old" / "recipe.json").write_text(json.dumps(old))
         legacy = ("--legacy-provision", self.root / "old")
         equivalent = seed("new", *legacy)
@@ -157,6 +195,7 @@ class BackendIdentityTests(unittest.TestCase):
         self.build()
         changed = seed("changed", *legacy)
         self.assertNotEqual(changed["backendId"], equivalent["backendId"])
+        self.assertEqual(changed["environmentId"], equivalent["environmentId"])
         self.assertNotIn("compatibleSeedSha256", changed)
         self.witness["packages"] = {file_digest(self.package): self.programs}
         self.assertNotIn("compatibleSeedSha256", seed("unproven", *legacy))

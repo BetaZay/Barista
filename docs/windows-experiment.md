@@ -37,9 +37,14 @@ The detail beneath the current step shows what is happening. A percentage appear
 
 On **first launch**, Barista checks Windows Hypervisor Platform and offers USB support for a dedicated adapter. If Windows needs a restart, restart when convenient, then reopen Barista. The Windows service creates the private GamePad state on first use, boots the Linux backend, checks that its radio engine is ready, and shuts the guest down. Existing pairing data is reused. The radio is selected and shared when you start a GamePad session.
 
-After an update, Barista reuses the disk for a matching Linux backend. Changes
-to Windows setup text, the frontend or the Windows release number can ship
-without another Ubuntu download.
+Windows-only updates reuse the existing guest. On the first launch after a
+backend update, Barista automatically applies the installer’s bundled Debian
+package and bridge scripts to a new writable layer over the existing Linux
+environment. It boots and checks that layer offline before using it. The
+separate pairing disk is attached only when starting a user session or checking
+that user’s backend. An installation created before layered updates requires
+one new environment. Later full setups are needed when the base is missing or
+the Ubuntu, dependency, or bootstrap requirements change.
 
 Setup uses the Windows account running the elevated Barista frontend. If you enter another account's administrator credentials at the Windows prompt, the service uses that administrator's GamePad profile.
 

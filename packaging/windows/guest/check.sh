@@ -64,7 +64,9 @@ hostapd=$(dpkg-query -L barista | grep '/barista-hostapd$')
 test -x "$hostapd"
 "$engine" --help >/dev/null
 systemctl start barista.service
-busctl --system call org.barista.Service1 /org/barista/Service1 org.barista.Service1 GetStatus >/dev/null
+version=
+if [ -f /opt/barista-test/package-version ]; then version=$(cat /opt/barista-test/package-version); fi
+python3 /opt/barista-test/status.py --verify-runtime "$version"
 echo 'BARISTA check OK'
 if [ -e /dev/virtio-ports/org.barista.status.1 ]; then
     timeout 30 python3 /opt/barista-test/status.py

@@ -61,7 +61,8 @@ Requires 64-bit Windows 11 with virtualization turned on in your firmware.
 
 1. Download `BaristaSetup.exe` from the [latest release](https://github.com/BetaZay/Barista/releases) and run it.
 2. Open Barista and choose **Download and create**. Barista downloads Ubuntu
-   (about 1 GB) and builds its Linux environment on your PC. This happens once.
+   (about 1 GB) and builds its Linux environment on your PC. Backend updates
+   reuse this environment and install their bundled Barista package offline.
 3. Plug in a supported USB Wi-Fi adapter, then choose **Pair a GamePad**.
    Barista asks for administrator access to set up USB sharing.
 

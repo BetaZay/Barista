@@ -9,6 +9,25 @@ import sys
 import time
 
 
+def service_status():
+    reply = subprocess.check_output([
+        "busctl", "--system", "--json=short", "call", "org.barista.Service1",
+        "/org/barista/Service1", "org.barista.Service1", "GetStatus"
+    ], timeout=15)
+    return {name: item["data"] for name, item in json.loads(reply)["data"][0].items()}
+
+
+def verify_runtime(version):
+    status = service_status()
+    expected = {"engineInstalled": True, "hostapdInstalled": True}
+    if version:
+        expected["serviceVersion"] = version.split("-")[0]
+    for name, wanted in expected.items():
+        if status.get(name) != wanted:
+            observed = {key: status.get(key) for key in expected}
+            raise RuntimeError(f"Barista guest health check expected {expected!r}, got {observed!r}")
+
+
 def status_probe():
     with open("/dev/virtio-ports/org.barista.status.1", "r+b", buffering=0) as channel:
         channel.write(b'{"version":1,"ready":true}\n')
@@ -19,13 +38,8 @@ def status_probe():
         if (request.get("version") != 1 or request.get("method") != "GetStatus"
                 or not re.fullmatch("[0-9a-f]{32}", request.get("id", ""))):
             raise ValueError("invalid status request")
-        bus = subprocess.run(
-            ["busctl", "--system", "--json=short", "call", "org.barista.Service1",
-             "/org/barista/Service1", "org.barista.Service1", "GetStatus"],
-            capture_output=True, check=True, timeout=15,
-        )
-        fields = json.loads(bus.stdout)["data"][0]
-        response = {name: fields[name]["data"] for name in
+        fields = service_status()
+        response = {name: fields[name] for name in
                     ("apiVersion", "serviceVersion", "phase", "running", "connected")}
         response.update(version=1, id=request["id"])
         channel.write(json.dumps(response).encode() + b"\n")
@@ -217,6 +231,8 @@ if __name__ == "__main__":
         finally:
             if heartbeat is not None:
                 heartbeat.terminate()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--verify-runtime":
+        verify_runtime(sys.argv[2])
     elif sys.argv[1:] == ["--kernel-heartbeat"]:
         kernel_heartbeat()
     else:

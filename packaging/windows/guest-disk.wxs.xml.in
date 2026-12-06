@@ -6,8 +6,10 @@
             <RemoveFile Id="BaristaProvisionedGuest" Name="guest-@backend_id@.qcow2" On="uninstall"/>
             @migrate_legacy_disks@
         </Component>
+        @environment_component@
     </CPackWiXFragment>
     <CPackWiXFragment Id="#PRODUCTFEATURE">
         <ComponentRef Id="BaristaGuestDisk"/>
+        @environment_ref@
     </CPackWiXFragment>
 </CPackWiXPatch>

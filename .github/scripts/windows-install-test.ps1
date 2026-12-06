@@ -18,8 +18,8 @@ function Invoke-Installer([string]$action, [string]$package, [string]$log, [int[
     if ($process.ExitCode -notin $expected) { throw "Windows Installer returned $($process.ExitCode); see $log" }
 }
 # Give an actual copy of the production MSI a distinct identity in the same upgrade family.
-# Both products deliberately have the same version and identical backend component.
-function New-UpgradeFixture([string]$path, [switch]$FailAfterRemoval) {
+# An alternate backend fixture gives only its generated runtime disk an older identity.
+function New-UpgradeFixture([string]$path, [switch]$FailAfterRemoval, [string]$OlderBackend) {
     [IO.File]::Copy($OnlineMsi, $path)
     $installer = New-Object -ComObject WindowsInstaller.Installer
     $db = $installer.OpenDatabase($path, 1)
@@ -27,6 +27,13 @@ function New-UpgradeFixture([string]$path, [switch]$FailAfterRemoval) {
     $package = [guid]::NewGuid().ToString('B').ToUpperInvariant()
     try {
         $queries = @("UPDATE ``Property`` SET ``Value``='$product' WHERE ``Property``='ProductCode'")
+        if ($OlderBackend) {
+            if ($OlderBackend -cnotmatch '^[0-9a-f]{64}$') { throw 'Expected a backend digest for the MSI fixture' }
+            $guid = [guid]::NewGuid().ToString('B').ToUpperInvariant()
+            $queries += "UPDATE ``Component`` SET ``ComponentId``='$guid' WHERE ``Component``='BaristaGuestDisk'"
+            $queries += "UPDATE ``Registry`` SET ``Name``='$OlderBackend' WHERE ``Registry``='BaristaGuestRegistration'"
+            $queries += "UPDATE ``RemoveFile`` SET ``FileName``='OLDGUEST.QCW|guest-$OlderBackend.qcow2' WHERE ``FileKey``='BaristaProvisionedGuest'"
+        }
         if ($FailAfterRemoval) {
             $view = $db.OpenView('SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action`=''RemoveExistingProducts''')
             [void]$view.Execute()
@@ -99,16 +106,39 @@ $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $profileDir = "$env:windir/ServiceProfiles/LocalService/AppData/Local/barista-host/users/$sid"
 $profileMarker = Join-Path $profileDir ('uninstall-check-' + [guid]::NewGuid().ToString('N'))
 $previous = Join-Path $out 'windows-install-previous.msi'
+$older = Join-Path $out 'windows-install-older-backend.msi'
 $failing = Join-Path $out 'windows-install-failing.msi'
 try {
     New-UpgradeFixture $previous
     New-UpgradeFixture $failing -FailAfterRemoval
+    $olderBackend = 'a' * 64
+    New-UpgradeFixture $older -OlderBackend $olderBackend
+    Invoke-Installer '/i' $older 'windows-install-older-backend.log' -InstallRoot $customRoot
+    $installed = $older
+    $olderArp = Assert-RemovalRegistration $older
+    $recipe = Get-Content -Raw -LiteralPath "$runtime/provision/recipe.json" | ConvertFrom-Json
+    if (Get-ChildItem -LiteralPath $runtime -Filter '*.qcow2') { throw 'Fresh online setup already contains a guest' }
+    if ($recipe.environmentId) {
+        $environment = "$runtime/environment-$($recipe.environmentId).qcow2"
+        [IO.File]::WriteAllText($environment, 'reusable Ubuntu environment')
+    }
+    $olderGuest = "$runtime/guest-$olderBackend.qcow2"
+    [IO.File]::WriteAllText($olderGuest, 'old backend')
+    Invoke-Installer '/i' $failing 'windows-install-backend-rollback.log' @(1603)
+    if ((Assert-RemovalRegistration $older) -cne $olderArp -or
+        [IO.File]::ReadAllText($olderGuest) -cne 'old backend' -or
+        ($environment -and [IO.File]::ReadAllText($environment) -cne 'reusable Ubuntu environment')) {
+        throw 'Backend upgrade rollback failed to restore the previous runtime and environment'
+    }
     Invoke-Installer '/i' $previous 'windows-install-previous.log' -InstallRoot $customRoot
     $installed = $previous
+    if ((Test-Path -LiteralPath $olderArp) -or (Test-Path -LiteralPath $olderGuest) -or
+        ($environment -and [IO.File]::ReadAllText($environment) -cne 'reusable Ubuntu environment')) {
+        throw 'A backend upgrade must retire the previous runtime and retain its shared environment'
+    }
     $previousArp = Assert-RemovalRegistration $previous
     $previousRecipe = Get-Content -Raw -LiteralPath "$runtime/provision/recipe.json" | ConvertFrom-Json
     $generated = "$runtime/guest-$($previousRecipe.backendId).qcow2"
-    if (Get-ChildItem -LiteralPath $runtime -Filter '*.qcow2') { throw 'Fresh online setup already contains a guest' }
     [IO.File]::WriteAllText($generated, 'existing Linux environment')
     Invoke-Installer '/i' $failing 'windows-install-rollback.log' @(1603)
     if ((Assert-RemovalRegistration $previous) -cne $previousArp -or
@@ -128,6 +158,10 @@ try {
         throw 'The MSI upgrade must replace the previous host and reuse its guest at its original location'
     }
     [IO.File]::Delete($generated)
+    if ($environment) {
+        if ([IO.File]::ReadAllText($environment) -cne 'reusable Ubuntu environment') { throw 'Frontend upgrade lost its environment' }
+        [IO.File]::Delete($environment)
+    }
     [void][IO.Directory]::CreateDirectory($profileDir)
     [IO.File]::WriteAllText($profileMarker, 'saved user profile')
     $onlineArp = Assert-RemovalRegistration $OnlineMsi
@@ -166,6 +200,7 @@ try {
     } else {
         Write-Host 'WHPX unavailable. Checking MSI cleanup with a fixture disk.'
         [IO.File]::WriteAllText($generated, 'test')
+        if ($environment) { [IO.File]::WriteAllText($environment, 'test') }
     }
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
     Invoke-Setup '--uninstall-only'
@@ -177,6 +212,10 @@ try {
     $runtime = "$env:ProgramFiles/Barista/runtime"
     $generated = "$runtime/guest-$($recipe.backendId).qcow2"
     [IO.File]::WriteAllText($generated, 'test')
+    if ($recipe.environmentId) { [IO.File]::WriteAllText("$runtime/environment-$($recipe.environmentId).qcow2", 'test') }
+    [IO.File]::WriteAllText("$runtime/backend-candidate.qcow2", 'test')
+    [IO.File]::WriteAllText("$runtime/provision/update-console.log", 'test')
+    [IO.File]::WriteAllText("$runtime/provision/update-result.txt", 'test')
     [IO.File]::WriteAllText("$runtime/provision/download.partial", 'test')
     Invoke-Installer '/x' $OnlineMsi 'windows-install-remove.log'
     $installed = $null
@@ -186,6 +225,7 @@ try {
     if ($installed) { Invoke-Installer '/x' $installed 'windows-install-remove.log' }
     [IO.File]::Delete($profileMarker)
     [IO.File]::Delete($previous)
+    [IO.File]::Delete($older)
     [IO.File]::Delete($failing)
 }
 if (Get-Service -Name Barista -ErrorAction SilentlyContinue) { throw 'Windows Installer left the service registered' }

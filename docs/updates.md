@@ -19,10 +19,13 @@ and checks the installer checksum. When ready, end any GamePad session and
 choose **Close Barista and install**. Windows Installer upgrades the app and
 service. Barista reopens after a successful upgrade.
 
-Windows releases provide `BaristaSetup.exe`. Updates to the Windows app or
-installer reuse the existing Linux environment when its backend matches.
-Barista offers to download and create the environment when its disk is missing
-or the update requires different Linux software, drivers or Ubuntu image.
+Windows releases provide `BaristaSetup.exe`. Windows-only updates reuse the
+installed guest immediately. When the Linux backend changes, Barista opens the
+existing environment, applies the package included in the installer to a new
+writable layer, and starts the updated service offline to verify it.
+Barista offers **Download and create** for first setup, for the one-time
+transition from older single-disk installations, and when the required Linux
+environment changes (for example, a new Ubuntu image or driver snapshot).
 Settings and saved GamePad pairings survive the upgrade. If you used an older
 offline MSI and its updater expects another MSI, run `BaristaSetup.exe` from
 the new release once. Subsequent updates use the online installer.

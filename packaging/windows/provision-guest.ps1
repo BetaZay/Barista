@@ -145,7 +145,7 @@ namespace Barista {
 }
 
 function Invoke-SetupTool([string]$Executable, [string[]]$Arguments, [int]$Timeout, [string]$Status,
-        [scriptblock]$Poll, [switch]$ImageProgress) {
+        [scriptblock]$Poll, [switch]$ImageProgress, [string]$Directory = $WorkDir) {
     # All arguments are constants or validated paths/URLs; no interpolated shell commands.
     $quoted = foreach ($arg in $Arguments) {
         if ($arg.Contains('"')) { throw 'Invalid quote in tool argument.' }
@@ -155,7 +155,7 @@ function Invoke-SetupTool([string]$Executable, [string[]]$Arguments, [int]$Timeo
     $start = $process.StartInfo
     $start.FileName = $Executable
     $start.Arguments = $quoted -join ' '
-    $start.WorkingDirectory = $WorkDir
+    $start.WorkingDirectory = $Directory
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -249,7 +249,7 @@ function Get-VerifiedBase([string]$Url, [string]$Hash, [long]$BaseBytes) {
     } finally { [IO.File]::Delete($partial) }
 }
 
-function Start-ProvisionBoot([string]$Stage, [string]$SeedName) {
+function Start-ProvisionBoot([string]$Stage, [string]$SeedName, [string]$Disk = 'overlay.qcow2', [string]$ExpectedVersion) {
     $serial = "$Stage-result.txt"
     $report = Join-Path $WorkDir $serial
     [IO.File]::Delete($report)
@@ -257,7 +257,7 @@ function Start-ProvisionBoot([string]$Stage, [string]$SeedName) {
     [IO.File]::Delete($console)
     $poll = $null
     $arguments = @('-L', (Join-Path $QemuDir 'share'), '-accel', 'whpx', '-m', '3072', '-smp', '2', '-display', 'none',
-        '-monitor', 'none', '-no-reboot', '-drive', 'file=overlay.qcow2,if=virtio,format=qcow2,discard=unmap',
+        '-monitor', 'none', '-no-reboot', '-drive', "file=$Disk,if=virtio,format=qcow2,discard=unmap",
         '-serial', "file:$Stage-console.log", '-serial', "file:$serial")
     if ($Stage -eq 'prepare') {
         $arguments += @('-drive', "file=$SeedName,media=cdrom,readonly=on", '-nic', 'user,model=virtio-net-pci')
@@ -265,17 +265,58 @@ function Start-ProvisionBoot([string]$Stage, [string]$SeedName) {
         $status = 'Starting Ubuntu to install Barista and the Wi-Fi drivers'
         $guestProgress = New-GuestProgress
         $poll = { Read-GuestProgress $console $guestProgress }
+    } elseif ($Stage -eq 'update') {
+        $arguments += @('-drive', "file=$SeedName,media=cdrom,readonly=on", '-nic', 'none',
+            '-fw_cfg', 'name=opt/barista/update,string=1')
+        $timeout = 900
+        $status = 'Applying the bundled Barista backend offline'
     } else {
         $arguments += @('-nic', 'none')
         $timeout = 900
         $status = 'Starting the Linux service offline to verify it'
     }
     if ($Stage -eq 'prepare') { Write-SetupProgress 2 'Starting Ubuntu for the first time.' }
+    elseif ($Stage -eq 'update') { Write-SetupProgress 2 'Installing the bundled Barista backend.' }
     else { Write-SetupProgress 3 'Checking that the Linux service starts offline.' }
     $null = Invoke-SetupTool $Qemu $arguments $timeout $status $poll
-    if (![IO.File]::Exists($report) -or [IO.File]::ReadAllLines($report) -cnotcontains "BARISTA $Stage OK") {
+    $lines = if ([IO.File]::Exists($report)) { [IO.File]::ReadAllLines($report) }
+    if ($lines -cnotcontains "BARISTA $Stage OK") {
         throw "The Linux guest failed its $Stage check. See $(Join-Path $WorkDir "$Stage-console.log")."
     }
+    if ($ExpectedVersion -and $lines -cnotcontains "barista`t$ExpectedVersion") {
+        throw "The Linux guest did not report the expected Barista package $ExpectedVersion."
+    }
+}
+
+function Confirm-GuestDisk([string]$Disk, [string]$BackingName) {
+    $info = Invoke-SetupTool $imageTool @('info', '-f', 'qcow2', '--output=json', $Disk) 120 'Reading the saved disk' | ConvertFrom-Json
+    if ($info.format -ne 'qcow2' -or $info.'format-specific'.data.'data-file') { throw 'Invalid Linux disk format.' }
+    if ($BackingName) {
+        # An absolute Disk path lets QEMU resolve the relative reference against its actual parent.
+        $expected = Join-Path ([IO.Path]::GetDirectoryName($Disk)) $BackingName
+        if ($info.'backing-filename' -cne $BackingName -or $info.'backing-filename-format' -ne 'qcow2' -or
+                !$info.'full-backing-filename' -or [IO.Path]::GetFullPath($info.'full-backing-filename') -ine $expected) {
+            throw 'The backend disk does not reference its expected environment.'
+        }
+    } elseif ($info.'backing-filename') { throw 'QEMU did not produce a standalone Linux disk.' }
+    $null = Invoke-SetupTool $imageTool @('check', '-q', '-f', 'qcow2', $Disk) 900 'Checking the saved disk'
+}
+
+function New-FullGuest([string]$Destination, [string]$ExpectedVersion) {
+    $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($WorkDir))
+    if ($volume.AvailableFreeSpace -lt 7GB) { throw 'Free at least 7 GiB on the Barista installation drive and retry setup.' }
+    Get-VerifiedBase $recipe.baseUrl $recipe.baseSha256 $recipe.baseBytes
+    Write-SetupProgress 2 'Creating the virtual disk.'
+    $null = Invoke-SetupTool $imageTool @('create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', 'ubuntu.img', 'overlay.qcow2', '16G') 120 'Creating the Linux disk'
+    Start-ProvisionBoot 'prepare' $seedName
+    Start-ProvisionBoot 'check' -ExpectedVersion $ExpectedVersion
+    Write-SetupProgress 3 'Saving the Linux disk.'
+    $null = Invoke-SetupTool $imageTool @('convert', '-p', '-c', '-f', 'qcow2', '-O', 'qcow2', 'overlay.qcow2', 'candidate.qcow2') 1800 'Saving the Linux environment' -ImageProgress
+    Write-SetupProgress 3 'Checking the saved Linux disk.'
+    Confirm-GuestDisk $candidate
+    Test-Cancellation
+    [IO.File]::Move($candidate, $Destination)
+    [IO.File]::Delete((Join-Path $WorkDir 'ubuntu.img'))
 }
 
 function Install-BaristaGuest([string]$WorkDir) {
@@ -299,42 +340,63 @@ function Install-BaristaGuest([string]$WorkDir) {
         }
     }
     $final = Join-Path $runtime "guest-$backendId.qcow2"
-    $base = Join-Path $WorkDir 'ubuntu.img'
+    $environment = $null
+    if ($null -ne $recipe.PSObject.Properties['environmentId']) {
+        if (!$recipe.backendId -or $recipe.environmentId -isnot [string] -or
+                $recipe.environmentId -cnotmatch '\A[0-9a-f]{64}\z' -or
+                $recipe.packageVersion -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\z') {
+            throw 'Invalid Linux environment identity or package version. Repair the Barista installation.'
+        }
+        $environmentName = "environment-$($recipe.environmentId).qcow2"
+        $environment = Join-Path $runtime $environmentName
+    }
     $overlay = Join-Path $WorkDir 'overlay.qcow2'
     $candidate = Join-Path $WorkDir 'candidate.qcow2'
+    $backendCandidate = Join-Path $runtime 'backend-candidate.qcow2'
     $lock = Open-BuildLock (Join-Path $WorkDir 'build.lock')
     try {
-        if ([IO.File]::Exists($final)) { Write-SetupProgress 3 'The Linux environment is ready.'; return }
-        Write-SetupProgress 1 'Looking for a saved Ubuntu download.'
+        $reuseEnvironment = $environment -and [IO.File]::Exists($environment)
+        if ([IO.File]::Exists($final) -and (!$environment -or $reuseEnvironment)) {
+            Write-SetupProgress 3 'The Linux environment is ready.'
+            return
+        }
+        if ($reuseEnvironment) { Write-SetupProgress 1 'Reusing the installed Linux environment.' }
+        else { Write-SetupProgress 1 'Looking for a saved Ubuntu download.' }
         if (!(Test-MatchingHash (Join-Path $WorkDir $seedName) $recipe.seedSha256)) {
             throw 'The Barista seed failed SHA-256 verification. Repair the Barista installation.'
         }
         if (![IO.File]::Exists($imageTool) -or ![IO.File]::Exists($Qemu)) { throw 'Repair Barista to restore the bundled QEMU tools.' }
         [IO.File]::Delete($overlay)
         [IO.File]::Delete($candidate)
-        $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($WorkDir))
-        if ($volume.AvailableFreeSpace -lt 7GB) { throw 'Free at least 7 GiB on the Barista installation drive and retry setup.' }
+        [IO.File]::Delete($backendCandidate)
         $JobHandle = New-ChildJob
         try {
-            Get-VerifiedBase $recipe.baseUrl $recipe.baseSha256 $recipe.baseBytes
-            Write-SetupProgress 2 'Creating the virtual disk.'
-            $null = Invoke-SetupTool $imageTool @('create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', 'ubuntu.img', 'overlay.qcow2', '16G') 120 'Creating the Linux disk'
-            Start-ProvisionBoot 'prepare' $seedName
-            Start-ProvisionBoot 'check'
-            Write-SetupProgress 3 'Saving the Linux disk.'
-            $null = Invoke-SetupTool $imageTool @('convert', '-p', '-c', '-f', 'qcow2', '-O', 'qcow2', 'overlay.qcow2', 'candidate.qcow2') 1800 'Saving the Linux environment' -ImageProgress
-            $info = Invoke-SetupTool $imageTool @('info', '--output=json', 'candidate.qcow2') 120 'Reading the saved disk' | ConvertFrom-Json
-            if ($info.format -ne 'qcow2' -or $info.'backing-filename' -or $info.'format-specific'.data.'data-file') { throw 'QEMU did not produce a standalone Linux disk.' }
-            Write-SetupProgress 3 'Checking the saved Linux disk.'
-            $null = Invoke-SetupTool $imageTool @('check', '-q', '-f', 'qcow2', 'candidate.qcow2') 900 'Checking the saved disk'
-            Test-Cancellation
-            [IO.File]::Move($candidate, $final)
-            [IO.File]::Delete($base)
+            if (!$environment) {
+                New-FullGuest $final
+            } else {
+                if ($reuseEnvironment) {
+                    Confirm-GuestDisk $environment
+                } else {
+                    # An orphaned overlay cannot be paired with a newly built base, even for the same recipe.
+                    [IO.File]::Delete($final)
+                    New-FullGuest $environment $recipe.packageVersion
+                }
+                $null = Invoke-SetupTool $imageTool @('create', '-q', '-f', 'qcow2', '-F', 'qcow2',
+                    '-b', $environmentName, 'backend-candidate.qcow2') 120 'Creating the backend disk' -Directory $runtime
+                if ($reuseEnvironment) {
+                    Start-ProvisionBoot 'update' $seedName '../backend-candidate.qcow2'
+                    Start-ProvisionBoot 'check' -Disk '../backend-candidate.qcow2' -ExpectedVersion $recipe.packageVersion
+                }
+                Confirm-GuestDisk $backendCandidate $environmentName
+                Test-Cancellation
+                [IO.File]::Move($backendCandidate, $final)
+            }
             Write-SetupProgress 3 'The Linux environment is ready.'
         } finally {
             $JobHandle.Dispose()
             [IO.File]::Delete($candidate)
             [IO.File]::Delete($overlay)
+            [IO.File]::Delete($backendCandidate)
         }
     } finally { $lock.Dispose() }
 }

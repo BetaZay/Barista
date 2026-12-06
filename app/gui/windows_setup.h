@@ -61,5 +61,6 @@ private:
     QTemporaryDir m_temp;
     QString m_cancelFile;
     bool m_busy = false;
+    bool m_updatingBackend = false;
 };
 }
