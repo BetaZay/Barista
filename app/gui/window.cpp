@@ -2012,6 +2012,7 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
 {
     const auto previousPhase = m_lastStatus.phase;
     const bool previousRunning = m_lastStatus.running;
+    const bool previouslyConnected = m_lastStatus.gamePadConnected;
     m_lastStatus = status;
     if (status.running && status.mode && Mode() != *status.mode) {
         // Show the mode the running session actually uses, e.g. after reopening Barista.
@@ -2402,18 +2403,23 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     for (auto* option : {m_screenMode,m_controllerMode,m_desktopMode,m_gameMirroringMode}) option->setEnabled(!modeLocked);
     m_modeHint->setText(modeLocked ? "Disconnect to change mode" : QString());
     const bool desktopOwned = running && owned && barista::api::IsMirroringMode(sessionMode);
+    m_desktop->SetGamePadConnected(connected);
     m_desktopChoose->setEnabled(desktopOwned && connected && !busy);
     m_desktopStop->setEnabled(desktopOwned && m_desktop->Requested());
     m_desktopKeyboard->setEnabled(desktopOwned && connected && m_desktop->KeyboardAvailable());
-    if (!desktopOwned || !connected) {
+    if (!desktopOwned) {
         if (m_desktop->Requested()) m_desktop->Stop();
+        m_desktopStatus->setText("Sharing starts when you connect in this mode.");
+        m_desktopAttempted = false;
+    } else if (!connected) {
         const bool portalSharing = DesktopUsesPortal(QGuiApplication::platformName(), qEnvironmentVariable("XDG_SESSION_TYPE"));
-        m_desktopStatus->setText(desktopOwned
-            ? portalSharing ? "Turn on your GamePad. The sharing picker opens when it connects." : "Waiting for your GamePad."
-            : "Sharing starts when you connect in this mode.");
-        if (!desktopOwned) m_desktopAttempted = false;
+        m_desktopStatus->setText(m_desktop->Requested()
+            ? "GamePad connection lost. Screen sharing is retained and will resume when it reconnects."
+            : portalSharing ? "Turn on your GamePad. The sharing picker opens when it connects." : "Waiting for your GamePad.");
     } else if (!m_smokeTest && !m_desktopAttempted) {
         StartDesktopSharing();
+    } else if (m_desktop->Requested() && !previouslyConnected) {
+        m_desktopStatus->setText("GamePad reconnected. Screen sharing resumed.");
     }
     m_country->setEnabled(!running && !busy);
 
