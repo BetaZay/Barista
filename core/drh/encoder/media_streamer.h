@@ -27,7 +27,7 @@ public:
 
 	bool start(std::string& error);
 	void stop();
-	bool running() const { return m_running.load(); }
+	bool running() const { return m_running.load() && !m_stop.load(); }
 	static bool protocol_self_test(std::string& error);
 	// Offline diagnostic: one IDR/P byte + I420 frame in, five length-prefixed DRH chunks out.
 	static bool reencode_replay(std::istream& input, std::ostream& output, std::string& error);
