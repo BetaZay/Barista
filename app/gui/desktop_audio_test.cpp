@@ -15,7 +15,7 @@ int main(int argc, char** argv)
         {
             DesktopAudioCapture capture;
             std::string error;
-            Check(capture.Start(error), error.c_str());
+            if (!capture.Start(error)) throw std::runtime_error(error);
             size_t samples = 0, nonzero = 0;
             for (int i = 0; i < 250; ++i)
             {
@@ -37,6 +37,10 @@ int main(int argc, char** argv)
         buffer.Push(bytes, 0, 8, 4);
         Check(buffer.Take() == std::vector<int16_t>({-32768, 32767, 4660, -2}), "signed little endian stereo");
         Check(buffer.Take().empty(), "drain consumes samples");
+        buffer.Push(bytes, 0, 4, 4);
+        Check(buffer.Take(false).empty(), "disconnected drain discards pending audio");
+        buffer.Push(bytes, 4, 4, 4);
+        Check(buffer.Take() == std::vector<int16_t>({4660, -2}), "only new audio is delivered after reconnect");
         buffer.Push(bytes, 4, 8, 0);
         Check(buffer.Take() == std::vector<int16_t>({4660, -2, -32768, 32767}), "wrapped chunk and implicit stride");
         buffer.Push(bytes, 0, 7, 4);

@@ -168,14 +168,12 @@ UTF-8 results, initial text, length limits and password masking.
 
 ![GamePad keyboard in the custom Home Menu style](screenshots/gamepad-keyboard.png)
 
-
-
 On Wayland, enable **Touchscreen as mouse** before choosing a screen to request
 pointer permission from the RemoteDesktop portal. Tap the GamePad to left-click,
 or hold and move to drag. Choose the desired monitor in Barista and approve it
 in the system picker; if the picker returns several monitors, Barista selects
 the matching stream rather than showing the whole desktop. Re-select the source
-after changing this option. Touch input follows the shared image, including
+after enabling this option. Turning it off releases the pointer immediately. Touch input follows the shared image, including
 letterboxing and logical monitor coordinates on scaled desktops. Gestures that
 start in a black bar are ignored until lifted.
 
@@ -196,8 +194,7 @@ or mute the PC output. Start sharing to begin audio capture; stopping sharing
 also stops audio. Video continues if system audio is unavailable. Toggle the
 checkbox to retry after an audio-server failure. The capture queue is capped at
 100 ms, in addition to the existing bounded AppHook queue. Other platforms do
-not currently provide desktop audio capture. Touch mouse input outside the
-keyboard is not implemented.
+not currently provide desktop audio capture.
 
 ![Optional system audio with desktop sharing](screenshots/desktop-system-audio.png)
 

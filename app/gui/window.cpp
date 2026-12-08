@@ -701,10 +701,11 @@ Window::Window(bool smokeTest)
     m_touchMouse->setObjectName("desktopTouchMouseCheck");
     m_touchMouse->setChecked(!smokeTest && QSettings().value("desktop/touchMouse", false).toBool());
     m_touchMouse->setVisible(portalSharing);
-    m_touchMouse->setToolTip("Tap to click; hold and move to drag. Requires mouse control permission when choosing a screen. Re-select the source after changing this setting.");
+    m_touchMouse->setToolTip("Tap to click or hold and move to drag. Choose the screen again to enable pointer control. Turning this off releases the pointer immediately.");
     sharing->addWidget(m_touchMouse);
     connect(m_touchMouse, &QCheckBox::toggled, this, [this, portalSharing](bool enabled) {
         if (!m_smokeTest) QSettings().setValue("desktop/touchMouse", enabled);
+        if (!enabled) m_desktop->SetTouchMouse(false);
         m_desktopSource->setVisible(!portalSharing || enabled);
         RefreshDesktopSources();
     });

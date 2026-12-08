@@ -24,15 +24,18 @@ int main()
     check(!barista::DecodeTouch({}).pressed);
     check(!raw(2048, 2048, false).pressed);
     const auto middle = raw(2048, 2048, true);
-    check(middle.pressed && middle.x >= 430 && middle.x <= 440 && middle.y >= 240 && middle.y <= 250);
+    check(middle.pressed && middle.x == 429 && middle.y == 246);
     auto corner = raw(0, 4095, true);
     check(corner.x == 0 && corner.y == 0);
     corner = raw(4095, 0, true);
-    check(corner.x == 863 && corner.y == 479);
+    check(corner.x == 853 && corner.y == 479);
     barista::TouchMouseMapper mapper;
-    auto mapped = mapper.Map({true, 427, 240}, 187, 0, 480, 480); // Square source, side bars.
+    auto mapped = mapper.Map(corner, 0, 0, 854, 480);
+    check(mapped.pressed && mapped.x == 1 && mapped.y == 1); // A tap starting on the last visible column.
+    mapper.Reset();
+    mapped = mapper.Map({true, 427, 240}, 187, 0, 480, 480); // Square source, side bars.
     check(mapped.pressed && std::abs(mapped.x - .501) < .002 && std::abs(mapped.y - .501) < .002);
-    mapped = mapper.Map({true, 863, 479}, 187, 0, 480, 480); // Drag clamps at source boundary.
+    mapped = mapper.Map({true, 853, 479}, 187, 0, 480, 480); // Drag clamps at source boundary.
     check(mapped.pressed && mapped.x == 1 && mapped.y == 1);
     check(!mapper.Map({}, 187, 0, 480, 480).pressed); // Lift/stale input releases the drag.
     check(!mapper.Map({true, 0, 240}, 187, 0, 480, 480).pressed);

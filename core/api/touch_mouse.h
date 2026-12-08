@@ -8,7 +8,7 @@ namespace barista
 struct TouchContact
 {
     bool pressed = false;
-    int x = 0, y = 0; // Encoded 864 x 480 GamePad image coordinates.
+    int x = 0, y = 0; // Visible 854 x 480 GamePad touch coordinates.
 };
 
 inline TouchContact DecodeTouch(std::span<const uint8_t> report)
@@ -26,7 +26,7 @@ inline TouchContact DecodeTouch(std::span<const uint8_t> report)
     // Same pre-UIC calibration used by the existing GamePad home menu.
     x = 20 + (x / 10 - 195) * 814 / 3682;
     y = 20 + (y / 10 - 3818) * 440 / -3445;
-    return {true, std::clamp(x, 0, 853) * 863 / 853, std::clamp(y, 0, 479)};
+    return {true, std::clamp(x, 0, 853), std::clamp(y, 0, 479)};
 }
 
 struct TouchMouseState

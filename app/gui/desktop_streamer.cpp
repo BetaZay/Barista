@@ -131,10 +131,7 @@ void DesktopStreamer::Receive(const QImage& image)
                         contentSize.width(), contentSize.height());
     if (content != m_content)
     {
-        m_touchMapper.Reset();
-#ifdef BARISTA_PORTAL_CAPTURE
-        if (m_portal) m_portal->TouchPointer(false);
-#endif
+        ReleaseTouchPointer();
         m_content = content;
     }
     m_rgb.resize(864 * 480 * 3);
@@ -155,18 +152,26 @@ void DesktopStreamer::ShowKeyboard()
     if (m_hook->request_keyboard(request))
     {
         m_keyboardId = request.id;
-        m_touchMapper.Reset();
-#ifdef BARISTA_PORTAL_CAPTURE
-        if (m_portal) m_portal->TouchPointer(false);
-#endif
+        ReleaseTouchPointer();
     }
+}
+void DesktopStreamer::SetTouchMouse(bool enabled)
+{
+    m_touchMouse = enabled;
+    if (!enabled) ReleaseTouchPointer();
+}
+void DesktopStreamer::ReleaseTouchPointer()
+{
+    m_touchMapper.Reset();
+#ifdef BARISTA_PORTAL_CAPTURE
+    if (m_portal) m_portal->TouchPointer(false);
+#endif
 }
 void DesktopStreamer::SetSystemAudio(bool enabled)
 {
     m_systemAudio = enabled;
     m_audio.Stop();
     m_audioAttempted = false;
-    m_audioError.clear();
     m_audioHasFrames = false;
     if (m_requested && !m_rgb.empty())
     {
@@ -174,17 +179,23 @@ void DesktopStreamer::SetSystemAudio(bool enabled)
         StartAudio();
     }
 }
+void DesktopStreamer::SetGamePadConnected(bool connected)
+{
+    if (m_gamePadConnected == connected) return;
+    // Drop samples captured between the previous tick and the connection change.
+    m_audio.Take(false);
+    m_audioHasFrames = false;
+    m_gamePadConnected = connected;
+}
 void DesktopStreamer::StartAudio()
 {
     if (!m_systemAudio || m_audioAttempted) return;
     m_audioAttempted = true;
-    m_audioStartedAt = m_captureClock.elapsed();
     std::string error;
-    if (!m_audio.Start(error))
-    {
-        m_audioError = QString::fromStdString(error);
-        emit Status("Video sharing active; system audio unavailable: " + m_audioError);
-    }
+    if (m_audio.Start(error))
+        emit Status("Desktop sharing active. Waiting for system audio.");
+    else
+        emit Status("System audio unavailable. " + QString::fromStdString(error));
 }
 void DesktopStreamer::Tick()
 {
@@ -218,22 +229,21 @@ void DesktopStreamer::Tick()
     m_hook->set_active(active);
     if (active)
         m_hook->submit_rgb(m_rgb, 864, 480);
-    const auto audio = m_audio.Take();
-    if (!audio.empty() && !m_audioHasFrames)
+    const auto audio = m_audio.Take(active && m_gamePadConnected);
+    if (!audio.empty())
     {
-        m_audioHasFrames = true;
-        emit Status("Desktop sharing active with system audio.");
+        m_hook->submit_pcm(audio);
+        if (!m_audioHasFrames)
+        {
+            m_audioHasFrames = true;
+            emit Status("Desktop sharing active with system audio.");
+        }
     }
-    if (active && !audio.empty()) m_hook->submit_pcm(audio);
-    auto audioError = m_audio.Error();
-    if (m_systemAudio && m_audioAttempted && !m_audioHasFrames && m_audioError.isEmpty() &&
-        m_captureClock.elapsed() - m_audioStartedAt > 5000)
-        audioError = "No system audio output is available. Toggle Share system audio to retry.";
+    const auto audioError = m_audio.Error();
     if (!audioError.empty())
     {
-        m_audioError = QString::fromStdString(audioError);
         m_audio.Stop();
-        emit Status("Video sharing active; system audio unavailable: " + m_audioError);
+        emit Status("System audio unavailable. " + QString::fromStdString(audioError));
     }
     std::array<uint8_t, 128> report{};
     barista::GamePadMotion motion;
@@ -261,10 +271,7 @@ void DesktopStreamer::Tick()
     else
     {
         m_previousButtons = 0;
-        m_touchMapper.Reset();
-#ifdef BARISTA_PORTAL_CAPTURE
-        if (m_portal) m_portal->TouchPointer(false);
-#endif
+        ReleaseTouchPointer();
         emit Input({}); // Release held mouse/keyboard state when pad/bridge disconnects.
     }
     barista::api::KeyboardResult result;
@@ -284,7 +291,6 @@ void DesktopStreamer::Stop()
     m_content = {};
     m_audio.Stop();
     m_audioAttempted = false;
-    m_audioError.clear();
     m_audioHasFrames = false;
     m_previousButtons = m_keyboardId = 0;
     m_timer.stop();

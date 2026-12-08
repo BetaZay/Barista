@@ -30,8 +30,8 @@ public:
     void Stop();
     void SetSystemAudio(bool enabled);
     void ShowKeyboard();
-    void SetGamePadConnected(bool connected) { m_gamePadConnected = connected; }
-    void SetTouchMouse(bool enabled) { m_touchMouse = enabled; }
+    void SetGamePadConnected(bool connected);
+    void SetTouchMouse(bool enabled);
     bool Requested() const
     {
         return m_requested;
@@ -49,11 +49,10 @@ signals:
 private:
     void Receive(const QImage& image);
     void Tick();
+    void ReleaseTouchPointer();
     void StartAudio();
     DesktopAudioCapture m_audio;
     bool m_systemAudio = false, m_audioAttempted = false, m_audioHasFrames = false;
-    qint64 m_audioStartedAt = 0;
-    QString m_audioError;
     bool m_requested = false;
     bool m_desktopControls = true;
     bool m_gamePadConnected = true;

@@ -275,10 +275,15 @@ int main(int argc, char **argv)
         if (std::abs(pointer.x - expectedX) > .01 || std::abs(pointer.y - expectedY) > .01) return false;
         capture.TouchPointer(true, .5, .5);
         if (!until([&] { return pointer.moves == moves + 2; }) || pointer.presses != presses + 1) return false;
+        capture.TouchPointer(false); // Disabling touch releases the drag while the capture stays open.
+        if (!until([&] { return pointer.releases == releases + 1; }) || pointer.closes != closes) return false;
+        capture.TouchPointer(false);
+        capture.TouchPointer(true, .5, .5);
+        if (!until([&] { return pointer.presses == presses + 2; }) || pointer.releases != releases + 1) return false;
         capture.Stop(); // Release the outstanding drag before closing the session.
-        if (!until([&] { return pointer.releases == releases + 1 && pointer.closes == closes + 1; })) return false;
+        if (!until([&] { return pointer.releases == releases + 2 && pointer.closes == closes + 1; })) return false;
         capture.TouchPointer(true, .1, .1); wait(20);
-        return pointer.moves == moves + 2 && pointer.valid;
+        return pointer.moves == moves + 3 && pointer.valid;
     };
     if (!trial("screen-right", {}, 319.75, 539.25)) return 5;
     // Legacy KDE metadata: no mapping ID; negative coordinates and a 2x-scaled

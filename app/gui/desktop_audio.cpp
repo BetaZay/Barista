@@ -29,8 +29,13 @@ void DesktopAudioBuffer::Push(std::span<const uint8_t> bytes, size_t offset, siz
         m_samples[(m_head + m_count++) % Capacity] = static_cast<int16_t>(sample);
     }
 }
-std::vector<int16_t> DesktopAudioBuffer::Take()
+std::vector<int16_t> DesktopAudioBuffer::Take(bool deliver)
 {
+    if (!deliver)
+    {
+        Clear();
+        return {};
+    }
     std::vector<int16_t> result(m_count);
     for (size_t i = 0; i < m_count; ++i) result[i] = m_samples[(m_head + i) % Capacity];
     Clear();
@@ -92,7 +97,8 @@ bool DesktopAudioCapture::Start(std::string& error)
 {
     Stop();
 #ifdef BARISTA_DESKTOP_AUDIO
-    pw_init(nullptr, nullptr);
+    static std::once_flag initialized;
+    std::call_once(initialized, [] { pw_init(nullptr, nullptr); });
     auto& self = *m_impl;
     self.loop = pw_thread_loop_new("barista-system-audio", nullptr);
     if (!self.loop) { error = "Could not create the system audio loop."; return false; }
@@ -152,10 +158,10 @@ void DesktopAudioCapture::Stop()
     m_impl->buffer.Clear();
     m_impl->error.clear();
 }
-std::vector<int16_t> DesktopAudioCapture::Take()
+std::vector<int16_t> DesktopAudioCapture::Take(bool deliver)
 {
     std::lock_guard lock(m_impl->mutex);
-    return m_impl->buffer.Take();
+    return m_impl->buffer.Take(deliver);
 }
 std::string DesktopAudioCapture::Error()
 {
