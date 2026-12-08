@@ -27,6 +27,7 @@ public:
     void Start(const QString& endpoint, QScreen* screen, const QVariant& window = {}, bool desktopControls = true);
     void Stop();
     void ShowKeyboard();
+    void SetGamePadConnected(bool connected) { m_gamePadConnected = connected; }
     bool Requested() const
     {
         return m_requested;
@@ -46,6 +47,7 @@ private:
     void Tick();
     bool m_requested = false;
     bool m_desktopControls = true;
+    bool m_gamePadConnected = true;
     uint32_t m_previousButtons = 0, m_keyboardId = 0, m_nextKeyboardId = 1;
     std::unique_ptr<barista::api::AppHook> m_hook;
 #ifdef BARISTA_QT_CAPTURE

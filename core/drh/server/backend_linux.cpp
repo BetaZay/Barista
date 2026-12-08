@@ -1271,6 +1271,7 @@ public:
 		m_psk_hex.clear();
 		m_paired_gamepad_macs.clear();
 		m_snapshot = {};
+		m_next_media_start = {};
 		return {true, "session stopped"};
 	}
 
@@ -1329,13 +1330,25 @@ public:
 
 	bool consume_gamepad_connected_event() override
 	{
-		if (!m_runtime_transport || !m_runtime_transport->consume_ready_event())
+		if (!m_runtime_transport)
 			return false;
+		const bool ready_event = m_runtime_transport->consume_ready_event();
+		bool media_restarted = false;
+		// A brief range loss can fail a media send while control traffic
+		// survives. Recover even without another protocol-ready edge.
+		const bool media_recovery = m_media_streamer && !m_media_streamer->running() &&
+			m_runtime_transport->stats().protocol_ready;
+		if (!ready_event && !media_recovery) return false;
 		if (m_media_streamer && !m_media_streamer->running())
 		{
+			const auto now = std::chrono::steady_clock::now();
+			if (now < m_next_media_start) return ready_event;
+			m_next_media_start = now + std::chrono::seconds(2);
+			if (!ready_event) Log("media: restarting after interrupted media pipeline");
 			std::string error;
 			if (m_media_streamer->start(error))
 			{
+				media_restarted = true;
 				const std::string source = std::getenv("BARISTA_MUG_SOCKET")
 					? "MUG AppHook" : (m_test_black_frames
 					? "built-in generated frames" : m_test_media_path);
@@ -1348,7 +1361,7 @@ public:
 				QueueStatus("Test media failed: " + error);
 			}
 		}
-		return true;
+		return ready_event || media_restarted;
 	}
 
 	bool consume_gamepad_associated_event() override
@@ -2945,6 +2958,7 @@ private:
 
 private:
 	BackendSnapshot m_snapshot;
+	std::chrono::steady_clock::time_point m_next_media_start{};
 	std::string m_hostapd_binary;
 	bool m_use_pkexec = false;
 	int m_channel = 36;
