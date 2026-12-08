@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include <unistd.h>
@@ -76,6 +77,43 @@ int main()
     // The existing client object reconnects; no new desktop capture/permission is needed.
     const auto before = transport.stats().video_packets_sent;
     if (!waitFor([&] { return transport.stats().video_packets_sent > before + 20; })) return 11;
-    media.stop(); client.stop(); transport.stop(); close(video); rmdir(directory);
+    media.stop();
+    client.stop();
+
+    // A replay worker exits itself after a failed send. Its std::thread
+    // remains joinable even after the worker has cleared its running flag.
+    const std::string recording = std::string(directory) + "/replay";
+    {
+        const uint8_t header[20] = {'D','R','C','R','E','P','0','1',2};
+        const uint8_t videoRecord[7] = {0,0,0,0,0,17,0};
+        const uint8_t idr[17] = {0,0,0x40,0,0,0,0,0,0x80};
+        const uint8_t formatRecord[7] = {0,0,0,0,1,32,0};
+        const uint8_t format[32] = {};
+        std::ofstream file(recording, std::ios::binary);
+        auto write = [&](const auto& bytes) {
+            file.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+        };
+        write(header); write(videoRecord); write(idr); write(formatRecord); write(format);
+        if (!file) return 12;
+    }
+    unsetenv("BARISTA_MUG_SOCKET");
+    setenv("DRCD_REAL_REPLAY", recording.c_str(), 1);
+    barista::drh::MediaStreamer replay(transport, "", true);
+    failFormat.store(true);
+    if (!replay.start(error)) return 13;
+    const auto deadline = steady_clock::now() + seconds(2);
+    while (replay.running() && steady_clock::now() < deadline)
+        std::this_thread::sleep_for(milliseconds(5));
+    if (replay.running() || failFormat.load()) return 14;
+    // Let the replay loop finish its 17 ms inter-loop delay and exit.
+    std::this_thread::sleep_for(milliseconds(100));
+    const auto audioBeforeRestart = transport.stats().audio_packets_sent;
+    if (!replay.start(error)) return 15;
+    const auto restartDeadline = steady_clock::now() + seconds(2);
+    while (transport.stats().audio_packets_sent == audioBeforeRestart && steady_clock::now() < restartDeadline)
+        std::this_thread::sleep_for(milliseconds(5));
+    if (transport.stats().audio_packets_sent == audioBeforeRestart) return 16;
+    replay.stop();
+    transport.stop(); close(video); unlink(recording.c_str()); rmdir(directory);
     std::cout << "Injected format-send failure: failed health, worker cleanup, fresh IDR and existing-client recovery passed\n";
 }

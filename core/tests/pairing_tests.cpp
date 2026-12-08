@@ -283,7 +283,8 @@ void test_runtime_keepalive()
 	expect(second_uvc_answered, "transport did not issue the periodic UVC/UAC keepalive");
 	expect(second_uvc_sequence != uvc_sequence, "UVC/UAC keepalive reused its sequence ID");
 
-	transport.invalidate_motion_calibration();
+	// A brief station loss can end before the three-second protocol timeout.
+	transport.notify_link_disconnect();
 	expect(transport.motion_calibration().gyroOffset[0] == 0, "old GamePad calibration survived disconnect");
 	bool refreshed = false;
 	const auto refresh_deadline = steady_clock::now() + seconds(2);
@@ -293,6 +294,23 @@ void test_runtime_keepalive()
 		refreshed = receive_and_answer_command(command_fd, 100, 0, sequence) && sequence != uic_sequence;
 	}
 	expect(refreshed, "reconnecting GamePad did not receive a fresh UIC configuration query");
+	bool uvc_refreshed = false;
+	const auto uvc_deadline = steady_clock::now() + seconds(2);
+	while (!uvc_refreshed && steady_clock::now() < uvc_deadline)
+	{
+		uint16_t sequence = 0;
+		uvc_refreshed = receive_and_answer_command(command_fd, 100, 1, sequence, true) &&
+			sequence != second_uvc_sequence;
+	}
+	expect(uvc_refreshed, "reconnecting GamePad did not receive a fresh UVC/UAC query");
+	expect(!transport.consume_ready_event(), "transport reused the disconnected GamePad's input");
+	expect(::sendto(input_fd, input.data(), input.size(), 0,
+		reinterpret_cast<sockaddr*>(&input_destination), sizeof(input_destination)) ==
+		static_cast<ssize_t>(input.size()), "could not send reconnect HID input");
+	const auto reconnect_deadline = steady_clock::now() + seconds(1);
+	while (!(ready = transport.consume_ready_event()) && steady_clock::now() < reconnect_deadline)
+		std::this_thread::sleep_for(milliseconds(5));
+	expect(ready, "short link loss prevented a second input/UVC ready event");
 	transport.stop();
 	expect(transport.motion_calibration().gyroOffset[0] == 0, "GamePad calibration survived transport stop");
 	::close(input_fd);

@@ -1333,22 +1333,19 @@ public:
 		if (!m_runtime_transport)
 			return false;
 		const bool ready_event = m_runtime_transport->consume_ready_event();
-		bool media_restarted = false;
-		// A brief range loss can fail a media send while control traffic
-		// survives. Recover even without another protocol-ready edge.
-		const bool media_recovery = m_media_streamer && !m_media_streamer->running() &&
-			m_runtime_transport->stats().protocol_ready;
-		if (!ready_event && !media_recovery) return false;
+		// Any valid DRC packet sets protocol_ready. Only the ready event
+		// proves that input and the UVC/UAC handshake have both succeeded.
+		// Arm retries on that event and disarm them on disconnect.
 		if (m_media_streamer && !m_media_streamer->running())
 		{
 			const auto now = std::chrono::steady_clock::now();
-			if (now < m_next_media_start) return ready_event;
+			if (!ready_event && (!m_next_media_start || now < *m_next_media_start ||
+				!m_runtime_transport->stats().protocol_ready)) return false;
 			m_next_media_start = now + std::chrono::seconds(2);
 			if (!ready_event) Log("media: restarting after interrupted media pipeline");
 			std::string error;
 			if (m_media_streamer->start(error))
 			{
-				media_restarted = true;
 				const std::string source = std::getenv("BARISTA_MUG_SOCKET")
 					? "MUG AppHook" : (m_test_black_frames
 					? "built-in generated frames" : m_test_media_path);
@@ -1361,7 +1358,7 @@ public:
 				QueueStatus("Test media failed: " + error);
 			}
 		}
-		return ready_event || media_restarted;
+		return ready_event;
 	}
 
 	bool consume_gamepad_associated_event() override
@@ -1374,14 +1371,16 @@ public:
 		const bool transport_event = m_runtime_transport && m_runtime_transport->consume_disconnected_event();
 		const bool hostapd_event = m_gamepad_disconnected_requested.exchange(false);
 		if (hostapd_event && m_runtime_transport)
-			m_runtime_transport->invalidate_motion_calibration();
-		if ((transport_event || hostapd_event) && m_media_streamer && m_media_streamer->running())
+			m_runtime_transport->notify_link_disconnect();
+		if (!transport_event && !hostapd_event) return false;
+		m_next_media_start.reset();
+		if (m_media_streamer)
 		{
 			m_media_streamer->stop();
 			Log("media: stopped after GamePad disconnect; encoder will reinitialize on reconnect");
 			QueueStatus("Test media paused until the GamePad and UVC/UAC keepalive reconnect");
 		}
-		return transport_event || hostapd_event;
+		return true;
 	}
 
 	std::optional<std::string> consume_status_event() override
@@ -2958,7 +2957,7 @@ private:
 
 private:
 	BackendSnapshot m_snapshot;
-	std::chrono::steady_clock::time_point m_next_media_start{};
+	std::optional<std::chrono::steady_clock::time_point> m_next_media_start;
 	std::string m_hostapd_binary;
 	bool m_use_pkexec = false;
 	int m_channel = 36;

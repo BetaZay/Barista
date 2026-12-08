@@ -309,7 +309,7 @@ bool MediaStreamer::start(std::string& error)
 {
 	// A send/scheduler failure leaves joinable workers and the AppHook
 	// server behind. Reap them before starting a fresh IDR session.
-	if (m_running.load() && m_stop.load()) stop();
+	if (m_stop.load()) stop();
 	if (m_running.exchange(true))
 		return true;
 	const char* media_socket = std::getenv("BARISTA_MUG_SOCKET");

@@ -85,7 +85,8 @@ public:
 	bool consume_video_resync_event();
 	RuntimeTransportStats stats() const;
 	MotionCalibration motion_calibration() const;
-	void invalidate_motion_calibration();
+	// Called when hostapd reports that the associated station left.
+	void notify_link_disconnect();
 	void report_status(std::string status);
 	// Queue a peripheral command on the transport worker. The GamePad accepts
 	// five LCD levels, where 1 is dimmest and 5 is brightest.
