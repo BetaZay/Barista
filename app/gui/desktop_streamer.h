@@ -1,5 +1,7 @@
 #pragma once
 #include "api/app_hook.h"
+#include "api/touch_mouse.h"
+#include "desktop_audio.h"
 #include <QObject>
 #include <QImage>
 #include <QTimer>
@@ -26,7 +28,10 @@ public:
     ~DesktopStreamer() override;
     void Start(const QString& endpoint, QScreen* screen, const QVariant& window = {}, bool desktopControls = true);
     void Stop();
+    void SetSystemAudio(bool enabled);
     void ShowKeyboard();
+    void SetGamePadConnected(bool connected);
+    void SetTouchMouse(bool enabled);
     bool Requested() const
     {
         return m_requested;
@@ -44,8 +49,16 @@ signals:
 private:
     void Receive(const QImage& image);
     void Tick();
+    void ReleaseTouchPointer();
+    void StartAudio();
+    DesktopAudioCapture m_audio;
+    bool m_systemAudio = false, m_audioAttempted = false, m_audioHasFrames = false;
     bool m_requested = false;
     bool m_desktopControls = true;
+    bool m_gamePadConnected = true;
+    bool m_touchMouse = false;
+    QRect m_content;
+    barista::TouchMouseMapper m_touchMapper;
     uint32_t m_previousButtons = 0, m_keyboardId = 0, m_nextKeyboardId = 1;
     std::unique_ptr<barista::api::AppHook> m_hook;
 #ifdef BARISTA_QT_CAPTURE

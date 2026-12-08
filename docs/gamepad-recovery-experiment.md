@@ -1217,3 +1217,85 @@ recovery IDR mid-frame. It observes a complete replacement IDR, resumed
 predicted video and a fatal diagnostic on injected `EIO`. The local Release
 engine SHA-256 is `fc8420e891e267d47df526886ba038d461cc34a3069cf97d112c74a4fdbb241d`.
 Physical GamePad validation is pending.
+
+## 2026-12-06 · Media restart after leaving radio range
+
+Accepted after the contributor left and re-entered GamePad radio range on a
+Valve Steam Machine running SteamOS/KDE Wayland with a TP-Link USB adapter
+(USB ID 2357:011e, rtw88_8821au). Previously the mirrored image stayed frozen.
+After the fix the contributor confirmed automatic reconnection and resumed
+video without restarting sharing. This is a local functional observation,
+not a long-duration reliability claim or a fix for the separate Windows guest
+control-path stall reported above.
+
+The Linux backend retries stopped media while the protocol is ready, at most
+once per two seconds. A stopped media worker is joined before restarting.
+The frontend retains its owned sharing session across temporary GamePad loss
+and releases desktop input until reconnection. Encoder settings, packet
+pacing, adapter choice, firewall and privilege policy are unchanged.
+
+A deterministic loopback test injects ENETUNREACH into one format datagram,
+checks stopped health, restarts media, and verifies a new IDR and continued
+frames with the same AppHook client. The desktop input fixture checks release
+and resumption while retaining capture. Full Release CTest: 70/70;
+engine-disabled frontend/core: 21/21, built with Qt 6.8 on Debian. An initial
+X11 fixture failure came from leaving the fixture in game-mirroring mode;
+resetting desktop controls before the new trial corrected the fixture. The
+final full suite passes. Radio behavior on other adapters and Windows guest
+recovery are not physically verified. Rollback is the parent revision;
+no installed binary was replaced during PR preparation.
+
+
+## 2026-12-06 · Optional Wayland touch mouse and monitor selection
+
+Accepted after a physical SteamOS/KDE Wayland trial on a Valve Steam Machine
+with a TP-Link USB adapter (USB ID 2357:011e, rtw88_8821au) and a Wii U GamePad.
+The contributor confirmed screen mirroring, touch clicks and dragging, then
+confirmed that selecting one monitor excluded the other. The initial selection
+attempt stopped at the coffee screen; parsing portal `(ii)` stream metadata
+and matching monitor geometry corrected the selection. This is input/capture
+work, with no encoder, radio timing, firewall or privilege-policy change.
+
+The implementation discovers screens through Qt and requests pointer access
+through the desktop portal. It contains no adapter, interface, connector-name,
+GPU or SteamOS-specific production selection. Tests cover permission denial,
+multiple streams, missing metadata, negative monitor origins, logical sizes
+under scaling, portrait sources, black bars and input release. Full Release
+CTest: 70/70; engine-disabled frontend/core: 22/22. Builds use Qt 6.8 on Debian;
+the working installed hardware baseline uses Qt 6.11 on SteamOS. These builds
+do not establish other compositor or adapter compatibility. Physical testing
+of other GamePads, calibrated touch accuracy, other portal implementations and
+non-Linux platforms remains open. Disable the checkbox for the original
+ScreenCast-only behavior. No production binary was replaced during PR prep.
+
+
+## 2026-12-06 · System audio with desktop sharing
+
+Accepted after a local SteamOS/KDE Wayland trial on a Valve Steam Machine,
+a TP-Link USB adapter (2357:011e, rtw88_8821au) and a Wii U GamePad. The
+contributor confirmed audible PC sound and mirrored video on the GamePad.
+This observation used the working local build with the separately proposed
+touch and reconnect changes; the audio implementation is submitted separately
+on current upstream and preserves its motion forwarding. No claim of measured
+A/V sync, other sound-device coverage or Windows/macOS capture is made.
+
+The Linux frontend monitors the default PipeWire audio output and sends
+48 kHz S16LE stereo through the existing AppHook connection. The checkbox
+defaults to enabled in normal runs and disabled in smoke tests. It captures
+the entire output mix, even for window-only video, and does not capture the
+microphone or mute local output. Capture starts after the first video frame,
+stops with sharing, and can be toggled independently. Format/connection
+failures leave video running with a status message. While waiting for the
+first audio samples, capture stays open so a late output can start. No encoder, packet
+pacing, radio, firewall, service or privilege policy changes are included.
+
+The capture queue retains at most 100 ms of stereo, in addition to the
+existing bounded AppHook queues. Fixtures cover signed PCM, wrapped chunks,
+invalid stride, incomplete frames, bounded overflow/newest-sample retention,
+stereo alignment, clearing and absent-server cleanup. The host graph linked
+both channels to an Audio/Sink, not a microphone source. A five-second silence
+probe received 479,744 stereo samples; a quiet one-second stereo test tone
+produced 95,800 nonzero samples among 479,232 captured samples. Captured audio
+was never saved. The installed local build passed 66/66 Release CTest tests.
+Rollback restores the previous frontend; no engine replacement is needed.
+Upstream submission validation is recorded in the pull request.

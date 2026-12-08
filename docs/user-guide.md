@@ -120,9 +120,14 @@ for the captured picture. Steam Input can map the controller for your game.
 Keep Barista running while playing. Stopping sharing, disconnecting the pad,
 or losing the input bridge releases held controls. Right stick click remains
 a controller button rather than opening the desktop keyboard. This mode shares
-video only. System audio, touch and rumble are currently unavailable in this mode.
+video and optional system audio on Linux with PipeWire. Touch and rumble are currently unavailable in this mode.
 
 ## Desktop mode
+
+During a radio interruption, an existing desktop capture remains open for the
+same owned session. Input is released while the GamePad is disconnected; video
+and input resume after it returns without another screen-sharing prompt.
+Stopping the session still closes the capture and releases its permissions.
 
 1. Select **Desktop** in **Settings → General** before connecting.
 2. Use **Connect GamePad**, then turn on your paired GamePad.
@@ -163,8 +168,35 @@ UTF-8 results, initial text, length limits and password masking.
 
 ![GamePad keyboard in the custom Home Menu style](screenshots/gamepad-keyboard.png)
 
-This initial desktop mode shares video; system audio capture and touch mouse
-input outside the keyboard are not implemented.
+On Wayland, enable **Touchscreen as mouse** before choosing a screen to request
+pointer permission from the RemoteDesktop portal. Tap the GamePad to left-click,
+or hold and move to drag. Choose the desired monitor in Barista and approve it
+in the system picker; if the picker returns several monitors, Barista selects
+the matching stream rather than showing the whole desktop. Re-select the source
+after enabling this option. Turning it off releases the pointer immediately. Touch input follows the shared image, including
+letterboxing and logical monitor coordinates on scaled desktops. Gestures that
+start in a black bar are ignored until lifted.
+
+This option requires a portal backend supporting RemoteDesktop pointer control
+and logical stream dimensions. If either is unavailable, disable the option to
+continue sharing without touch. Touch mouse control currently applies to Desktop
+mode on Wayland, not native X11, Windows, macOS or Game mirroring mode. It uses
+the existing Home Menu's nominal touch calibration; per-pad UIC calibration is
+not applied here, so absolute accuracy may vary between GamePads.
+
+![Optional Wayland touch mouse control](screenshots/desktop-touch-mouse.png)
+
+On Linux with PipeWire, **Share system audio** sends the default PC output mix
+to the GamePad speakers as 48 kHz stereo. It is enabled by default and can be
+switched off or on while sharing. This includes other applications and system
+sounds, even when only one window is shared; it does not capture the microphone
+or mute the PC output. Start sharing to begin audio capture; stopping sharing
+also stops audio. Video continues if system audio is unavailable. Toggle the
+checkbox to retry after an audio-server failure. The capture queue is capped at
+100 ms, in addition to the existing bounded AppHook queue. Other platforms do
+not currently provide desktop audio capture.
+
+![Optional system audio with desktop sharing](screenshots/desktop-system-audio.png)
 
 Wayland requires PipeWire and a working ScreenCast portal backend supplied by
 your desktop, including when Barista runs through XWayland. X11 offers monitor

@@ -185,6 +185,44 @@ int main(int argc, char** argv)
         std::cerr << "Desktop input was not released on stop\n";
         return 6;
     }
+    // Radio loss must release desktop input without closing capture/AppHook.
+    // Returning input resumes through the same capture object and connection.
+    desktopControls = true;
+    inputReceived = released = false;
+    int reconnectStage = 0;
+    bool reconnectPassed = false;
+    QEventLoop reconnect;
+    QTimer reconnectPoll;
+    std::array<uint8_t, 128> held{}; held[2] = 0x80;
+    std::vector<uint8_t> reconnectFrame(barista::api::FrameBytes);
+    QObject::connect(&reconnectPoll, &QTimer::timeout, [&] {
+        server.submit_input(held);
+        bool active = false;
+        if (!server.read_video(reconnectFrame, active) || !active) return;
+        if (reconnectStage == 0 && inputReceived)
+        {
+            streamer.SetGamePadConnected(false);
+            reconnectStage = 1;
+        }
+        else if (reconnectStage == 1 && released)
+        {
+            if (!streamer.Requested() || !server.connected()) { reconnect.quit(); return; }
+            inputReceived = false;
+            streamer.SetGamePadConnected(true);
+            reconnectStage = 2;
+        }
+        else if (reconnectStage == 2 && inputReceived)
+        {
+            reconnectPassed = streamer.Requested() && server.connected();
+            reconnect.quit();
+        }
+    });
+    streamer.Start(endpoint, QGuiApplication::primaryScreen(), {}, true);
+    reconnectPoll.start(10);
+    QTimer::singleShot(5000, &reconnect, &QEventLoop::quit);
+    reconnect.exec();
+    streamer.Stop();
+    if (!reconnectPassed) { std::cerr << "Capture/input did not survive radio interruption\n"; return 9; }
     QString captureError;
     window.hide();
     QApplication::processEvents();

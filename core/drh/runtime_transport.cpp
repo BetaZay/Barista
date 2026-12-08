@@ -526,6 +526,7 @@ public:
 		m_stop.store(false);
 		m_protocol_ready.store(false);
 		m_ready_event.store(false);
+		m_link_reset_requested.store(false);
 		m_disconnected_event.store(false);
 		m_video_resync_event.store(false);
 		m_command_packets.store(0);
@@ -625,6 +626,12 @@ public:
 		std::lock_guard lock(m_calibration_mutex);
 		m_motion_calibration = {};
 		m_uic_refresh_requested.store(true);
+	}
+
+	void notify_link_disconnect()
+	{
+		m_link_reset_requested.store(true);
+		invalidate_motion_calibration();
 	}
 
 	bool send(RuntimeChannel channel, std::span<const uint8_t> payload, std::string& error,
@@ -815,7 +822,7 @@ public:
 
 	void report_status(std::string status) { queue_status(std::move(status)); }
 
-	bool consume_ready_event() { return m_ready_event.exchange(false); }
+	bool consume_ready_event() { return !m_link_reset_requested.load() && m_ready_event.exchange(false); }
 	bool consume_disconnected_event() { return m_disconnected_event.exchange(false); }
 	bool consume_video_resync_event() { return m_video_resync_event.exchange(false); }
 
@@ -898,19 +905,32 @@ private:
 			service_brightness(now);
 			service_media(now);
 			service_nfc(now);
-			if (m_protocol_ready.load() && last_protocol_packet != steady_clock::time_point{} &&
-				now - last_protocol_packet > seconds(3))
+			const bool link_lost = m_link_reset_requested.load();
+			if (link_lost || (m_protocol_ready.load() && last_protocol_packet != steady_clock::time_point{} &&
+				now - last_protocol_packet > seconds(3)))
 			{
+				// A station may return before the traffic timeout. Require input
+				// and a reply to a new UVC/UAC transaction for its ready event.
+				last_protocol_packet = {};
 				m_protocol_ready.store(false);
+				m_ready_event.store(false);
 				m_session_ready_announced = false;
 				m_input_seen.store(false);
 				m_uvc_uac_reply_seen.store(false);
 				m_waiting_for_streaming.store(true);
-				invalidate_motion_calibration();
-				m_disconnected_event.store(true);
+				auto& uvc = m_command_transactions[1];
+				uvc.stage = CommandStage::Idle;
+				uvc.next_due = now;
 				m_camera_state = CameraState::Off;
 				reset_nfc("The GamePad disconnected during the NFC scan.");
-				queue_status("DRC protocol traffic timed out");
+				if (link_lost)
+					m_link_reset_requested.store(false);
+				else
+				{
+					invalidate_motion_calibration();
+					m_disconnected_event.store(true);
+					queue_status("DRC protocol traffic timed out");
+				}
 			}
 		}
 	}
@@ -1779,6 +1799,7 @@ private:
 	std::atomic_bool m_running{false};
 	std::atomic_bool m_protocol_ready{false};
 	std::atomic_bool m_ready_event{false};
+	std::atomic_bool m_link_reset_requested{false};
 	std::atomic_bool m_disconnected_event{false};
 	std::atomic_bool m_video_resync_event{false};
 	std::atomic_uint64_t m_command_packets{0};
@@ -1864,7 +1885,7 @@ bool RuntimeTransport::consume_disconnected_event() { return m_impl->consume_dis
 bool RuntimeTransport::consume_video_resync_event() { return m_impl->consume_video_resync_event(); }
 RuntimeTransportStats RuntimeTransport::stats() const { return m_impl->stats(); }
 MotionCalibration RuntimeTransport::motion_calibration() const { return m_impl->motion_calibration(); }
-void RuntimeTransport::invalidate_motion_calibration() { m_impl->invalidate_motion_calibration(); }
+void RuntimeTransport::notify_link_disconnect() { m_impl->notify_link_disconnect(); }
 void RuntimeTransport::report_status(std::string status) { m_impl->report_status(std::move(status)); }
 void RuntimeTransport::set_lcd_brightness(uint8_t level) { m_impl->set_lcd_brightness(level); }
 void RuntimeTransport::set_camera_enabled(bool enabled) { m_impl->set_camera_enabled(enabled); }
