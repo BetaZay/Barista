@@ -1285,8 +1285,8 @@ defaults to enabled in normal runs and disabled in smoke tests. It captures
 the entire output mix, even for window-only video, and does not capture the
 microphone or mute local output. Capture starts after the first video frame,
 stops with sharing, and can be toggled independently. Format/connection
-failures leave video running with a status message; an unavailable output
-is reported after five seconds without audio frames. No encoder, packet
+failures leave video running with a status message. While waiting for the
+first audio samples, capture stays open so a late output can start. No encoder, packet
 pacing, radio, firewall, service or privilege policy changes are included.
 
 The capture queue retains at most 100 ms of stereo, in addition to the
