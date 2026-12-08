@@ -1,5 +1,6 @@
 #pragma once
 #include "api/app_hook.h"
+#include "api/touch_mouse.h"
 #include <QObject>
 #include <QImage>
 #include <QTimer>
@@ -28,6 +29,7 @@ public:
     void Stop();
     void ShowKeyboard();
     void SetGamePadConnected(bool connected) { m_gamePadConnected = connected; }
+    void SetTouchMouse(bool enabled) { m_touchMouse = enabled; }
     bool Requested() const
     {
         return m_requested;
@@ -48,6 +50,9 @@ private:
     bool m_requested = false;
     bool m_desktopControls = true;
     bool m_gamePadConnected = true;
+    bool m_touchMouse = false;
+    QRect m_content;
+    barista::TouchMouseMapper m_touchMapper;
     uint32_t m_previousButtons = 0, m_keyboardId = 0, m_nextKeyboardId = 1;
     std::unique_ptr<barista::api::AppHook> m_hook;
 #ifdef BARISTA_QT_CAPTURE

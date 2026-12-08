@@ -87,7 +87,8 @@ void DesktopStreamer::Start(const QString& endpoint, QScreen* screen, const QVar
     if (DesktopUsesPortal(QGuiApplication::platformName(),
                           qEnvironmentVariable("XDG_SESSION_TYPE")))
     {
-        m_portal->Start();
+        m_portal->Start(m_desktopControls && m_touchMouse, screen ? screen->name() : QString(),
+                       screen ? screen->geometry() : QRect());
         return;
     }
 #endif
@@ -125,6 +126,17 @@ void DesktopStreamer::Receive(const QImage& image)
     if (m_lastFrame >= 0 && m_captureClock.elapsed() - m_lastFrame < 15)
         return;
     auto frame = Letterbox(image);
+    const auto contentSize = image.size().scaled(854, 480, Qt::KeepAspectRatio);
+    const QRect content((854 - contentSize.width()) / 2, (480 - contentSize.height()) / 2,
+                        contentSize.width(), contentSize.height());
+    if (content != m_content)
+    {
+        m_touchMapper.Reset();
+#ifdef BARISTA_PORTAL_CAPTURE
+        if (m_portal) m_portal->TouchPointer(false);
+#endif
+        m_content = content;
+    }
     m_rgb.resize(864 * 480 * 3);
     for (int y = 0; y < 480; ++y)
         std::memcpy(m_rgb.data() + y * 864 * 3, frame.constScanLine(y), 864 * 3);
@@ -137,7 +149,14 @@ void DesktopStreamer::ShowKeyboard()
     if (!KeyboardAvailable()) return;
     const barista::api::KeyboardRequest request{m_nextKeyboardId++, "Type into desktop", {}, 1024, false};
     if (m_nextKeyboardId == 0) m_nextKeyboardId = 1;
-    if (m_hook->request_keyboard(request)) m_keyboardId = request.id;
+    if (m_hook->request_keyboard(request))
+    {
+        m_keyboardId = request.id;
+        m_touchMapper.Reset();
+#ifdef BARISTA_PORTAL_CAPTURE
+        if (m_portal) m_portal->TouchPointer(false);
+#endif
+    }
 }
 void DesktopStreamer::Tick()
 {
@@ -178,6 +197,14 @@ void DesktopStreamer::Tick()
         const auto buttons = barista::DecodeInput(report).buttons;
         if (m_desktopControls && ((buttons & ~m_previousButtons) & 0x400000)) ShowKeyboard(); // Right stick click.
         m_previousButtons = buttons;
+#ifdef BARISTA_PORTAL_CAPTURE
+        if (m_portal && m_touchMouse && m_desktopControls)
+        {
+            const auto touch = m_touchMapper.Map(m_keyboardId ? barista::TouchContact{} : barista::DecodeTouch(report),
+                m_content.x(), m_content.y(), m_content.width(), m_content.height());
+            m_portal->TouchPointer(touch.pressed, touch.x, touch.y);
+        }
+#endif
         if (m_desktopControls)
             emit Input(QByteArray(reinterpret_cast<const char*>(report.data()), report.size()));
         else
@@ -189,6 +216,10 @@ void DesktopStreamer::Tick()
     else
     {
         m_previousButtons = 0;
+        m_touchMapper.Reset();
+#ifdef BARISTA_PORTAL_CAPTURE
+        if (m_portal) m_portal->TouchPointer(false);
+#endif
         emit Input({}); // Release held mouse/keyboard state when pad/bridge disconnects.
     }
     barista::api::KeyboardResult result;
@@ -204,6 +235,8 @@ void DesktopStreamer::Tick()
 void DesktopStreamer::Stop()
 {
     m_requested = false;
+    m_touchMapper.Reset();
+    m_content = {};
     m_previousButtons = m_keyboardId = 0;
     m_timer.stop();
 #ifdef BARISTA_QT_CAPTURE
