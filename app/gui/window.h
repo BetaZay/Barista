@@ -104,6 +104,7 @@ private:
     QPushButton *m_desktopChoose, *m_desktopStop, *m_desktopKeyboard;
     QLabel *m_desktopStatus, *m_desktopControlsHint;
     QCheckBox* m_touchMouse;
+    QCheckBox* m_systemAudio;
     bool m_desktopAttempted = false;
     QPushButton *m_renamePair, *m_removePair;
     QPushButton *m_viewLog, *m_openLogs, *m_copyDiagnostics, *m_saveDiagnostics;

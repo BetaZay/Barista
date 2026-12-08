@@ -711,6 +711,19 @@ Window::Window(bool smokeTest)
     m_desktopSource->setVisible(!portalSharing || m_touchMouse->isChecked());
     if (portalSharing)
         sharing->addWidget(FormHint("After the GamePad connects, the system sharing picker lists your monitors and windows.",m_desktopPanel));
+    m_systemAudio = new QCheckBox("Share system audio", m_desktopPanel);
+    m_systemAudio->setObjectName("desktopSystemAudioCheck");
+#ifdef BARISTA_DESKTOP_AUDIO
+    m_systemAudio->setChecked(!smokeTest && QSettings().value("desktop/systemAudio", true).toBool());
+#else
+    m_systemAudio->hide();
+#endif
+    m_systemAudio->setToolTip("Sends all sound from the default PC audio output, including other applications. Does not record the microphone.");
+    sharing->addWidget(m_systemAudio);
+    connect(m_systemAudio, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (!m_smokeTest) QSettings().setValue("desktop/systemAudio", enabled);
+        m_desktop->SetSystemAudio(enabled);
+    });
     auto* shareRow = new QHBoxLayout;
     shareRow->setSpacing(8);
     m_desktopChoose = new QPushButton(m_desktopPanel);
@@ -2749,6 +2762,7 @@ void Window::StartDesktopSharing()
     m_desktopAttempted = true;
     const bool desktopControls = m_lastStatus.mode == barista::api::SessionMode::Desktop;
     m_desktop->SetTouchMouse(m_touchMouse->isChecked());
+    m_desktop->SetSystemAudio(m_systemAudio->isChecked());
     const auto selection = m_desktopSource->currentData();
     if (desktopControls && m_touchMouse->isChecked())
         QSettings().setValue("desktop/monitor", selection.toString());

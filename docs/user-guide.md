@@ -120,7 +120,7 @@ for the captured picture. Steam Input can map the controller for your game.
 Keep Barista running while playing. Stopping sharing, disconnecting the pad,
 or losing the input bridge releases held controls. Right stick click remains
 a controller button rather than opening the desktop keyboard. This mode shares
-video only. System audio, touch and rumble are currently unavailable in this mode.
+video and optional system audio on Linux with PipeWire. Touch and rumble are currently unavailable in this mode.
 
 ## Desktop mode
 
@@ -168,7 +168,7 @@ UTF-8 results, initial text, length limits and password masking.
 
 ![GamePad keyboard in the custom Home Menu style](screenshots/gamepad-keyboard.png)
 
-Desktop mode shares video; system audio capture is not implemented.
+
 
 On Wayland, enable **Touchscreen as mouse** before choosing a screen to request
 pointer permission from the RemoteDesktop portal. Tap the GamePad to left-click,
@@ -187,6 +187,19 @@ the existing Home Menu's nominal touch calibration; per-pad UIC calibration is
 not applied here, so absolute accuracy may vary between GamePads.
 
 ![Optional Wayland touch mouse control](screenshots/desktop-touch-mouse.png)
+
+On Linux with PipeWire, **Share system audio** sends the default PC output mix
+to the GamePad speakers as 48 kHz stereo. It is enabled by default and can be
+switched off or on while sharing. This includes other applications and system
+sounds, even when only one window is shared; it does not capture the microphone
+or mute the PC output. Start sharing to begin audio capture; stopping sharing
+also stops audio. Video continues if system audio is unavailable. Toggle the
+checkbox to retry after an audio-server failure. The capture queue is capped at
+100 ms, in addition to the existing bounded AppHook queue. Other platforms do
+not currently provide desktop audio capture. Touch mouse input outside the
+keyboard is not implemented.
+
+![Optional system audio with desktop sharing](screenshots/desktop-system-audio.png)
 
 Wayland requires PipeWire and a working ScreenCast portal backend supplied by
 your desktop, including when Barista runs through XWayland. X11 offers monitor

@@ -1,6 +1,7 @@
 #pragma once
 #include "api/app_hook.h"
 #include "api/touch_mouse.h"
+#include "desktop_audio.h"
 #include <QObject>
 #include <QImage>
 #include <QTimer>
@@ -27,6 +28,7 @@ public:
     ~DesktopStreamer() override;
     void Start(const QString& endpoint, QScreen* screen, const QVariant& window = {}, bool desktopControls = true);
     void Stop();
+    void SetSystemAudio(bool enabled);
     void ShowKeyboard();
     void SetGamePadConnected(bool connected) { m_gamePadConnected = connected; }
     void SetTouchMouse(bool enabled) { m_touchMouse = enabled; }
@@ -47,6 +49,11 @@ signals:
 private:
     void Receive(const QImage& image);
     void Tick();
+    void StartAudio();
+    DesktopAudioCapture m_audio;
+    bool m_systemAudio = false, m_audioAttempted = false, m_audioHasFrames = false;
+    qint64 m_audioStartedAt = 0;
+    QString m_audioError;
     bool m_requested = false;
     bool m_desktopControls = true;
     bool m_gamePadConnected = true;

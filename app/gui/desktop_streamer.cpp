@@ -141,7 +141,10 @@ void DesktopStreamer::Receive(const QImage& image)
     for (int y = 0; y < 480; ++y)
         std::memcpy(m_rgb.data() + y * 864 * 3, frame.constScanLine(y), 864 * 3);
     if (m_rgb.size() && m_lastFrame < 0)
+    {
         emit Status("Desktop sharing active.");
+        StartAudio();
+    }
     m_lastFrame = m_captureClock.elapsed();
 }
 void DesktopStreamer::ShowKeyboard()
@@ -156,6 +159,31 @@ void DesktopStreamer::ShowKeyboard()
 #ifdef BARISTA_PORTAL_CAPTURE
         if (m_portal) m_portal->TouchPointer(false);
 #endif
+    }
+}
+void DesktopStreamer::SetSystemAudio(bool enabled)
+{
+    m_systemAudio = enabled;
+    m_audio.Stop();
+    m_audioAttempted = false;
+    m_audioError.clear();
+    m_audioHasFrames = false;
+    if (m_requested && !m_rgb.empty())
+    {
+        emit Status("Desktop sharing active.");
+        StartAudio();
+    }
+}
+void DesktopStreamer::StartAudio()
+{
+    if (!m_systemAudio || m_audioAttempted) return;
+    m_audioAttempted = true;
+    m_audioStartedAt = m_captureClock.elapsed();
+    std::string error;
+    if (!m_audio.Start(error))
+    {
+        m_audioError = QString::fromStdString(error);
+        emit Status("Video sharing active; system audio unavailable: " + m_audioError);
     }
 }
 void DesktopStreamer::Tick()
@@ -190,6 +218,23 @@ void DesktopStreamer::Tick()
     m_hook->set_active(active);
     if (active)
         m_hook->submit_rgb(m_rgb, 864, 480);
+    const auto audio = m_audio.Take();
+    if (!audio.empty() && !m_audioHasFrames)
+    {
+        m_audioHasFrames = true;
+        emit Status("Desktop sharing active with system audio.");
+    }
+    if (active && !audio.empty()) m_hook->submit_pcm(audio);
+    auto audioError = m_audio.Error();
+    if (m_systemAudio && m_audioAttempted && !m_audioHasFrames && m_audioError.isEmpty() &&
+        m_captureClock.elapsed() - m_audioStartedAt > 5000)
+        audioError = "No system audio output is available. Toggle Share system audio to retry.";
+    if (!audioError.empty())
+    {
+        m_audioError = QString::fromStdString(audioError);
+        m_audio.Stop();
+        emit Status("Video sharing active; system audio unavailable: " + m_audioError);
+    }
     std::array<uint8_t, 128> report{};
     barista::GamePadMotion motion;
     if (active && m_gamePadConnected && m_hook->read_input(report, motion))
@@ -237,6 +282,10 @@ void DesktopStreamer::Stop()
     m_requested = false;
     m_touchMapper.Reset();
     m_content = {};
+    m_audio.Stop();
+    m_audioAttempted = false;
+    m_audioError.clear();
+    m_audioHasFrames = false;
     m_previousButtons = m_keyboardId = 0;
     m_timer.stop();
 #ifdef BARISTA_QT_CAPTURE
