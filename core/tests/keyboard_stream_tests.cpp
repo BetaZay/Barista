@@ -5,6 +5,8 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -37,6 +39,42 @@ int main()
     setenv("BARISTA_MUG_SOCKET", path.c_str(), 1);
     setenv("BARISTA_HOME_MENU", "1", 1);
     unsetenv("BARISTA_IDLE_I420");
+    unsetenv("DRCD_ALL_IDR");
+    unsetenv("DRCD_REAL_REPLAY");
+
+    // Observe actual frame starts on the mock GamePad, independent of the
+    // order of the video header options. No wall-clock pacing assumptions.
+    const int video = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    Check(video >= 0, "video socket");
+    sockaddr_in peer{};
+    peer.sin_family = AF_INET;
+    peer.sin_port = htons(50120);
+    inet_pton(AF_INET, "127.0.0.4", &peer.sin_addr);
+    Check(bind(video, reinterpret_cast<sockaddr*>(&peer), sizeof(peer)) == 0, "bind mock GamePad video");
+    auto nextFrameIsIdr = [&]
+    {
+        bool idr = false;
+        Wait([&]
+        {
+            std::array<uint8_t, 16> header{};
+            while (recv(video, header.data(), header.size(), 0) == ssize_t(header.size()))
+            {
+                if (!(header[2] & 0x40)) continue;
+                idr = std::find(header.begin() + 8, header.end(), 0x80) != header.end();
+                return true;
+            }
+            return false;
+        }, "video frame");
+        return idr;
+    };
+    auto expectTransition = [&](const char* message)
+    {
+        // Allow already encoded frames, but never wait for the periodic IDR.
+        for (int i = 0; i < 8; ++i)
+            if (nextFrameIsIdr()) return;
+        throw std::runtime_error(message);
+    };
+
     barista::drh::RuntimeTransport transport;
     std::string error;
     Check(transport.start({.console_address = "127.0.0.3", .gamepad_address = "127.0.0.4"}, error), "start mock transport");
@@ -45,6 +83,7 @@ int main()
     AppHook client(false);
     Check(client.start(path, error), "connect client");
     Wait([&] { return client.connected(); }, "connect");
+    Check(nextFrameIsIdr() && !nextFrameIsIdr(), "expected startup IDR followed by P");
     Check(client.request_keyboard({1, "Player name", "Link", 16}), "first request");
     Check(client.request_keyboard({2}), "second request");
     KeyboardResult result;
@@ -79,11 +118,19 @@ int main()
             return true;
         }, "native input");
     };
+    expectTransition("opening keyboard did not force IDR");
+    Check(!nextFrameIsIdr(), "keyboard did not resume prediction");
     send(0x8000); // Type q.
     send(0);
+    // The serial sender may already have a frame in flight and one being
+    // encoded. Watch past both to include the edit and its successor.
+    for (int i = 0; i < 4; ++i)
+        Check(!nextFrameIsIdr(), "typing forced an IDR instead of a predicted update");
     send(0x8); // Done.
     Wait([&] { return client.read_keyboard_result(result); }, "result");
     Check(result.id == 1 && result.outcome == KeyboardOutcome::Submitted && result.text == "Linkq", "engine text round trip");
+    expectTransition("closing keyboard did not force IDR");
+    close(video);
     send(0);
     Check(client.request_keyboard({3, "Old prompt", "private", 100, true}), "old prompt");
     Check(client.request_keyboard({4}), "busy probe");
@@ -98,8 +145,16 @@ int main()
     Wait([&] { return client.read_keyboard_result(result); }, "result");
     Check(result.id == 6 && result.outcome == KeyboardOutcome::Busy, "disconnected prompt blocked replacement");
     Check(client.cancel_keyboard(5), "cancel replacement");
+    // A game can dismiss a form and open another before the next input tick.
+    Check(client.request_keyboard({7, "Next prompt", "Yoshi", 16}), "immediate replacement");
+    Check(client.request_keyboard({8}), "immediate replacement busy probe");
     Wait([&] { return client.read_keyboard_result(result); }, "result");
     Check(result.id == 5 && result.outcome == KeyboardOutcome::Cancelled && result.text.empty(), "cancel engine prompt");
+    Wait([&] { return client.read_keyboard_result(result); }, "replacement open");
+    Check(result.id == 8 && result.outcome == KeyboardOutcome::Busy, "cancelled prompt blocked immediate replacement");
+    send(0x8);
+    Wait([&] { return client.read_keyboard_result(result); }, "replacement submission");
+    Check(result.id == 7 && result.outcome == KeyboardOutcome::Submitted && result.text == "Yoshi", "replacement result");
     client.stop(); media.stop(); transport.stop(); close(input);
     std::filesystem::remove_all(directory);
     std::cout << "keyboard engine: request, native input consumption, result and reconnect passed\n";

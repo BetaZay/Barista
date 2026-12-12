@@ -37,6 +37,8 @@ public:
 
 	bool open() const { return m_open.load(); }
 	uint64_t revision() const { return m_revision.load(); }
+	// Keyboard edits invalidate pixels without restarting the video stream.
+	uint64_t keyframe_revision() const { return m_keyframe_revision.load(); }
 	uint8_t opacity() const;
 	bool rumble_enabled() const;
 	bool rumble_active() const;
@@ -56,6 +58,7 @@ private:
 	std::unique_ptr<FontData> m_fonts;
 	std::atomic_bool m_open{false};
 	std::atomic_uint64_t m_revision{0};
+	std::atomic_uint64_t m_keyframe_revision{0};
 	std::atomic_int64_t m_rumble_until_ms{0};
 	uint32_t m_previous_buttons = 0;
 	bool m_touch_pressed = false;
@@ -65,6 +68,7 @@ private:
 	bool m_rumble_enabled = true;
 	int64_t m_transition_started_ms = 0;
 	uint8_t m_transition_from = 0;
+	mutable std::mutex m_render_mutex;
 	mutable std::vector<uint8_t> m_cached_menu;
 	mutable uint64_t m_cached_revision = static_cast<uint64_t>(-1);
 	mutable uint8_t m_cached_battery = 0;

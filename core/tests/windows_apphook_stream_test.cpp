@@ -146,6 +146,59 @@ void calibratedInput(AppHook& hook, SOCKET fd)
     throw std::runtime_error("calibrated input did not arrive");
 }
 
+void keyboard(AppHook& hook, SOCKET fd)
+{
+    auto command = [&](uint32_t type, uint32_t id)
+    {
+        const auto deadline = Clock::now() + 2s;
+        while (Clock::now() < deadline)
+        {
+            std::array<uint8_t, 4> header{};
+            receiveAll(fd, header);
+            const auto length = get(header.data());
+            require(length >= 16 && length <= 16 + Chunk, "invalid keyboard record length");
+            std::vector<uint8_t> body(length);
+            receiveAll(fd, body);
+            require(get(body.data()) == 0x3147554d, "invalid keyboard record magic");
+            const auto actual = get(body.data() + 4);
+            if (actual == Active || actual == Rumble) continue;
+            require(actual == type && get(body.data() + 8) == id && get(body.data() + 12) == 0,
+                    "wrong keyboard command, ID or offset");
+            return body;
+        }
+        throw std::runtime_error("keyboard command did not arrive");
+    };
+    auto reply = [&](uint32_t id, KeyboardOutcome outcome, const std::string& text)
+    {
+        std::vector<uint8_t> record(24 + text.size());
+        put(record.data(), static_cast<uint32_t>(record.size() - 4));
+        put(record.data() + 4, 0x3147554d);
+        put(record.data() + 8, KeyboardReply);
+        put(record.data() + 12, id);
+        put(record.data() + 20, static_cast<uint32_t>(outcome));
+        std::copy(text.begin(), text.end(), record.begin() + 24);
+        sendAll(fd, std::span(record).first(22));
+        sendAll(fd, std::span(record).subspan(22));
+        KeyboardResult result;
+        const auto deadline = Clock::now() + 2s;
+        while (Clock::now() < deadline && !hook.read_keyboard_result(result))
+            std::this_thread::sleep_for(2ms);
+        require(result.id == id && result.outcome == outcome && result.text == text, "wrong keyboard result");
+        require(!hook.read_keyboard_result(result), "duplicate keyboard result");
+    };
+
+    require(hook.request_keyboard({42, "Name", "caf\xc3\xa9", 5, true}), "cannot request keyboard");
+    const auto open = command(KeyboardOpen, 42);
+    require(open.size() == 37 && get(open.data() + 16) == 5 && get(open.data() + 20) == 1 &&
+            get(open.data() + 24) == 4 && std::string(open.begin() + 28, open.end()) == "Namecaf\xc3\xa9",
+            "incorrect prompt limit, flags, title or UTF-8 initial text");
+    reply(42, KeyboardOutcome::Submitted, "caf\xc3\xa9!");
+    require(hook.request_keyboard({43}) && hook.cancel_keyboard(43), "cannot cancel keyboard");
+    command(KeyboardOpen, 43);
+    require(command(KeyboardCancel, 43).size() == 16, "cancel must have no payload");
+    reply(43, KeyboardOutcome::Cancelled, {});
+}
+
 void media(AppHook& hook, SOCKET fd)
 {
     std::vector<uint8_t> rgb(24*24*3, 71);
@@ -221,6 +274,7 @@ void run()
         handshake(first.fd);
         calibratedInput(hook, first.fd);
         fragmentedInput(hook, first.fd, 31);
+        keyboard(hook, first.fd);
         media(hook, first.fd);
         // Disconnect in the middle of the following record header.
         sendAll(first.fd, std::array<uint8_t, 1>{144});

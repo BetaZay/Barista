@@ -255,17 +255,25 @@ Unknown flags, malformed lengths, invalid text or overflowing incoming queues
 close the connection. This endpoint remains local and restricted to the session
 owner; keyboard messages grant no radio or arbitrary system-event access.
 
-### Cemu integration points
+### Cemu integration
 
-The neighboring Cemu fork already has `src/Common/BaristaAppHook.{h,cpp}` and
-an emulated keyboard in `src/Cafe/OS/libs/swkbd/swkbd.cpp`. To route its game
-prompts through this API, extend that connector with packet types 8–10 and a
-thread-safe result queue. Request a keyboard when `SwkbdAppearInputForm` opens
-an input form, converting the initial UTF-16 string and character limit to
-this UTF-8 contract. Poll on Cemu's emulation/UI thread, convert a submitted
-result back to its form buffer and follow its existing confirmation path.
-Cancel when `SwkbdDisappearInputForm` closes the form; retain Cemu's current
-keyboard when disconnected, busy or unavailable. Its keyboard-only API uses
-per-key callbacks and needs a separate adapter; a final-string response is
-suited to input forms. This change supplies the Barista interface; the Cemu
-fork and the existing Cemu 2.8 AppImage are not patched by this feature.
+The updated Cemu connector uses the same MUG1 keyboard messages on Linux
+and Windows. Enable the Barista bridge and connect a session with GamePad
+video before opening a game input form. Cemu builds its own connector, so
+updating Barista alone cannot add this feature to an older Cemu binary.
+
+Both `SwkbdAppearInputForm` and `SwkbdAppearKeyboard` can open the prompt.
+For a keyboard-only request, Cemu uses the receiver buffer and its fixed
+limit, including receivers attached later by `SwkbdSetReceiver`. Cemu waits
+for an initial AppHook connection while the prompt remains unedited. It
+sends the initial text and caps requests at 1,024 characters. Barista draws
+its keyboard in place of Cemu's overlay. **Done** or **+**
+submits the text. Cemu matches both the prompt ID and connection, checks
+that the result fits the game's UTF-16 buffer and confirms it on the
+emulation thread. Submitting an empty string is a valid edit.
+
+**Cancel** or **HOME**, a busy reply, disconnection or a result too large
+for the form leaves Cemu's local keyboard available without confirming the
+text. Local typing, form dismissal and title shutdown cancel any pending
+request. A keyboard-only submission updates the receiver and queues one
+change callback. Local typing still delivers individual edits.

@@ -1,4 +1,5 @@
 #include "api/app_hook.h"
+#include "api/app_hook_wire.h"
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -57,6 +58,13 @@ int main()
     Check(server.submit_keyboard_result({99, KeyboardOutcome::Busy, {}}, revision), "busy result");
     Wait([&] { return client.read_keyboard_result(result); });
     Check(result.id == 99 && result.outcome == KeyboardOutcome::Busy, "busy outcome");
+    // The Linux and Windows clients accept only single-record, offset-zero replies.
+    std::array<uint8_t, 5> reply{0, 0, 0, 0, 'x'};
+    Check(!mug::DecodeKeyboardResult(42, 1, reply, result), "nonzero keyboard reply offset");
+    Check(!mug::DecodeKeyboardResult(0, 0, reply, result), "zero keyboard reply ID");
+    Check(!mug::DecodeKeyboardResult(42, 0, std::span(reply).first(3), result), "truncated keyboard reply");
+    reply[0] = static_cast<uint8_t>(KeyboardOutcome::Cancelled);
+    Check(!mug::DecodeKeyboardResult(42, 0, reply, result), "cancel reply included text");
     request.id = 0;
     Check(!client.request_keyboard(request), "zero request ID");
     request.id = 42; request.maxCharacters = 3;

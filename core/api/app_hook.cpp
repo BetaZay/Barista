@@ -496,13 +496,8 @@ public:
                 }
                 else if (!server && type == KeyboardReply)
                 {
-                    if (!id || offset || payload.size() < 4 || payload.size() > 4100 ||
-                        get(payload.data()) > 2) { valid = false; break; }
-                    KeyboardResult result{id, static_cast<KeyboardOutcome>(get(payload.data())),
-                        std::string(reinterpret_cast<const char*>(payload.data() + 4), payload.size() - 4)};
-                    std::vector<uint32_t> characters;
-                    if (!Utf8Characters(result.text, characters) || characters.size() > 1024 ||
-                        (result.outcome != KeyboardOutcome::Submitted && !result.text.empty())) { valid = false; break; }
+                    KeyboardResult result;
+                    if (!DecodeKeyboardResult(id, offset, payload, result)) { valid = false; break; }
                     std::lock_guard lock(mutex);
                     if (keyboard_results.size() >= 16) { valid = false; break; }
                     keyboard_results.push_back(std::move(result));

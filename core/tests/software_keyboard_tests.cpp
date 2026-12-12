@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -31,6 +33,38 @@ void Touch(std::array<uint8_t, 128>& report, int x, int y, bool down)
         report[offset + 2] = rawY; report[offset + 3] = (rawY >> 8) & 15;
     }
     report[37] |= 0x10;
+}
+
+void CheckLongKeyboardText()
+{
+    auto render = [](const std::string& text, bool password)
+    {
+        barista::drh::GamepadHomeMenu menu;
+        Check(menu.show_keyboard({1, "Name", text, 1024, password}), "long keyboard entry rejected");
+        std::vector<uint8_t> frame(barista::drh::DrcVideoFrameBytes);
+        menu.render(frame, true, 88);
+        std::array<uint8_t, 128> report{};
+        Buttons(report, 0x8);
+        menu.process_input(report);
+        auto result = menu.take_keyboard_result();
+        Check(result && result->outcome == barista::api::KeyboardOutcome::Submitted &&
+              result->text == text, "clipping or masking changed the submitted text");
+        return frame;
+    };
+
+    // Equal scalar counts keep the counter identical. The shared suffix alone
+    // exceeds the text field, so clipping must start on a UTF-8 boundary.
+    std::string suffix;
+    for (int i = 0; i < 127; ++i)
+        suffix += "\xc3\xa9";
+    const auto text = std::string(896, 'W') + suffix + "Q";
+    auto other = std::string(896, 'i') + suffix + "Q";
+    const auto visible = render(text, false);
+    Check(visible == render(other, false), "hidden prefix changed the visible suffix");
+    other.back() = 'X';
+    Check(visible != render(other, false), "keyboard clipped the last character");
+    Check(render(text, true) == render(std::string(1024, 'x'), true),
+          "long password revealed its contents or UTF-8 byte length");
 }
 }
 int main()
@@ -110,5 +144,6 @@ int main()
     Check(result && result->outcome == KeyboardOutcome::Cancelled && result->text.empty(), "cancel returned text");
     Check(!menu.show_keyboard({5, "Invalid", std::string("\xc0\x80"), 4}), "invalid UTF-8 accepted");
     Check(!menu.show_keyboard({6, "Too long", "hello", 4}), "oversized initial text accepted");
+    CheckLongKeyboardText();
     std::cout << "software keyboard: touch, navigation, UTF-8, limits, modal input and cancellation passed\n";
 }

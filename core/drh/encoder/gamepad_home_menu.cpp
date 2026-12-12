@@ -106,7 +106,7 @@ struct KeyboardKey
     std::string label;
     KeyAction action = KeyAction::Character;
 };
-std::vector<KeyboardKey> KeyboardKeys(bool shift, bool symbols)
+std::vector<KeyboardKey> MakeKeyboardKeys(bool shift, bool symbols)
 {
     std::vector<KeyboardKey> keys;
     const std::array<std::string, 3> rows = symbols
@@ -131,6 +131,14 @@ std::vector<KeyboardKey> KeyboardKeys(bool shift, bool symbols)
     keys.push_back({544, 394, 126, 4, "Cancel", KeyAction::Cancel});
     keys.push_back({676, 394, 146, 4, "Done", KeyAction::Done});
     return keys;
+}
+const std::vector<KeyboardKey>& KeyboardKeys(bool shift, bool symbols)
+{
+    // Layouts never change. Input reports and rendering share the same keys.
+    static const auto normal = MakeKeyboardKeys(false, false);
+    static const auto shifted = MakeKeyboardKeys(true, false);
+    static const auto punctuation = MakeKeyboardKeys(false, true);
+    return symbols ? punctuation : (shift ? shifted : normal);
 }
 void Neutralize(std::span<uint8_t> report)
 {
@@ -312,6 +320,41 @@ public:
 		}
 		return width;
 	}
+
+    // Include kerning within each suffix, excluding the pair across its left boundary.
+    void trim_to_suffix(FT_Face face, std::string& value, int size, int limit)
+    {
+        if (!face || FT_Set_Pixel_Sizes(face, 0, size) != 0)
+            return;
+        std::vector<uint32_t> characters;
+        barista::api::Utf8Characters(value, characters);
+        std::vector<int> widths(characters.size() + 1);
+        FT_UInt next = 0;
+        for (size_t i = characters.size(); i-- > 0;)
+        {
+            const auto index = FT_Get_Char_Index(face, characters[i]);
+            widths[i] = widths[i + 1];
+            if (next && index && FT_HAS_KERNING(face))
+            {
+                FT_Vector kerning{};
+                FT_Get_Kerning(face, index, next, FT_KERNING_DEFAULT, &kerning);
+                widths[i] += static_cast<int>(kerning.x >> 6);
+            }
+            if (FT_Load_Glyph(face, index, FT_LOAD_DEFAULT) == 0)
+                widths[i] += static_cast<int>(face->glyph->advance.x >> 6);
+            next = index;
+        }
+        size_t offset = 0;
+        for (int width : widths)
+        {
+            if (width <= limit)
+                break;
+            ++offset;
+            while (offset < value.size() && (static_cast<uint8_t>(value[offset]) & 0xc0) == 0x80)
+                ++offset;
+        }
+        value.erase(0, offset);
+    }
 
 	void text(FT_Face face, int x, int baseline, std::string_view value, int size,
 		Color color, uint8_t alpha = 255)
@@ -517,6 +560,7 @@ bool GamepadHomeMenu::show_keyboard(const barista::api::KeyboardRequest& request
     m_open.store(false);
     m_transition_from = 0; m_transition_started_ms = 0;
     ++m_revision;
+    ++m_keyframe_revision;
     return true;
 }
 bool GamepadHomeMenu::keyboard_open() const
@@ -531,6 +575,7 @@ void GamepadHomeMenu::finish_keyboard(barista::api::KeyboardOutcome outcome)
     m_keyboard_text.clear(); m_keyboard_request.initialText.clear();
     m_keyboard_open = false;
     ++m_revision;
+    ++m_keyframe_revision;
 }
 void GamepadHomeMenu::cancel_keyboard(uint32_t id)
 {
@@ -547,9 +592,9 @@ std::optional<barista::api::KeyboardResult> GamepadHomeMenu::take_keyboard_resul
 }
 void GamepadHomeMenu::activate_keyboard_key(size_t index)
 {
-    const auto keys = KeyboardKeys(m_keyboard_shift, m_keyboard_symbols);
+    const auto& keys = KeyboardKeys(m_keyboard_shift, m_keyboard_symbols);
     if (index >= keys.size()) return;
-    const auto key = keys[index];
+    const auto& key = keys[index];
     switch (key.action)
     {
     case KeyAction::Character:
@@ -582,7 +627,7 @@ HomeMenuUpdate GamepadHomeMenu::process_input(std::span<uint8_t> report)
 	m_touch_pressed = touch.pressed;
     if (m_keyboard_open)
     {
-        const auto keys = KeyboardKeys(m_keyboard_shift, m_keyboard_symbols);
+        const auto& keys = KeyboardKeys(m_keyboard_shift, m_keyboard_symbols);
         m_keyboard_selected = std::min(m_keyboard_selected, keys.size() - 1);
         if (pressed & (kButtonLeft | kButtonRight))
         {
@@ -595,7 +640,7 @@ HomeMenuUpdate GamepadHomeMenu::process_input(std::span<uint8_t> report)
         }
         if (pressed & (kButtonUp | kButtonDown))
         {
-            const auto selected = keys[m_keyboard_selected];
+            const auto& selected = keys[m_keyboard_selected];
             const int targetRow = selected.row + (pressed & kButtonDown ? 1 : -1);
             int distance = 10000;
             for (size_t index = 0; index < keys.size(); ++index)
@@ -721,6 +766,7 @@ HomeMenuUpdate GamepadHomeMenu::process_input(std::span<uint8_t> report)
 	if (update.display_changed)
 	{
 		++m_revision;
+		++m_keyframe_revision;
 		if (m_rumble_enabled)
 			m_rumble_until_ms.store(SteadyMilliseconds() + 90);
 	}
@@ -772,11 +818,27 @@ void GamepadHomeMenu::render(std::span<uint8_t> frame, bool battery_valid,
 {
 	if (opacity == 0 || frame.size() < DrcVideoFrameBytes)
 		return;
-	std::lock_guard lock(m_mutex);
+	// Serialize FreeType and the cached picture separately from input. Hold
+	// the input lock just long enough to capture a consistent menu state.
+	std::lock_guard render_lock(m_render_mutex);
+	std::unique_lock state_lock(m_mutex);
 	const uint64_t revision = m_revision.load();
 	if (m_cached_menu.size() != DrcVideoFrameBytes || m_cached_revision != revision ||
 		m_cached_battery_valid != battery_valid || m_cached_battery != battery_charge)
 	{
+		const auto keyboard_open = m_keyboard_open;
+		const auto keyboard_selected = m_keyboard_selected;
+		const auto keyboard_symbols = m_keyboard_symbols;
+		const auto keyboard_shift = m_keyboard_shift;
+		const auto brightness = m_brightness;
+		const auto selected_row = m_selected_row;
+		const auto rumble_enabled = m_rumble_enabled;
+		auto title = m_keyboard_request.title;
+		const auto max_characters = m_keyboard_request.maxCharacters;
+		const bool password = m_keyboard_request.password;
+		const auto keyboard_text = m_keyboard_text;
+		state_lock.unlock();
+
 		Canvas canvas;
 		canvas.clear(kCream);
 		canvas.rounded_rect(0, 0, kWidth, 72, 0, kBrown);
@@ -785,7 +847,7 @@ void GamepadHomeMenu::render(std::span<uint8_t> frame, bool battery_valid,
 		else
 			DrawCoffeeMark(canvas);
 		canvas.text(m_fonts->semibold, 72, 45, "Barista", 28, kWarmWhite);
-		canvas.text(m_fonts->regular, 342, 43, m_keyboard_open ? "GamePad keyboard" : "GamePad quick settings", 19,
+		canvas.text(m_fonts->regular, 342, 43, keyboard_open ? "GamePad keyboard" : "GamePad quick settings", 19,
 			Color{226, 210, 198});
 
 		const int battery_percent = battery_valid
@@ -797,33 +859,27 @@ void GamepadHomeMenu::render(std::span<uint8_t> frame, bool battery_valid,
 			kWarmWhite);
 		DrawBattery(canvas, 758, 24, battery_percent);
 
-        if (m_keyboard_open)
+        if (keyboard_open)
         {
-            std::string title = m_keyboard_request.title;
             while (canvas.text_width(m_fonts->semibold, title, 23) > 630 && !title.empty())
                 barista::api::EraseLastCharacter(title);
             canvas.text(m_fonts->semibold, 42, 106, title, 23, kBrown);
             canvas.stroked_rounded_rect(42, 120, 780, 58, 14, 2, kBorder, kWarmWhite);
             std::vector<uint32_t> characters;
-            barista::api::Utf8Characters(m_keyboard_text, characters);
-            const auto count = std::to_string(characters.size()) + "/" + std::to_string(m_keyboard_request.maxCharacters);
+            barista::api::Utf8Characters(keyboard_text, characters);
+            const auto count = std::to_string(characters.size()) + "/" + std::to_string(max_characters);
             const int countWidth = canvas.text_width(m_fonts->regular, count, 16);
             canvas.text(m_fonts->regular, 822 - countWidth, 105, count, 16, kMuted);
-            std::string display = m_keyboard_request.password ? std::string(characters.size(), '*') : m_keyboard_text;
+            std::string display = password ? std::string(characters.size(), '*') : keyboard_text;
             // Keep the trailing portion visible without cutting a UTF-8 scalar.
-            while (canvas.text_width(m_fonts->regular, display, 24) > 744 && !display.empty())
-            {
-                size_t next = 1;
-                while (next < display.size() && (static_cast<uint8_t>(display[next]) & 0xc0) == 0x80) ++next;
-                display.erase(0, next);
-            }
+            canvas.trim_to_suffix(m_fonts->regular, display, 24, 744);
             canvas.text(m_fonts->regular, 58, 159, display + "|", 24, kBrown);
-            const auto keys = KeyboardKeys(m_keyboard_shift, m_keyboard_symbols);
+            const auto& keys = KeyboardKeys(keyboard_shift, keyboard_symbols);
             for (size_t index = 0; index < keys.size(); ++index)
             {
                 const auto& key = keys[index];
-                const bool selected = index == m_keyboard_selected;
-                const bool toggled = key.action == KeyAction::Shift && m_keyboard_shift;
+                const bool selected = index == keyboard_selected;
+                const bool toggled = key.action == KeyAction::Shift && keyboard_shift;
                 canvas.stroked_rounded_rect(key.x, key.y, key.width, 44, 10,
                     selected ? 3 : 1, selected ? kBlue : kBorder,
                     toggled ? Color{226, 246, 253} : kWarmWhite);
@@ -849,27 +905,27 @@ void GamepadHomeMenu::render(std::span<uint8_t> frame, bool battery_valid,
 				canvas.stroked_rounded_rect(42, y, 780, 106, 18, 1, kBorder, kWarmWhite);
 		};
 
-		card(139, m_selected_row == 0);
-		canvas.circle(91, 192, 29, m_selected_row == 0 ? Color{226, 246, 253} : kCream);
-		DrawSun(canvas, 91, 192, m_selected_row == 0 ? kBlue : kMidBrown);
+		card(139, selected_row == 0);
+		canvas.circle(91, 192, 29, selected_row == 0 ? Color{226, 246, 253} : kCream);
+		DrawSun(canvas, 91, 192, selected_row == 0 ? kBlue : kMidBrown);
 		canvas.text(m_fonts->semibold, 138, 184, "Screen brightness", 22, kBrown);
 		canvas.text(m_fonts->regular, 138, 211, "Use LEFT and RIGHT to adjust", 15, kMuted);
 		for (int level = 1; level <= 5; ++level)
 		{
 			const int height = 20 + level * 7;
 			canvas.rounded_rect(609 + (level - 1) * 37, 214 - height, 24, height, 7,
-				level <= m_brightness ? kBlue : Color{222, 211, 201});
+				level <= brightness ? kBlue : Color{222, 211, 201});
 		}
 
-		card(259, m_selected_row == 1);
-		canvas.circle(91, 312, 29, m_selected_row == 1 ? Color{226, 246, 253} : kCream);
-		DrawRumble(canvas, 91, 312, m_selected_row == 1 ? kBlue : kMidBrown);
+		card(259, selected_row == 1);
+		canvas.circle(91, 312, 29, selected_row == 1 ? Color{226, 246, 253} : kCream);
+		DrawRumble(canvas, 91, 312, selected_row == 1 ? kBlue : kMidBrown);
 		canvas.text(m_fonts->semibold, 138, 304, "Rumble", 22, kBrown);
 		canvas.text(m_fonts->regular, 138, 331, "Allow vibration from games and apps", 15,
 			kMuted);
-		const Color toggle_color = m_rumble_enabled ? kGreen : Color{188, 174, 163};
+		const Color toggle_color = rumble_enabled ? kGreen : Color{188, 174, 163};
 		canvas.rounded_rect(700, 288, 84, 46, 23, toggle_color);
-		canvas.circle(m_rumble_enabled ? 761 : 723, 311, 17, kWarmWhite);
+		canvas.circle(rumble_enabled ? 761 : 723, 311, 17, kWarmWhite);
 
 		canvas.rounded_rect(42, 403, 780, 52, 16, Color{239, 227, 216});
 		auto hint = [&](int x, int button_size, std::string_view button,
@@ -893,7 +949,15 @@ void GamepadHomeMenu::render(std::span<uint8_t> frame, bool battery_valid,
 		m_cached_battery_valid = battery_valid;
 		m_cached_battery = battery_charge;
 	}
+	else
+		state_lock.unlock();
 
+	// An opaque keyboard completely replaces the game picture.
+	if (opacity == 255)
+	{
+		std::copy(m_cached_menu.begin(), m_cached_menu.end(), frame.begin());
+		return;
+	}
 	for (size_t index = 0; index < DrcVideoFrameBytes; ++index)
 		frame[index] = static_cast<uint8_t>((static_cast<unsigned>(m_cached_menu[index]) *
 			opacity + static_cast<unsigned>(frame[index]) * (255 - opacity) + 127) / 255);

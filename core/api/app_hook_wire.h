@@ -87,6 +87,21 @@ inline std::vector<uint8_t> EncodeKeyboard(const KeyboardRequest& request)
     std::copy(request.initialText.begin(), request.initialText.end(), payload.begin() + 12 + request.title.size());
     return payload;
 }
+inline bool DecodeKeyboardResult(uint32_t id, uint32_t offset, std::span<const uint8_t> payload,
+                                 KeyboardResult& result)
+{
+    if (!id || offset || payload.size() < 4 || payload.size() > 4100 ||
+        get(payload.data()) > static_cast<uint32_t>(KeyboardOutcome::Busy))
+        return false;
+    const auto outcome = static_cast<KeyboardOutcome>(get(payload.data()));
+    const std::string_view text(reinterpret_cast<const char*>(payload.data() + 4), payload.size() - 4);
+    std::vector<uint32_t> characters;
+    if ((outcome != KeyboardOutcome::Submitted && !text.empty()) ||
+        !Utf8Characters(text, characters) || characters.size() > 1024)
+        return false;
+    result = {id, outcome, std::string(text)};
+    return true;
+}
 struct Rgb { std::vector<uint8_t> bytes; unsigned width = 0, height = 0; };
 
 }

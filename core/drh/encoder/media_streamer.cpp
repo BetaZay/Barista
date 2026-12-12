@@ -708,7 +708,7 @@ void MediaStreamer::video_loop()
 	bool external_active = false;
 	bool external_connected = false;
 	uint64_t external_idle_revision = 0;
-	uint64_t home_menu_revision = 0;
+	uint64_t menu_keyframe_revision = 0;
 	uint64_t encode_failures = 0;
 	uint64_t late_video_starts = 0; // Serial sender only.
 	uint64_t backpressure_drops = 0; // Serial sender only.
@@ -813,10 +813,10 @@ void MediaStreamer::video_loop()
 		}
 		if (m_generated_pattern)
 			GeneratePattern(frame, frame_number);
-		const uint64_t current_menu_revision = m_home_menu_enabled ? m_home_menu->revision() : 0;
-		if (current_menu_revision != home_menu_revision)
+		const uint64_t current_keyframe_revision = m_home_menu_enabled ? m_home_menu->keyframe_revision() : 0;
+		if (current_keyframe_revision != menu_keyframe_revision)
 		{
-			home_menu_revision = current_menu_revision;
+			menu_keyframe_revision = current_keyframe_revision;
 			force_idr = true;
 		}
 		const uint8_t menu_opacity = m_home_menu_enabled ? m_home_menu->opacity() : 0;
@@ -1102,19 +1102,29 @@ void MediaStreamer::input_loop()
                 m_home_menu->take_keyboard_result();
                 keyboard_connection = connection;
             }
+            // A pending result keeps show_keyboard busy. Deliver native input
+            // results and cancellations before accepting a replacement form.
+            auto sendKeyboardResult = [&]
+            {
+                if (auto result = m_home_menu->take_keyboard_result())
+                {
+                    m_bridge->submit_keyboard_result(*result, keyboard_connection);
+                    play_home_menu_sound();
+                }
+            };
+            sendKeyboardResult();
             barista::api::KeyboardCommand command;
             for (unsigned count = 0; count < 16 && m_bridge->read_keyboard_command(command); ++count)
             {
                 if (command.connectionRevision != keyboard_connection) continue;
-                if (command.cancel) m_home_menu->cancel_keyboard(command.request.id);
+                if (command.cancel)
+                {
+                    m_home_menu->cancel_keyboard(command.request.id);
+                    sendKeyboardResult();
+                }
                 else if (!m_home_menu->show_keyboard(command.request))
                     m_bridge->submit_keyboard_result({command.request.id, barista::api::KeyboardOutcome::Busy, {}}, keyboard_connection);
                 else play_home_menu_sound();
-            }
-            if (auto result = m_home_menu->take_keyboard_result())
-            {
-                m_bridge->submit_keyboard_result(*result, keyboard_connection);
-                play_home_menu_sound();
             }
         }
         else
