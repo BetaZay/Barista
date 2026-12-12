@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -178,6 +179,36 @@ class BackendIdentityTests(unittest.TestCase):
         self.recipe["source"] = "b" * 40
         with self.assertRaisesRegex(ValueError, "provenance"):
             self.identity()
+
+    @unittest.skipUnless(sys.platform == "linux" and importlib.util.find_spec("pycdlib"),
+                         "Linux seed builder needs pycdlib")
+    def test_shared_ci_seed_requires_matching_deb_version_and_source(self):
+        repo = Path(__file__).resolve().parents[2]
+        script = repo / ".github/scripts/prepare-windows-seed.sh"
+        witness = self.root / "witness.json"
+        witness.write_text(json.dumps(self.witness))
+        expected = {"BARISTA_VERSION": self.recipe["version"], "GITHUB_SHA": self.recipe["source"]}
+
+        def run(name, **overrides):
+            destination = self.root / name
+            result = subprocess.run(["bash", script, self.package, witness, destination],
+                                    cwd=repo, env={**os.environ, **expected, **overrides},
+                                    text=True, capture_output=True)
+            return result, destination
+
+        for name, change in (("wrong-version", {"BARISTA_VERSION": "0.2.9"}),
+                             ("wrong-source", {"GITHUB_SHA": "b" * 40})):
+            with self.subTest(name=name):
+                result, destination = run(name, **change)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((destination / "seed.iso").exists())
+
+        result, destination = run("matched")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recipe = json.loads((destination / "recipe.json").read_text())
+        self.assertEqual(recipe["source"], expected["GITHUB_SHA"])
+        self.assertEqual(recipe["version"], expected["BARISTA_VERSION"])
+        self.assertEqual(recipe["seedSha256"], file_digest(destination / "seed.iso"))
 
     @unittest.skipUnless(importlib.util.find_spec("pycdlib"), "seed builder needs pycdlib")
     def test_legacy_migration_requires_verified_equivalent_seed(self):

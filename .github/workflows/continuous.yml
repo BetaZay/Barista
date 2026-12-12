@@ -25,7 +25,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      build: ${{ steps.changes.outputs.build }}
+      linux: ${{ steps.changes.outputs.linux }}
+      desktop: ${{ steps.changes.outputs.desktop }}
+      packages: ${{ steps.changes.outputs.packages }}
+      deb: ${{ steps.changes.outputs.deb }}
+      windows: ${{ steps.changes.outputs.windows }}
+      guest: ${{ steps.changes.outputs.guest }}
+      repositories: ${{ steps.changes.outputs.repositories }}
+      preview: ${{ steps.changes.outputs.preview }}
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -59,7 +66,7 @@ jobs:
   test:
     name: Linux build and tests
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -90,7 +97,7 @@ jobs:
   desktop:
     name: UI and core without radio engine
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -119,7 +126,7 @@ jobs:
       BARISTA_VERSION: ${{ needs.changes.outputs.version }}
       # A fresh checkout gives identical GamePad resources new filesystem timestamps.
       QT_RCC_SOURCE_DATE_OVERRIDE: '1'
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.deb == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -130,7 +137,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build git python3 python3-cryptography ffmpeg nasm pkg-config file dpkg-dev \
+          sudo apt-get install -y cmake ninja-build git python3 python3-cryptography ffmpeg nasm pkg-config file dpkg-dev python3-pycdlib \
             qt6-base-dev qt6-svg-dev qt6-multimedia-dev libpipewire-0.3-dev libxcb1-dev libxcb-xfixes0-dev xvfb xauth dbus libfreetype-dev libssl-dev libnl-3-dev libnl-genl-3-dev policykit-1 kmod systemd
       - name: Build and test package
         run: |
@@ -139,16 +146,21 @@ jobs:
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure --parallel 4 --timeout 180
           cpack --config build/CPackConfig.cmake -G DEB -B dist
-      - name: Fingerprint the tested Linux backend for Windows upgrades
+      # Both Windows jobs consume this exact seed. Neither has to wait for the other.
+      - name: Create the Windows first-launch seed from the tested DEB
+        if: needs.changes.outputs.guest == 'true' || needs.changes.outputs.windows == 'true'
         run: |
           debs=(dist/*.deb)
           [[ ${#debs[@]} = 1 && -f ${debs[0]} ]]
           python3 scripts/windows-guest-build-inputs.py --build build --package "${debs[0]}" \
             --output "$RUNNER_TEMP/backend-inputs.json"
+          bash .github/scripts/prepare-windows-seed.sh "${debs[0]}" \
+            "$RUNNER_TEMP/backend-inputs.json" "$RUNNER_TEMP/windows-provision"
       - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.guest == 'true' || needs.changes.outputs.windows == 'true'
         with:
-          name: windows-backend-inputs
-          path: ${{ runner.temp }}/backend-inputs.json
+          name: windows-provision
+          path: ${{ runner.temp }}/windows-provision/
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@v4
@@ -171,7 +183,7 @@ jobs:
     needs: changes
     env:
       BARISTA_VERSION: ${{ needs.changes.outputs.version }}
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container: fedora:44
@@ -221,7 +233,7 @@ jobs:
     needs: changes
     env:
       BARISTA_VERSION: ${{ needs.changes.outputs.version }}
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container: archlinux:latest
@@ -263,7 +275,7 @@ jobs:
   install:
     name: Install ${{ matrix.package }} in clean container
     needs: [changes, deb, rpm, arch]
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -302,7 +314,7 @@ jobs:
   repositories-test:
     name: Signed repository integration
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.repositories == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -318,15 +330,15 @@ jobs:
   windows-guest:
     name: Windows guest provisioning
     needs: [changes, deb]
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.guest == 'true'
     uses: ./.github/workflows/windows-guest.yml
     with:
       version: ${{ needs.changes.outputs.version }}
 
   windows:
     name: Windows x64
-    needs: [changes, windows-guest]
-    if: needs.changes.outputs.build == 'true'
+    needs: [changes, deb]
+    if: needs.changes.outputs.windows == 'true'
     uses: ./.github/workflows/windows.yml
     with:
       version: ${{ needs.changes.outputs.version }}
@@ -347,17 +359,32 @@ jobs:
           jobs = json.loads(os.environ["NEEDS"])
           assert jobs["changes"]["result"] == "success", "Change detection failed"
           assert jobs["docs"]["result"] == "success", "Documentation/CI checks failed"
-          full = jobs["changes"]["outputs"].get("build")
-          assert full in ("true", "false"), "Missing build decision"
-          for job in ("test", "desktop", "deb", "rpm", "arch", "install", "repositories-test", "windows-guest", "windows"):
-              expected = "success" if full == "true" else "skipped"
-              assert jobs[job]["result"] == expected, f"{job}: {jobs[job]['result']}"
+          flags = jobs["changes"]["outputs"]
+          groups = {
+              "linux": ("test",),
+              "desktop": ("desktop",),
+              "packages": ("rpm", "arch", "install"),
+              "deb": ("deb",),
+              "windows": ("windows",),
+              "guest": ("windows-guest",),
+              "repositories": ("repositories-test",),
+          }
+          for flag in (*groups, "preview"):
+              assert flags.get(flag) in ("true", "false"), f"Invalid {flag} decision"
+          if flags["preview"] == "true":
+              assert all(flags[k] == "true" for k in groups), "Preview requires every check"
+          if any(flags[k] == "true" for k in ("packages", "windows", "guest")):
+              assert flags["deb"] == "true", "Missing DEB dependency"
+          for flag, checks in groups.items():
+              expected = "success" if flags[flag] == "true" else "skipped"
+              for job in checks:
+                  assert jobs[job]["result"] == expected, f"{job}: {jobs[job]['result']}, expected {expected}"
           print("All applicable checks passed")
           PY
 
   release:
     name: Publish Preview repositories
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.changes.outputs.build == 'true' && vars.BARISTA_REPOSITORIES_ENABLED == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && needs.changes.outputs.preview == 'true' && vars.BARISTA_REPOSITORIES_ENABLED == 'true'
     needs: [changes, required]
     uses: ./.github/workflows/repositories.yml
     permissions:

@@ -26,12 +26,18 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: package-deb
-          path: ${{ runner.temp }}/barista-deb
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-backend-inputs
-          path: ${{ runner.temp }}/barista-deb
+          name: windows-provision
+          path: ${{ runner.temp }}/windows-provision
+      - name: Verify the first-launch seed used by Barista Setup
+        run: |
+          recipe="$RUNNER_TEMP/windows-provision/recipe.json"
+          digest=$(sha256sum "$RUNNER_TEMP/windows-provision/seed.iso")
+          [[ $(jq -er .seedSha256 "$recipe") == "${digest%% *}" ]]
+          [[ $(jq -er .version "$recipe") == "$BARISTA_VERSION" ]]
+          [[ $(jq -er .source "$recipe") == "$GITHUB_SHA" ]]
+          deb_version=$(jq -er .packageVersion "$recipe")
+          [[ ${deb_version%-*} == "$BARISTA_VERSION" && ${deb_version##*-} =~ ^[0-9]+$ ]]
+          echo "DEB_VERSION=$deb_version" >> "$GITHUB_ENV"
       - name: Install guest build tools
         run: |
           sudo apt-get update
@@ -39,24 +45,6 @@ jobs:
           if [[ -c /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
       - name: Test guest identity and migration from older installers
         run: /usr/bin/python3 .github/scripts/test_windows_backend_identity.py
-      - name: Check the tested Debian package
-        run: |
-          debs=("$RUNNER_TEMP"/barista-deb/*.deb)
-          [[ ${#debs[@]} = 1 && -f ${debs[0]} ]]
-          [[ $(dpkg-deb -f "${debs[0]}" Package) = barista ]]
-          deb_version=$(dpkg-deb -f "${debs[0]}" Version)
-          [[ ${deb_version%-*} = "$BARISTA_VERSION" ]]
-          [[ $(dpkg-deb -f "${debs[0]}" Architecture) = amd64 ]]
-          dpkg-deb --fsys-tarfile "${debs[0]}" | tar -xO ./usr/share/barista/build-info > "$RUNNER_TEMP/deb-build-info"
-          grep -Fx "version=$BARISTA_VERSION" "$RUNNER_TEMP/deb-build-info"
-          grep -Fx "revision=$GITHUB_SHA" "$RUNNER_TEMP/deb-build-info"
-          echo "BARISTA_DEB=${debs[0]}" >> "$GITHUB_ENV"
-          echo "DEB_VERSION=$deb_version" >> "$GITHUB_ENV"
-      - name: Create the Windows first-launch seed
-        run: |
-          /usr/bin/python3 scripts/windows-guest-smoke.py seed --package "$BARISTA_DEB" \
-            --build-inputs "$RUNNER_TEMP/barista-deb/backend-inputs.json" \
-            --version "$BARISTA_VERSION" --source "$GITHUB_SHA" --output "$RUNNER_TEMP/windows-provision"
       - name: Build and boot a guest using the first-launch seed
         run: |
           recipe="$RUNNER_TEMP/windows-provision/recipe.json"
@@ -72,12 +60,6 @@ jobs:
           sudo env LIBGUESTFS_BACKEND=direct guestfish --ro -a "$RUNNER_TEMP/test-guest.qcow2" -i \
             sh "export GUEST_KERNEL='$kernel'
           $(cat .github/scripts/check-guest-wifi.sh)"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-provision
-          path: ${{ runner.temp }}/windows-provision/
-          if-no-files-found: error
-          retention-days: 3
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -12,10 +12,20 @@ A newer commit cancels the previous run for the same PR.
 - **Documentation and CI checks** validates local inline Markdown links/images,
   runs CI helper tests, and lints the workflow and shell syntax. It does not
   fetch external links or validate heading anchors.
-- Markdown-only changes (plus images under `docs/screenshots`) skip builds.
-  Unknown history and manual/merge-queue runs use the full pipeline.
-- Code changes run Linux Debug tests, a separate UI/core-only build, and
-  Debian, Fedora RPM, and Arch Release builds with CTest.
+- Markdown and supported images under `docs/screenshots` run the always-on
+  documentation and CI helper checks. Known repository tooling changes add
+  signed repository integration without building packages.
+- Known Linux-only engine tests, reconstruction probes, and benchmark sources
+  build in Linux Debug without starting Windows or distro packaging. Portable
+  tests run on both toolchains; native Windows checks do not need an
+  independently booted guest. The Windows installer and guest checks require
+  the tested Debian package to build their first-launch seed.
+- A mixed change runs the union of the applicable checks. An unknown path,
+  unavailable history, an empty diff, manual dispatch, or merge-queue run
+  selects the full pipeline. Changes on `main` that can affect shipped
+  packages take the full paired Preview path.
+- Full builds run Linux Debug tests, a separate UI/core-only build, and Debian,
+  Fedora RPM, and Arch Release builds with CTest.
   Fedora builds a pinned, minimal upstream FFmpeg for tests only. Its packaged
   OpenH264 decoder crops frames to 854×480 even with cropping disabled, while
   reconstruction checks require all 864×480 coded pixels. The tests explicitly
@@ -47,11 +57,17 @@ file does not itself configure GitHub branch protection.
 
 ## Releases and update repositories
 
-Continuous assigns one `major.minor.build` version to all three packages. Only
-a successful full pipeline on a code-changing push to `main` can supply new
-packages to the protected repository publisher, and only after the maintainer
-enables it. PRs and docs-only pushes do not publish. A manual Continuous run on
-`main` performs the full pipeline and publishes only when repositories are
+Continuous assigns one `major.minor.build` version to the Linux packages and
+Windows installer. Windows native packaging and guest smoke tests run in
+parallel after the tested Debian package produces their shared provisioning
+seed. Both jobs must pass on a Preview build.
+
+Only a successful full pipeline selected for a releasable push to `main`
+can supply new packages to the protected repository publisher, and only when
+the repository publisher is enabled. PRs, merge queues, the experiment branch,
+and narrow documentation, test, or tooling changes do not publish.
+A manual Continuous run on `main` performs the full pipeline and publishes
+only when repositories are
 enabled; this provides an explicit bootstrap and recovery path.
 
 The publisher signs and archives Preview packages, assembles signed APT/RPM/
@@ -68,6 +84,8 @@ for signing secrets, Pages setup, immutable archives, retention, and recovery.
 ```sh
 python3 .github/scripts/check_docs.py
 python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+actionlint
+shellcheck install.sh .github/scripts/*.sh packaging/linux/package-hooks.sh
 ```
 
 The release helper tests use a fake GitHub CLI; they never publish anything.

@@ -46,12 +46,16 @@ Every new Preview publishes the tested Linux packages and Windows installer toge
 Linux and Windows Stable promotions can still advance separately.
 The Windows packages include the public key and a checksum-pinned GnuPG verifier.
 
-Continuous builds Windows x64 on code-changing PRs, the merge queue, and pushes
-to `experiment/windows` and `main`. A manual Continuous run also builds it.
-The Linux guest job creates a first-launch seed from the tested Debian package,
-installs it into a pinned Ubuntu image and cold-boots a network-isolated smoke
-test. Windows CI packages the same seed with the native app and QEMU in
-`BaristaSetup.exe`. The Windows runner checks the embedded MSI and verifies
+Continuous selects Windows x64 and guest checks independently for known
+narrow changes, and runs both for any new paired Preview. Manual Continuous
+runs and the merge queue also run both. See [job selection](ci.md#checks).
+
+After testing the Debian package, Continuous prepares and uploads one
+first-launch seed. Native Windows packaging and Linux guest provisioning both
+consume that same seed and can then run in parallel. The guest job installs it
+into a pinned Ubuntu image and cold-boots a network-isolated smoke test. The
+Windows job packages it with the native app and QEMU in `BaristaSetup.exe`.
+The Windows runner checks the embedded MSI and verifies
 that setup installs the service and preserves the GamePad profile on removal.
 Where WHPX is available, the runner also provisions and starts a fresh guest.
 Both jobs feed **CI required**. The `package-windows` Actions artifact contains
@@ -136,9 +140,11 @@ receive a new build number rather than replacing an existing package.
 
 ## Archive, promotion, and deployment
 
-Code-changing pushes and manually dispatched full Continuous runs on `main`
-supply new packages to the protected publisher after **CI required** succeeds. It validates native package
-versions, signs packages/metadata, and archives packages plus a signed
+A push to `main` that selects a paired Preview, or a manually dispatched full
+Continuous run on `main`, supplies packages to the protected publisher after
+**CI required** succeeds. A partial set of jobs never publishes a new Preview.
+The publisher validates package versions, source and provisioning metadata,
+signs the packages and indexes, and archives the packages plus a signed
 `build.json` at `build-major.minor.build`. The manifest contains unsigned input
 hashes, final package hashes, the source commit, and originating workflow run.
 

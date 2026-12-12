@@ -1,3 +1,5 @@
+import json
+import textwrap
 import unittest
 import re
 import shlex
@@ -6,37 +8,168 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
-from changes import docs_only, requires_build
+from changes import FULL, LINUX_CHECKS, checks_for_event, decisions
 from check_docs import missing_links
 
 
 class ChangeDetectionTests(unittest.TestCase):
-    def test_docs(self):
-        self.assertTrue(docs_only(["README.md", "docs/user-guide.md", "docs/screenshots/home.png"]))
+    def push(self, *paths, ref="refs/heads/main"):
+        diff = b"".join(path.encode() + b"\0" for path in paths)
+        with patch("changes.subprocess.check_output", return_value=diff):
+            return checks_for_event("push", {"before": "abc", "ref": ref})
 
-    def test_code_and_unknown_paths_require_build(self):
-        for paths in [[], ["app/gui/window.cpp"], ["README.md", ".github/workflows/continuous.yml"],
-                      ["docs/example.cpp"], ["packaging/arch/PKGBUILD"], ["CMakeLists.txt"]]:
-            self.assertFalse(docs_only(paths))
+    def test_documentation_and_ci_helpers(self):
+        self.assertEqual(self.push("README.md", "docs/user-guide.md", "docs/screenshots/home.png",
+                                   ".github/scripts/test_ci.py"), set())
+        self.assertEqual(self.push(".github/scripts/repositories.py", ".github/scripts/wait-for-pages-artifact.sh",
+                                   ".github/workflows/repositories.yml", "README.md"), {"repositories"})
 
-    def test_manual_and_unknown_history_require_build(self):
-        self.assertTrue(requires_build("workflow_dispatch", {}))
-        self.assertTrue(requires_build("merge_group", {}))
-        self.assertTrue(requires_build("push", {}))
-        self.assertTrue(requires_build("push", {"before": "0" * 40}))
+    def test_shared_changes_and_main_product_builds_are_paired(self):
+        for path in ("VERSION", "app/gui/window.cpp", ".github/workflows/continuous.yml", "docs/example.cpp",
+                     "core/drh/encoder/media_streamer.cpp", "packaging/linux/build-info.in", "CMakeLists.txt",
+                     "app/windows/host_backend.cpp", "packaging/arch/PKGBUILD", "packaging/windows/guest/media.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.push("README.md", ".github/scripts/repositories.py", path), FULL)
 
-    @patch("changes.subprocess.check_output", return_value=b"README.md\0docs/hardware.md\0")
-    def test_push_docs(self, command):
-        self.assertFalse(requires_build("push", {"before": "abc"}))
+    def test_manual_empty_and_unknown_history_require_build(self):
+        self.assertEqual(self.push(), FULL)
+        for name, event in (("workflow_dispatch", {}), ("merge_group", {}), ("push", {}),
+                            ("push", {"before": "0" * 40}), ("pull_request", {"pull_request": None})):
+            self.assertEqual(checks_for_event(name, event), FULL)
 
-    @patch("changes.subprocess.check_output", side_effect=["base\n", b"README.md\0app/main.cpp\0"])
-    def test_pr_uses_merge_base(self, command):
-        self.assertTrue(requires_build("pull_request", {"pull_request": {"base": {"sha": "abc"}}}))
+    def test_test_only_changes_select_their_toolchains_without_publishing(self):
+        self.assertEqual(self.push("core/tests/keyboard_stream_tests.cpp"), {"linux"})
+        self.assertEqual(self.push("app/windows/guest_status_test.cpp"), {"windows"})
+        self.assertEqual(self.push("core/tests/core_tests.cpp"), {"linux", "desktop", "windows"})
+        self.assertEqual(self.push(".github/scripts/check-guest-wifi.sh"), {"guest"})
+        plan = self.push("core/tests/app_hook_pixels_tests.cpp", ".github/scripts/check-guest-wifi.sh",
+                         ".github/scripts/repositories.py")
+        self.assertEqual(plan, FULL - {"packages", "preview"})
+        self.assertFalse(decisions(plan)["preview"])
+
+    def test_deb_is_required_for_both_windows_consumers(self):
+        for group in ("packages", "windows", "guest"):
+            self.assertTrue(decisions({group})["deb"])
+        for group in ("linux", "desktop", "repositories"):
+            self.assertFalse(decisions({group})["deb"])
+        self.assertFalse(any(decisions(set()).values()))
+
+    def test_non_publishing_changes(self):
+        def experiment(path):
+            return self.push(path, ref="refs/heads/experiment/windows")
+        self.assertEqual(experiment("packaging/arch/PKGBUILD"), {"packages"})
+        self.assertEqual(experiment("app/windows/host_backend.cpp"), {"windows"})
+        self.assertEqual(experiment("packaging/windows/guest/update.py"), {"guest", "windows"})
+        self.assertEqual(experiment("scripts/windows_guest_identity.py"), {"guest", "windows"})
+        self.assertEqual(experiment("core/drh/encoder/native_encoder.cpp"), FULL)
+        self.assertEqual(experiment("VERSION"), FULL)
+
+    def test_known_engine_tests_probes_and_benchmark_skip_packages_and_windows(self):
+        for path in sorted(LINUX_CHECKS):
+            with self.subTest(path=path):
+                enabled = decisions(self.push(path))
+                self.assertEqual({key for key, value in enabled.items() if value}, {"linux"})
+
+    def test_remaining_engine_and_diagnostic_sources_are_linux_only(self):
+        for name in ("app_hook_stream_tests.cpp", "hostapd_wps_tests.c", "pairing_tests.cpp",
+                     "native_encoder_recon_probe.cpp", "minih264_cabac_probe.cpp",
+                     "h264_qp_skip_probe.cpp", "native_encoder_benchmark.cpp"):
+            with self.subTest(name=name):
+                self.assertEqual(self.push(f"core/tests/{name}"), {"linux"})
+
+    def test_unknown_test_like_paths_keep_full_checks(self):
+        self.assertEqual(self.push("core/tests/new_probe.cpp"), FULL)
+        self.assertEqual(self.push("app/gui/new_test.cpp"), FULL)
+
+    def test_all_narrow_groups_together_cannot_publish(self):
+        plan = self.push("docs/ci.md", "core/tests/native_encoder_recon_probe.cpp",
+                         ".github/scripts/install-package.sh", ".github/scripts/repositories.py",
+                         "app/windows/guest_status_test.cpp", "app/gui/x11_capture_test.cpp",
+                         ".github/scripts/check-guest-wifi.sh")
+        self.assertEqual(plan, FULL - {"preview"})
+        self.assertFalse(decisions(plan)["preview"])
+
+    @patch("changes.subprocess.check_output", side_effect=["base\n", b"README.md\0app/windows/service_main.cpp\0"])
+    def test_pr_uses_merge_base_and_includes_both_sides_of_renames(self, command):
+        selected = checks_for_event("pull_request", {"pull_request": {"base": {"sha": "abc"}}})
+        self.assertEqual(selected, {"windows"})
         self.assertEqual(command.call_args_list[0].args[0], ["git", "merge-base", "abc", "HEAD"])
+        self.assertEqual(command.call_args_list[1].args[0],
+                         ["git", "diff", "--name-only", "--no-renames", "-z", "base", "HEAD"])
 
     @patch("changes.subprocess.check_output", side_effect=subprocess.CalledProcessError(1, "git"))
     def test_missing_git_history_fails_closed(self, command):
-        self.assertTrue(requires_build("push", {"before": "missing"}))
+        self.assertEqual(checks_for_event("push", {"before": "missing"}), FULL)
+
+
+class RequiredCheckTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.workflow = (root / ".github/workflows/continuous.yml").read_text()
+        gate = cls.workflow.split("  required:\n", 1)[1].split("python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+        cls.gate = textwrap.dedent(gate)
+
+    def run_gate(self, flags, **changes):
+        jobs = {"changes": {"result": "success", "outputs": flags}, "docs": {"result": "success"}}
+        for job, flag in re.findall(r"(?m)^  ([\w-]+):\n(?:(?!  \S).*\n)*?    if: needs\.changes\.outputs\.(\w+) == 'true'",
+                                    self.workflow):
+            jobs[job] = {"result": "success" if flags.get(flag) == "true" else "skipped"}
+        for job, result in changes.items():
+            jobs[job]["result"] = result
+        with patch.dict("os.environ", NEEDS=json.dumps(jobs)):
+            exec(self.gate, {"print": lambda *args: None})
+
+    def flags(self, checks):
+        return {key: str(value).lower() for key, value in decisions(checks).items()}
+
+    def test_applicable_jobs(self):
+        for checks in (set(), {"repositories"}, {"linux"}, {"desktop"}, {"packages"},
+                       {"guest"}, {"windows"}, FULL - {"preview"}, FULL):
+            with self.subTest(checks=checks):
+                self.run_gate(self.flags(checks))
+
+    def test_no_partial_or_malformed_preview(self):
+        for job in ("docs", "changes", "test", "desktop", "deb", "rpm", "arch", "install",
+                    "windows-guest", "windows", "repositories-test"):
+            with self.subTest(job=job), self.assertRaises(AssertionError):
+                self.run_gate(self.flags(FULL), **{job: "skipped"})
+        for key, value in (("windows", "false"), ("guest", "false"), ("packages", "false"),
+                           ("desktop", "false"), ("preview", ""), ("deb", "false")):
+            with self.assertRaises(AssertionError):
+                self.run_gate({**self.flags(FULL), key: value})
+        with self.assertRaises(AssertionError):
+            self.run_gate({**self.flags({"windows"}), "deb": "false"})
+        with self.assertRaises(AssertionError):
+            self.run_gate(self.flags({"windows"}), windows="failure")
+        with self.assertRaises(AssertionError):
+            self.run_gate(self.flags(set()), windows="success")
+        with self.assertRaises(AssertionError):
+            self.run_gate(self.flags(FULL), **{"windows-guest": "cancelled"})
+        with self.assertRaises(AssertionError):
+            self.run_gate(self.flags(FULL), install="failure")
+
+    def test_publish_requires_main_event_selection_and_ci_gate(self):
+        release = self.workflow.split("  release:\n", 1)[1]
+        self.assertIn("needs: [changes, required]", release)
+        for condition in ("github.event_name == 'push'", "github.event_name == 'workflow_dispatch'",
+                          "github.ref == 'refs/heads/main'", "needs.changes.outputs.preview == 'true'",
+                          "vars.BARISTA_REPOSITORIES_ENABLED == 'true'"):
+            self.assertIn(condition, release)
+        self.assertIn("source: ${{ github.sha }}", release)
+        self.assertIn("version: ${{ needs.changes.outputs.version }}", release)
+
+    def test_windows_jobs_share_one_verified_debian_seed_without_serialization(self):
+        root = Path(__file__).resolve().parents[2]
+        for name in ("windows", "windows-guest"):
+            call = self.workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("needs: [changes, deb]", call)
+            called = (root / f".github/workflows/{name}.yml").read_text()
+            self.assertIn("name: windows-provision", called)
+            self.assertIn("actions/download-artifact@v4", called)
+        deb = self.workflow.split("\n  deb:\n", 1)[1].split("\n  rpm:\n", 1)[0]
+        self.assertLess(deb.index("ctest --test-dir build"), deb.index("prepare-windows-seed.sh"))
+        self.assertEqual(self.workflow.count("name: windows-provision"), 1)
 
 
 class DocumentationTests(unittest.TestCase):
