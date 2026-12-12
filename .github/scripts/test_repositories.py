@@ -45,6 +45,24 @@ class RepositoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 repositories.version(value)
 
+    @patch("repositories.run")
+    def test_arch_database_uses_channel_version_across_digit_boundary(self, run):
+        latest = "0.1.100"
+        package = {"file": f"barista-{latest}-arch-x86_64.pkg.tar.zst", "sha256": "d" * 64}
+        desc = f"%FILENAME%\n{package['file']}\n\n%VERSION%\n{latest}-1\n\n%SHA256SUM%\n{package['sha256']}"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "barista-0.1.99-arch-x86_64.pkg.tar.zst").touch()
+            (directory / package["file"]).touch()
+            run.side_effect = ["", desc]
+            repositories.build_arch_database(directory, latest, package)
+            self.assertEqual(run.call_args_list[0].args[-3:],
+                             ("repo-add", "barista.db.tar.gz", "./" + package["file"]))
+            for invalid in (desc.replace(latest, "0.1.99"), desc.replace("d" * 64, "c" * 64)):
+                run.side_effect = ["", invalid]
+                with self.assertRaisesRegex(ValueError, "Arch database"):
+                    repositories.build_arch_database(directory, latest, package)
+
     def test_retention(self):
         now = dt.datetime.now(dt.timezone.utc)
         old = (now - dt.timedelta(days=30)).isoformat()

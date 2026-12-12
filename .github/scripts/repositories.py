@@ -300,6 +300,19 @@ def archive(existing):
     run("gh", "release", "edit", tag, "--draft=false")
 
 
+def build_arch_database(directory, latest, package):
+    # repo-add keeps one entry per package name. A shell glob can feed it
+    # 0.1.99 after 0.1.100. Keep older files available for pinned downloads
+    # but index only the version selected for this channel.
+    run("docker", "run", "--rm", "-v", str(directory.resolve()) + ":/repo", "-w", "/repo",
+        "archlinux:latest", "repo-add", "barista.db.tar.gz", "./" + package["file"])
+    desc = run("tar", "-xOf", str(directory / "barista.db.tar.gz"), "--wildcards", "*/desc")
+    expected = {"FILENAME": package["file"], "VERSION": latest + "-1", "SHA256SUM": package["sha256"]}
+    for field, value in expected.items():
+        if f"%{field}%\n{value}" not in desc.split("\n\n"):
+            raise ValueError(f"Arch database {field} does not match the signed build for {latest}")
+
+
 def prepare():
     fingerprint = os.environ["SIGNING_FINGERPRINT"]
     if not re.fullmatch(r"[A-Fa-f0-9]{40}", fingerprint):
@@ -417,8 +430,7 @@ def prepare():
         sign(suite / "Release", clear=True)
         run("createrepo_c", str(rpm))
         sign(rpm / "repodata/repomd.xml")
-        run("docker", "run", "--rm", "-v", str(arch.resolve()) + ":/repo", "-w", "/repo",
-            "archlinux:latest", "bash", "-c", "repo-add barista.db.tar.gz ./*.pkg.tar.zst")
+        build_arch_database(arch, latest, builds[latest]["packages"]["arch-x86_64"])
         # Pages forbids symlinks; pacman expects .db and .files aliases.
         for name in ("barista.db", "barista.files"):
             alias = arch / name

@@ -92,7 +92,7 @@ echo test > %{buildroot}/usr/share/barista/test
         def fake_run(*args, cwd=None):
             if args[0] == "docker":
                 directory = Path(args[4].split(":")[0])
-                return real_run("repo-add", "barista.db.tar.gz", *[p.name for p in directory.glob("*.pkg.tar.zst")], cwd=directory)
+                return real_run(*args[args.index("repo-add"):], cwd=directory)
             if args[0] != "gh":
                 return real_run(*args, cwd=cwd)
             if args[1] == "api":
