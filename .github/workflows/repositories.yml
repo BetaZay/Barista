@@ -38,6 +38,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     permissions:
+      actions: read
       contents: write
       pages: write
       id-token: write
@@ -81,8 +82,13 @@ jobs:
         run: python3 .github/scripts/repositories.py prepare
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
+        id: upload-pages
         with:
           path: site
+      - name: Wait for the Pages artifact
+        env:
+          ARTIFACT_ID: ${{ steps.upload-pages.outputs.artifact_id }}
+        run: bash .github/scripts/wait-for-pages-artifact.sh github-pages "$ARTIFACT_ID"
       - uses: actions/deploy-pages@v4
         id: deploy
       - name: Finalize publication and clean up releases
@@ -98,10 +104,16 @@ jobs:
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-pages-artifact@v3
+        id: upload-windows-pages
         if: steps.windows-notice.outputs.changed == 'true'
         with:
           name: github-pages-windows
           path: site
+      - name: Wait for the refreshed Windows notice artifact
+        if: steps.windows-notice.outputs.changed == 'true'
+        env:
+          ARTIFACT_ID: ${{ steps.upload-windows-pages.outputs.artifact_id }}
+        run: bash .github/scripts/wait-for-pages-artifact.sh github-pages-windows "$ARTIFACT_ID"
       - uses: actions/deploy-pages@v4
         if: steps.windows-notice.outputs.changed == 'true'
         with:
