@@ -1299,3 +1299,251 @@ produced 95,800 nonzero samples among 479,232 captured samples. Captured audio
 was never saved. The installed local build passed 66/66 Release CTest tests.
 Rollback restores the previous frontend; no engine replacement is needed.
 Upstream submission validation is recorded in the pull request.
+
+## December 6, 2026 — Smash keyframe CPU profile
+
+The earlier physical Smash session recovered after three reported incomplete
+frames, but the player saw stutter and tearing. Its timing report measured
+elapsed encode time only. For the follow-up trial, `DRCD_PROFILE_IDR=1` samples
+the encoder thread's Linux CPU clock around the same Encode call as the wall
+clock. Each five-second report includes paired totals for actual IDRs, the
+subset exceeding 16.683 ms, and the wall/CPU pair for the slowest IDR in the
+window. The profile fields use microseconds. A failed CPU clock read is
+excluded from both members of a pair. The default leaves profiling disabled.
+
+An isolated two-vCPU WHPX run encoded four saved Smash GamePad frames (two
+distinct images) at QP28 and preset 5. Each thirteenth frame requested an IDR;
+the first 52 frames were warm-up. Across 188 measured IDRs, mean wall/CPU was
+3.710/3.706 ms, wall p95 was 4.260 ms, and the maximum was 4.698 ms.
+An intentional 25 ms sleep used 0.067 ms of thread CPU. This baseline ran
+without the radio, using the Ubuntu maintenance kernel and the installed guest
+userspace. Raw pairs are in `build-win-offline/guest/idr-profile-stage.log`.
+The boot-tested trial engine SHA-256 is
+`2684ab272ca9e2170900f2a019a996b459879199e972fa8857aa54c88acb0a16`.
+
+In the installed Barista 0.1.93 guest on the physical Nano and GamePad, the
+Smash AppHook connection supplied 25 distinct five-second reports at QP28.
+Every IDR had a valid paired measurement. The 225 IDRs averaged 10.795 ms wall
+and 10.048 ms guest thread CPU. Four exceeded 16.683 ms, averaging 18.485 ms
+wall and 16.358 ms CPU. The single slowest measured IDR took 19.690 ms wall
+and 16.263 ms CPU. The transport send-error count stayed at zero. The earlier
+all-frame 118 ms maximum did not recur among the measured IDRs.
+
+The 2.127 ms mean difference on over-budget IDRs is elapsed time outside the
+guest's accounting for this thread. Guest-local scheduling, blocking and
+hypervisor time accounting can affect that difference. The available Windows
+dispatch counters did not isolate this two-vCPU guest. Host scheduling time
+per frame remains unmeasured. Raw live intervals:
+`build-win-offline/guest/smash-live-idr-20261206-130900.jsonl`.
+
+### Smash keyframe stage profile, December 6
+
+The local measurement engine samples one macroblock in each consecutive group
+of 20, varying its position across groups and frames. This covers 81 of the
+1,620 blocks in every measured keyframe. Stage estimates use encoder-thread CPU
+time, subtract a calibrated clock-read cost and scale the samples by 20.
+Separate whole-frame timers measure elapsed time, thread CPU and CPU inside
+`H264E_encode`. The 4×4 prediction measurement includes the trial transforms
+and reconstruction used to choose a mode. The final transform measurement
+covers work after mode selection.
+
+In a two-vCPU guest, four alternating-control runs (off, on, on, off) encoded
+the same 520-frame sequence from saved Smash images at QP28 and preset 5.
+All four output streams matched SHA-256
+`c1f2eea5a93b7c19775c503eeb2a0bd9c24c6d41a64a830cc80a21dfe4c382ae`.
+Across 36 warmed keyframes per run, the probe added about 0.15 ms of thread CPU
+on average. Live stage values are estimates and retain their sampling error.
+The local trial engine SHA-256 is
+`a9f52b58e5646b7094eb5f42bb74e34ccc31211b1a48cbde687e86c472661d60`.
+
+In the first 31 complete live Smash intervals (289 keyframes), the mean was
+7.525 ms elapsed and 7.165 ms thread CPU. Of that CPU, 7.104 ms was inside
+`H264E_encode`. The sampled stages averaged 3.304 ms encoding residual
+coefficients with CABAC, 1.533 ms evaluating 4×4 prediction, 0.658 ms encoding
+CABAC headers, 0.480 ms in final transform/quantization/reconstruction, 0.463 ms
+deblocking, 0.224 ms packing coefficients, and 0.091 ms evaluating 16×16
+prediction. The sampled miscellaneous block work was 0.934 ms; extrapolating
+all eight buckets overshot measured codec CPU by 0.582 ms. Use whole-frame
+timers for totals.
+
+Ranking five-second intervals by mean keyframe CPU, the busiest seven averaged
+8.664 ms and the lightest seven averaged 6.368 ms. Residual coding accounted
+for approximately 1.789 ms of the 2.296 ms difference. The peak keyframe took
+14.078 ms elapsed and 11.804 ms CPU. None of these keyframes crossed the
+16.683 ms deadline. Status calls then timed out. A read-only scan of the active
+guest snapshot recovered overlapping reports but no over-budget sample.
+Local capture: `build-win-offline/guest/smash-live-stages-20261206-132223.jsonl`.
+
+## December 7, 2026 — Format send backpressure during Smash
+
+The frozen Windows guest logged video backpressure at 17:52:42 Mountain time
+and a fatal format-scheduler error four seconds later. The format packet uses
+the audio UDP socket. The old scheduler discarded the exception, so the record
+does not identify the error on that socket. The saved log is
+`build-win-offline/guest/smash-install/frozen-clock-20261207-185139.log`.
+
+The local sender retries a format after `EAGAIN` or `EWOULDBLOCK` at the
+next 59.94 Hz tick. Video waits for a successful format send. The same rule
+applies to the format-only slot after a keyframe. A fatal transport error
+reaches the engine log with its original text and, for a socket failure, its
+Linux errno. Explicit shutdown also releases a producer waiting for a slot.
+The guest stayed on its original engine to preserve the frozen session.
+
+All 66 Linux Release tests passed. The format scheduler, video backpressure
+and media recovery tests also passed five consecutive runs each. With repeated
+startup `EAGAIN`, the loopback receiver saw its first keyframe after the socket
+cleared. A midstream `EAGAIN` preserved the AppHook connection. Injected
+`ENETUNREACH` produced `Network is unreachable (errno=101)` in the fatal
+event. Physical playback remains untested for this build. The local
+`build-win-offline/linux/app/drcd` SHA-256 is
+`d795be8709c0fc88edcf30121f689133bfa5a3784f00199e62882827b10715e4`.
+
+The subsequent local Windows install passed all 34 Windows tests and reused
+the installed Ubuntu base. A read-only hash of the guest's
+`/usr/libexec/barista/barista-engine.guest` matched the tested engine above.
+After the service restarted, the saved GamePad and the original Smash process
+reconnected through AppHook. An initial transport report showed active
+streaming, 7,031 video packets, 3,509 audio packets and zero send errors.
+Recovery from a format `EAGAIN` on the physical pad remains unverified.
+
+## December 11, 2026 — Separating a USB stall from the Smash freeze
+
+The later December 7 freeze occurred after installing the format retry.
+The saved guest snapshot yielded 230 consecutive five-second reports from
+19:28:19 through 19:47:24 Mountain time. The last reported 663,345 video
+packets, 201,608 audio packets, zero command timeouts and zero send errors.
+Subsequent Windows status calls timed out. The serial capture marker was
+absent. The stored heartbeat predated this run. Windows recorded the USB/IP
+client disconnect at 20:18:09 when the session ended. This does not rule out
+an earlier stall in an open connection. The busy QEMU thread spent 6.09 CPU
+seconds in 6.12 seconds. Host stacks showed virtual CPU execution and I/O,
+without identifying the Linux instruction.
+
+Local probes used the installed Ubuntu kernel, two WHPX vCPUs, a disposable
+disk and blank state. The real guest control service, USB relay and AppHook
+bridge ran with a loopback echo in place of the USB/IP device and a synthetic
+media sink in place of the encoder. No game, wireless traffic or physical pad
+was involved. Local evidence is under `build-win-offline/guest/smash-install/`.
+
+| Probe | Observation |
+| --- | --- |
+| `probe-20261211-192027` | 13,187 synthetic frames, 108,596 echo replies and 587 successful status queries in approximately 155 seconds. Maximum status latency was 11.54 ms. |
+| `probe-20261211-192507` | Pausing the Windows reader for 15 seconds filled the Linux USB output queue. All 32 MiB returned in order after resuming. The media path kept moving and all 113 status calls completed within 9.18 ms. |
+| `probe-20261211-192626` | Two eight-second injections used zero-length system calls to simulate writes returning zero. The original loop retried 16,755,412 times. Waiting 1 to 50 ms between retries reduced this to 165. Both recovered. |
+| `probe-20261211-192940` | Repeated the fault with the actual patched relay. It retried 165 times, resumed in order and completed all 98 status calls within 9.47 ms. |
+
+The [Linux virtio console driver](https://github.com/torvalds/linux/blob/v7.0/drivers/char/virtio_console.c#L577-L585)
+can return zero on a failed queue submission. No spontaneous zero return was
+observed. An earlier Python-only simulation in `probe-20261211-192349` omitted
+the system call and interfered with other Python threads. Its much larger
+slowdown did not repeat with zero-length system calls.
+
+The local change retains pending bytes across a zero return and resets the
+delay as soon as a write progresses. A persistent stall can still block USB.
+Opt-in diagnostics now sample the three virtio ports over the independent
+serial connection. For the next physical session enable
+[kernel capture](windows-experiment.md#investigating-a-guest-freeze) before
+connecting and confirm fresh counters. This trial did not establish the
+cause of the whole-session freeze.
+
+All 35 Windows and 66 Linux Release tests passed. The previous engine hash,
+QP28 and Ubuntu base are unchanged. The verified local `BaristaSetup.exe`
+has SHA-256 `9ff42a024cfc86904a0db404532fe597f01b81300ee7dd9b8e6e0d70372574bb`.
+Its seed passed an offline update and cold boot on a new overlay, including
+GetStatus, ListAdapters and Shutdown. The installed system was left unchanged.
+For comparison the preceding local installer remains in `windows/BaristaSetup.exe`
+under the same evidence directory.
+
+## December 11, 2026 — Encoder and keyboard performance
+
+The native encoder now reuses neighboring macroblock state, skips unused
+coefficient copies, and reads aligned input directly. Unaligned frames keep
+the copy path. The keyboard measures the visible suffix in one pass with
+kerning, avoiding repeated layout of the text while input waits on the
+same lock. The Windows guest keeps QP28, preset 5, zero motion, existing
+recovery timing and packet sizes. The packaged launcher leaves IDR profiling
+off by default.
+
+In the earlier isolated WSL comparison, median predicted-frame CPU time
+across six run means fell from 1.486 to 1.324 ms for Smash and from 2.517
+to 2.374 ms for Wind Waker. A forced keyboard redraw at 1,024 characters
+fell from 136.27 to 4.85 ms (median of nine). These measurements exclude
+GamePad delivery.
+
+The Release suites passed all 66 Linux and 35 Windows tests. CABAC bytes,
+diagnostic CAVLC bytes and reconstructed pixels matched the saved probe in
+default, QP28, QP30, planar and fast modes. Regression tests cover aligned
+and unaligned input, input immutability, long UTF-8 entries, masking and
+submission. Cemu received one submission in the Linux loopback. The Windows
+form test also covered cancellation, local fallback and dismissal.
+
+The Windows 0.1.93 installer passed package verification and an offline
+guest update and cold boot on a disposable overlay. The installed service
+then initialized the updated backend on the existing Ubuntu environment.
+A read-only check of the installed engine matched the Release binary.
+The installed offline check returned API 3, service 0.1.93 and idle, then
+shut down cleanly. WHPX logged interrupt injection warnings during the
+disposable boots. Both completed their checks.
+
+- Engine SHA-256 `93e441cff69805e98ff34b6d8be72cce9e715a962fd79415a756288c94492c3c`
+- Setup SHA-256 `7c947548731281f531660f6bdfee2d1ab8988471cce43ed10bdf4437abc19cbe`
+- Local evidence in `build-win-offline/guest/optimized/` and
+  `build-win-offline/keyboard-optimized/`. The former contains the previous
+  installer, guest overlay and matching provisioning files in `backup/`.
+
+Accepted for local testing. No radio session or physical GamePad trial ran.
+
+## December 11, 2026 — GamePad keyboard redraws
+
+The user saw lag and tearing on Barista's own keyboard during a physical
+AppHook submission test. Each edit or highlight change invalidated the
+picture cache and requested an IDR, which also reserved a format-only
+slot. A mock GamePad reproduced an extra IDR on a single letter with the
+previous engine. That test now checks actual packet headers for transitions
+and predicted updates.
+
+Opening and closing the keyboard still request an IDR. Input edits now
+invalidate only the cached picture. The renderer copies the current menu
+state before drawing so the input worker can accept taps during rasterization.
+It reuses key layouts and copies opaque I420 frames directly. The quick
+settings keyframe policy, requested recovery, 60-frame refresh, guest QP28,
+preset 5, zero motion and 1,694-byte payloads are unchanged.
+
+The local Release probe used 56 pictures, including 12 edits and both
+transitions. It counted packets from actual encoded chunk sizes with a
+16-byte VSTRM header per packet. Both runs rendered the same pixels
+(checksum `5857feedffdc1bca`).
+
+| Measure | Previous | Updated |
+| --- | ---: | ---: |
+| IDRs and corresponding format-only slots | 14 | 2 |
+| Video packets | 364 | 289 |
+| Video bytes including headers | 209,970 | 42,495 |
+| Median redraw CPU time | 4.12 ms | 3.29 ms |
+| Median cached draw CPU time | 614 µs | 13 µs |
+
+The probe excluded radio loss and guest scheduling. All 66 Linux and 35
+Windows tests passed. The offline guest accepted the update and cold boot.
+Local logs are in `build-win-offline/guest/typing/`, with the previous
+installer, engine and overlay in its `backup/` directory. The two benchmark
+logs and probe are in `build-win-offline/keyboard-optimized/`.
+
+- Engine SHA-256 `dfc6bb67b0744cfa1c57986034cb7da7c4e527b4713d2e771e878d281d57e3d9`
+- Installer SHA-256 `e10a728f4adfa8b9aac37c66df66393b54ebfcbd42cdedb206a0b61eb982d14d`
+
+The engine inside the installed guest matched the Release build. Both the
+mock packet check and the keyboard input suite passed five consecutive runs.
+
+**Retained after a physical comparison.** The user reported that both
+typing lag and tearing improved on the GamePad. The temporary Cemu client
+opened the native keyboard through the installed Windows session and
+confirmed the submitted text matched its in-memory UTF-16BE receiver.
+No game was running during the comparison. The client disconnected after
+submission, leaving the GamePad session available.
+
+The four guest samples around the test reported no over-budget encodes
+and 10 to 21 resync events per interval. These counters do not measure
+visible tears or end-to-end latency. Timing samples are in
+`build-win-offline/guest/typing/typing-timing.log`. The Cemu test source
+and outcome are in its local `build/keyboard-live.cpp` and
+`build/typing-live-result.log`.

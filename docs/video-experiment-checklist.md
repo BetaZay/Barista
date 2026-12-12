@@ -3,6 +3,18 @@
 Checked entries have a recorded outcome, not necessarily a successful fix.
 Detailed measurements are in [the experiment report](gamepad-recovery-experiment.md).
 
+- [x] **Avoid a full keyframe per keyboard edit — retained on Windows.**
+  The user confirmed less lag and tearing on the GamePad keyboard.
+  Opening and closing still trigger full frames. The 12-edit test went from
+  14 keyframes to 2, with the same rendered pixels. See the December 11
+  GamePad keyboard redraws entry for the live test and rollback.
+
+- [x] **Reduce native encoder and software keyboard work — accepted for
+  local testing.** Both bitstreams and reconstructed pixels matched the
+  previous encoder across five probe configurations. The Cemu loopback
+  submitted the form once. See the December 11 performance entry for the
+  installed build and rollback. Physical playback and input remain untested.
+
 - [x] **Resume stopped media after leaving radio range — accepted locally.**
   The contributor confirmed automatic video reconnection on SteamOS after
   leaving and re-entering range. Loopback send-error injection and retained
@@ -263,6 +275,30 @@ Detailed measurements are in [the experiment report](gamepad-recovery-experiment
   partway through both a predicted frame and its recovery keyframe. Physical
   GamePad verification is pending. See the socket backpressure entry in the
   experiment report.
+
+- [x] **Profile Smash keyframes on the real Windows guest.** Of 225 measured
+  IDRs, four exceeded the frame period. They averaged 18.49 ms elapsed and
+  16.36 ms of encoder-thread CPU. The earlier extreme spike remains open.
+  See the December 6 CPU profile in the experiment report.
+
+- [x] **Measure the stages of live Smash keyframe encoding.** Across the first
+  289 keyframes the largest stage was CABAC residual coding. Its CPU cost grew
+  by about 1.79 ms between the lightest and busiest groups of reporting windows.
+  The peak was 14.08 ms elapsed. Stage attribution for the earlier over-budget
+  frames remains open. See the December 6 stage profile in the experiment report.
+
+- [ ] **Verify format send recovery on the physical GamePad.** The December 7
+  Smash session reported a fatal format send without its cause. The local
+  change covers temporary socket backpressure. The later live session froze
+  with zero send errors in the available reports. A physical format
+  `EAGAIN` followed by recovery has yet to be observed.
+
+- [x] **Isolate Windows USB relay stalls in a disposable guest.** A full
+  virtual USB queue and simulated zero-byte writes both left the service
+  responsive. The local retry change eliminated the busy loop during the
+  injected stall. The December 7 whole-session freeze remains unexplained.
+  See the December 11 measurements and the opt-in serial counters in
+  [the Windows guide](windows-experiment.md#investigating-a-guest-freeze).
 
 Further candidates need a concrete hypothesis before becoming trials:
 
