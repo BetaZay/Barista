@@ -112,6 +112,18 @@ class BackendIdentityTests(unittest.TestCase):
         self.assertNotEqual(self.identity(), original)
         self.assertEqual(self.environment(), environment)
 
+    def test_whpx_boot_fix_reuses_existing_ubuntu_environment(self):
+        guest = Path(__file__).resolve().parents[2] / "packaging/windows/guest"
+        self.config["write_files"][2]["content"] = (guest / "runtime-files").read_text()
+        for name in ("configure-engine.sh", "check.sh"):
+            entry = {"path": f"/opt/barista-test/{name}", "content": "old runtime"}
+            self.config["write_files"].append(entry)
+            previous, environment = self.identity(), self.environment()
+            entry["content"] = (guest / name).read_text()
+            with self.subTest(name=name):
+                self.assertNotEqual(self.identity(), previous)
+                self.assertEqual(self.environment(), environment)
+
     def test_image_compatibility_rejects_system_or_bootstrap_changes(self):
         original = self.environment()
         for field in ("baseSha256", "aptSnapshot"):

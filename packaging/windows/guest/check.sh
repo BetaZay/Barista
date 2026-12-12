@@ -2,6 +2,14 @@
 set -eu
 trap 'poweroff' EXIT
 exec > /dev/ttyS1 2>&1
+# Verify the booted kernel, including on a base created by an older installer.
+# Keep successful checks silent so the offline report starts with uname -r.
+if [ -f /opt/barista-test/package-version ]; then
+    if ! grep -qw nousershstk /proc/cmdline || grep -qw user_shstk /proc/cpuinfo; then
+        echo 'Barista guest failed the WHPX shadow stack compatibility check.'
+        exit 1
+    fi
+fi
 if [ -e /sys/firmware/qemu_fw_cfg/by_name/opt/barista/control/raw ] || [ -e /dev/virtio-ports/org.barista.control.1 ]; then
     state=/dev/disk/by-id/virtio-barista-state
     udevadm settle --timeout=15

@@ -104,6 +104,18 @@ at about 58 frames per second.
 
 ### Investigating a guest freeze
 
+The Windows guest boots with `nousershstk` to work around
+[QEMU WHPX issue 5031](https://gitlab.com/qemu-project/qemu/-/work_items/5031).
+On affected systems, activating a user shadow stack can cause a page fault
+in `systemd` and a kernel panic. Cemu may continue playing while the GamePad
+picture and controls freeze. The time to failure varies.
+
+This disables one return-address protection inside the managed Ubuntu guest.
+Windows and native Linux installations keep their existing security settings.
+An offline backend update applies the same GRUB setting to existing compatible
+environments. At startup Barista checks the kernel command line and verifies
+that `user_shstk` is absent from `/proc/cpuinfo`.
+
 An administrator can enable serial diagnostics for the next guest session by
 creating an empty `capture-kernel` file next to that Windows account's
 `pairings.raw`. From an elevated PowerShell running as the affected user:
@@ -121,7 +133,22 @@ kernel faults, stack symbols, and driver errors. An independent guest process
 writes its monotonic uptime every five seconds. Each heartbeat includes its
 Windows UTC receipt time. Continuing heartbeats while control calls time out
 show that Linux userspace can still run. A gap establishes silence on this
-diagnostic path; it cannot identify the cause by itself.
+diagnostic path. It cannot identify the cause by itself.
+
+When Linux exposes virtio port statistics, each heartbeat is followed by
+records for the available `control`, `usb` and `media` ports. Check for fresh
+timestamps and increasing counters while playing before relying on a trace.
+The `guest` and `host` flags indicate open endpoints. The `full` flag samples
+the guest's outbound queue. Cumulative byte counts are from Linux's
+perspective. `tx` goes to Windows, `rx` comes from Windows, and `discarded`
+counts discarded input. These counters cannot establish radio delivery.
+
+During a freeze, compare several samples while a status request is pending.
+If `usb` stops advancing while `control` and `media` advance, investigate
+the USB relay and radio. If `control` receives bytes but sends no reply,
+check the guest command handler and Linux service. If all three stop
+together, check whether the serial heartbeat continues and look for a
+kernel stack. Idle ports can legitimately have unchanged counters.
 
 Remove `capture-kernel` before the next session to turn capture off. The
 retained logs can be read or removed by an administrator after the guest exits.
