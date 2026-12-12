@@ -37,6 +37,7 @@ void ClassifyStatusEvent(std::string_view message)
 		EmitDiagnostic("MEDIA_BACKPRESSURE", "media");
 	else if (message.find("Video send failed") != std::string_view::npos ||
 		message.find("Video sender failed") != std::string_view::npos ||
+		message.starts_with("Format scheduler failed; stopping media") ||
 		message.find("Test media failed") != std::string_view::npos)
 		EmitDiagnostic("MEDIA_SEND_FAILED", "media");
 	else if (message.find("Wi-Fi AP was stopped externally") != std::string_view::npos)

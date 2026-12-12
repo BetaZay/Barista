@@ -706,13 +706,20 @@ void MediaStreamer::video_loop()
 	m_transport.report_status("Video motion search setting: integer-pixel luma motion; fractional search disabled, preset 5 retained");
 	m_transport.report_status("Video recovery: requested IDRs; cyclic intra-refresh is not implemented");
 	SerialVideoSender sender;
-	FormatSlotScheduler formats([&](std::optional<uint32_t> legacy) {
-		const uint32_t stamp = legacy.value_or(FormatVideoTimestamp(m_transport.timestamp_us()));
+	FormatSlotScheduler formats(m_stop, [&](std::optional<uint32_t> legacy) -> std::optional<uint32_t> {
+		const uint32_t stamp = legacy ? *legacy : FormatVideoTimestamp(m_transport.timestamp_us());
 		const auto packet = BuildVideoFormatPacket(stamp);
 		std::string send_error;
-		if (!m_transport.send(barista::drh::RuntimeChannel::Audio, packet, send_error))
+		bool would_block = false;
+		if (!m_transport.send(barista::drh::RuntimeChannel::Audio, packet, send_error, &would_block))
+		{
+			if (would_block) return std::nullopt;
 			throw std::runtime_error("format send failed: " + send_error);
+		}
 		return stamp;
+	}, [&](const std::string& reason) {
+		m_stop.store(true);
+		m_transport.report_status("Format scheduler failed; stopping media: " + reason);
 	});
 	m_transport.report_status("DRH encoder v2: finalized CABAC slice, logical six-row chunks, two-byte read-ahead, owned output");
 	m_transport.report_status("Video pipeline: independent serial sender; at most one next frame encoding");
@@ -834,11 +841,7 @@ void MediaStreamer::video_loop()
 		artifact_dumped |= dump_frame;
 		FormatSlotScheduler::Slot slot;
 		if (!formats.Reserve(idr, send_time_video ? std::nullopt : std::optional(timestamp), slot))
-		{
-			m_transport.report_status("Format scheduler failed; stopping media");
-			m_stop.store(true);
 			break;
-		}
 		if (m_stop.load()) break;
 		const auto frame_deadline = slot.published +
 			(send_time_video ? kFormatVideoLead : std::chrono::microseconds(0));
@@ -1006,11 +1009,7 @@ void MediaStreamer::video_loop()
 		m_transport.report_status("Video sender failed while finishing media");
 		m_stop.store(true);
 	}
-	if (!formats.Finish())
-	{
-		m_transport.report_status("Format scheduler failed while finishing media");
-		m_stop.store(true);
-	}
+	formats.Finish();
 	if (pipe)
 		::pclose(pipe);
 }

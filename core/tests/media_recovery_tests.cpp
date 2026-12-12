@@ -2,6 +2,7 @@
 #include "drh/encoder/media_streamer.h"
 #include "api/app_hook.h"
 #include <arpa/inet.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -12,16 +13,23 @@
 #include <thread>
 #include <unistd.h>
 
-namespace { std::atomic_bool failFormat{false}; }
+namespace {
+std::atomic_int nextFormatError{0};
+std::atomic_bool blockFormats{false};
+}
 extern "C" ssize_t __real_sendto(int, const void*, size_t, int, const sockaddr*, socklen_t);
 extern "C" ssize_t __wrap_sendto(int fd, const void* data, size_t size, int flags,
                                  const sockaddr* address, socklen_t length)
 {
     if (address && address->sa_family == AF_INET && size == 32 &&
-        ntohs(reinterpret_cast<const sockaddr_in*>(address)->sin_port) == 50121 && failFormat.exchange(false))
+        ntohs(reinterpret_cast<const sockaddr_in*>(address)->sin_port) == 50121)
     {
-        errno = ENETUNREACH;
-        return -1;
+        const int injected = nextFormatError.exchange(0);
+        if (injected || blockFormats.load())
+        {
+            errno = injected ? injected : EAGAIN;
+            return -1;
+        }
     }
     return __real_sendto(fd, data, size, flags, address, length);
 }
@@ -44,6 +52,7 @@ int main()
     std::string error;
     if (!transport.start({.console_address="127.0.0.1", .gamepad_address="127.0.0.2"}, error)) return 3;
     barista::drh::MediaStreamer media(transport, "");
+    blockFormats.store(true);
     if (!media.start(error)) return 4;
     barista::api::AppHook client(false);
     if (!client.start(endpoint, error)) return 5;
@@ -61,14 +70,47 @@ int main()
     auto frameArrived = [&](bool requireIdr) {
         uint8_t bytes[2048]; ssize_t count;
         while ((count = recv(video, bytes, sizeof(bytes), 0)) > 0)
-            if (count >= 16 && (bytes[2] & 0x40) && (!requireIdr || (bytes[2] & 0x80))) return true;
+            if (count >= 16 && (bytes[2] & 0x40) &&
+                (!requireIdr || std::find(bytes + 8, bytes + 16, 0x80) != bytes + 16)) return true;
         return false;
     };
-    if (!waitFor([&] { return client.connected() && frameArrived(false); })) return 6;
+    // No video can precede its format packet, even if several format slots are missed.
+    if (!waitFor([&] { return transport.stats().send_errors >= 3; }) ||
+        !media.running() || transport.stats().video_packets_sent != 0)
+    {
+        std::cerr << "Repeated format EAGAIN did not hold video for a successful format send\n";
+        return 17;
+    }
+    blockFormats.store(false);
+    if (!waitFor([&] { return client.connected() && frameArrived(true); })) return 6;
     const auto connectionBefore = client.connection_revision();
-    failFormat.store(true); // The next actual format send fails like a range-loss send.
+    const auto errorsBeforeTransient = transport.stats().send_errors;
+    nextFormatError.store(EAGAIN);
+    if (!waitFor([&] { return transport.stats().send_errors > errorsBeforeTransient; })) return 18;
+    const auto videoAfterTransient = transport.stats().video_packets_sent;
+    if (!waitFor([&] { return transport.stats().video_packets_sent > videoAfterTransient + 20; }) ||
+        !media.running() || !client.connected() || client.connection_revision() != connectionBefore ||
+        transport.stats().send_errors != errorsBeforeTransient + 1)
+    {
+        std::cerr << "Video did not resume on the same AppHook connection after a format EAGAIN\n";
+        return 19;
+    }
+
+    const auto errorsBeforeFatal = transport.stats().send_errors;
+    nextFormatError.store(ENETUNREACH);
     if (!waitFor([&] { return !media.running(); })) return 7;
-    if (!transport.stats().running || transport.stats().send_errors != 1) return 8;
+    if (!transport.stats().running || transport.stats().send_errors != errorsBeforeFatal + 1) return 8;
+    const auto expected = std::string("Format scheduler failed; stopping media: format send failed: ") +
+        std::strerror(ENETUNREACH) + " (errno=" + std::to_string(ENETUNREACH) + ")";
+    if (!waitFor([&] {
+        while (auto event = transport.consume_status_event())
+            if (*event == expected) return true;
+        return false;
+    }))
+    {
+        std::cerr << "Missing fatal format send diagnostic: " << expected << '\n';
+        return 20;
+    }
     // Discard the old stream's buffered packets before requiring a new IDR.
     while (frameArrived(false)) {}
     if (!media.start(error)) return 9; // Same path used by the backend's recovery poll.
@@ -77,7 +119,26 @@ int main()
     // The existing client object reconnects; no new desktop capture/permission is needed.
     const auto before = transport.stats().video_packets_sent;
     if (!waitFor([&] { return transport.stats().video_packets_sent > before + 20; })) return 11;
+    while (transport.consume_status_event()) {}
+    const auto errorsBeforeStop = transport.stats().send_errors;
+    blockFormats.store(true);
+    if (!waitFor([&] { return transport.stats().send_errors >= errorsBeforeStop + 2; })) return 21;
+    const auto stoppingAt = steady_clock::now();
     media.stop();
+    if (steady_clock::now() - stoppingAt > seconds(2))
+    {
+        std::cerr << "Stopping under sustained format backpressure took longer than two seconds\n";
+        return 22;
+    }
+    blockFormats.store(false);
+    while (auto event = transport.consume_status_event())
+    {
+        if (event->find("Format scheduler failed") != std::string::npos)
+        {
+            std::cerr << "Normal shutdown reported a scheduler failure: " << *event << '\n';
+            return 23;
+        }
+    }
     client.stop();
 
     // A replay worker exits itself after a failed send. Its std::thread
@@ -99,12 +160,12 @@ int main()
     unsetenv("BARISTA_MUG_SOCKET");
     setenv("DRCD_REAL_REPLAY", recording.c_str(), 1);
     barista::drh::MediaStreamer replay(transport, "", true);
-    failFormat.store(true);
+    nextFormatError.store(ENETUNREACH);
     if (!replay.start(error)) return 13;
     const auto deadline = steady_clock::now() + seconds(2);
     while (replay.running() && steady_clock::now() < deadline)
         std::this_thread::sleep_for(milliseconds(5));
-    if (replay.running() || failFormat.load()) return 14;
+    if (replay.running() || nextFormatError.load()) return 14;
     // Let the replay loop finish its 17 ms inter-loop delay and exit.
     std::this_thread::sleep_for(milliseconds(100));
     const auto audioBeforeRestart = transport.stats().audio_packets_sent;
@@ -115,5 +176,5 @@ int main()
     if (transport.stats().audio_packets_sent == audioBeforeRestart) return 16;
     replay.stop();
     transport.stop(); close(video); unlink(recording.c_str()); rmdir(directory);
-    std::cout << "Injected format-send failure: failed health, worker cleanup, fresh IDR and existing-client recovery passed\n";
+    std::cout << "Format send backpressure, shutdown, fatal diagnostics and AppHook recovery passed\n";
 }

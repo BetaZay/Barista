@@ -666,9 +666,11 @@ public:
 			reinterpret_cast<sockaddr*>(&destination), sizeof(destination)) < 0)
 		{
 			const int send_errno = errno;
-			if (would_block) *would_block = send_errno == EAGAIN || send_errno == EWOULDBLOCK;
+			const bool transient = send_errno == EAGAIN || send_errno == EWOULDBLOCK;
+			if (would_block) *would_block = transient;
 			++m_send_errors;
 			error = std::strerror(send_errno);
+			if (!transient) error += " (errno=" + std::to_string(send_errno) + ")";
 			return false;
 		}
 		if (channel == RuntimeChannel::Video) ++m_video_packets_sent;

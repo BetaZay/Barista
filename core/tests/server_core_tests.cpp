@@ -214,6 +214,17 @@ int main()
 		std::cout.rdbuf(previous_output);
 		expect(contains(events.str(), "BARISTA_EVENT|warning|wifi|NETWORK_SUBNET_CONFLICT\n"),
 			"subnet overlap should reach the support log as a warning");
+		const std::string format_failure =
+			"Format scheduler failed; stopping media: format send failed: Network is unreachable (errno=101)";
+		backend_ptr->status_event = format_failure;
+		events.str("");
+		previous_output = std::cout.rdbuf(events.rdbuf());
+		automatic_core.process_backend_events();
+		std::cout.rdbuf(previous_output);
+		expect(contains(events.str(), format_failure + "\n"),
+			"the engine log should retain the format socket error");
+		expect(contains(events.str(), "BARISTA_EVENT|error|media|MEDIA_SEND_FAILED\n"),
+			"a fatal format error should reach the support log as a media failure");
 		const auto response = automatic_core.handle_line("status");
 		expect(contains(response.payload, "phase=runtime"),
 			"WPS completion event should enter runtime automatically");
