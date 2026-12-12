@@ -2,6 +2,7 @@
 #include "drh/encoder/gamepad_home_menu.h"
 #include "drh/encoder/encoder.h"
 #include "drh/encoder/x264/encoder.h"
+#include "drh/encoder/x264/idr_stage_profile.h"
 #include "real_replay.h"
 #include "serial_video_sender.h"
 #include "format_slot_scheduler.h"
@@ -24,6 +25,7 @@
 #include <iterator>
 #include <sstream>
 #include <span>
+#include <time.h>
 #include <vector>
 
 namespace barista::drh
@@ -35,6 +37,66 @@ bool DefaultEnabled(const char* name)
 	const char* value = std::getenv(name);
 	return !value || std::strcmp(value, "0") != 0;
 }
+
+// Guest CPU accounting for the thread executing Encode(). Sample all calls:
+// only the returned frame tells us whether the encoder actually emitted an IDR.
+int64_t ThreadCpuNs()
+{
+	timespec ts{};
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1;
+	return static_cast<int64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+}
+
+struct StageTotals
+{
+	std::array<int64_t, x264::profile::Count> ns{};
+	uint64_t n{}, wall{}, cpu{}, codec_ns{};
+
+	void add(uint64_t wall_us, uint64_t cpu_us, const x264::profile::Frame& frame)
+	{
+		++n; wall += wall_us; cpu += cpu_us;
+		codec_ns += frame.end - frame.begin;
+		for (size_t i = 0; i < ns.size(); ++i) ns[i] += frame.ns[i] * 20;
+	}
+
+	std::string csv() const
+	{
+		auto out = std::to_string(n) + "," + std::to_string(wall) + "," +
+			std::to_string(cpu) + "," + std::to_string(codec_ns / 1000);
+		for (auto value : ns) out += "," + std::to_string(value / 1000);
+		return out;
+	}
+};
+
+struct IdrProfile
+{
+	uint64_t count{}, wall{}, cpu{}, slow_count{}, slow_wall{}, slow_cpu{}, peak_wall{}, peak_cpu{};
+	StageTotals stages, slow_stages;
+
+	void record(uint64_t wall_us, uint64_t cpu_us, bool slow)
+	{
+		++count;
+		wall += wall_us;
+		cpu += cpu_us;
+		if (slow) { ++slow_count; slow_wall += wall_us; slow_cpu += cpu_us; }
+		if (wall_us > peak_wall) { peak_wall = wall_us; peak_cpu = cpu_us; }
+		const auto& sample = x264::profile::frame;
+		if (x264::profile::Enabled() && sample.valid) {
+			stages.add(wall_us, cpu_us, sample);
+			if (slow) slow_stages.add(wall_us, cpu_us, sample);
+		}
+	}
+
+	std::string detail() const
+	{
+		return " idr_profile_n=" + std::to_string(count) +
+			" idr_wall_us=" + std::to_string(wall) + " idr_cpu_us=" + std::to_string(cpu) +
+			" idr_slow_n=" + std::to_string(slow_count) + " idr_slow_wall_us=" + std::to_string(slow_wall) +
+			" idr_slow_cpu_us=" + std::to_string(slow_cpu) + " idr_peak_wall_us=" + std::to_string(peak_wall) +
+			" idr_peak_cpu_us=" + std::to_string(peak_cpu) +
+			(x264::profile::Enabled() ? " ks_all=" + stages.csv() + " ks_slow=" + slow_stages.csv() : "");
+	}
+};
 
 constexpr bool VideoInitFlag(bool initialized, bool idr, bool recovery_init)
 {
@@ -662,6 +724,9 @@ void MediaStreamer::video_loop()
 	uint64_t interval_over_budget = 0;
 	uint64_t interval_resync_events = 0;
 	uint64_t interval_coalesced_events = 0;
+	const char* profile_option = std::getenv("DRCD_PROFILE_IDR");
+	const bool profile_idr = profile_option && std::strcmp(profile_option, "1") == 0;
+	IdrProfile idr_profile;
 	// Covers IDR encoding/delivery, the empty slot, and the first resumed P.
 	// This is a host lifecycle, not a claim about the pad's internal state.
 	std::mutex recovery_mutex;
@@ -778,7 +843,9 @@ void MediaStreamer::video_loop()
 		uint32_t timestamp = m_transport.timestamp_us();
 		std::string error;
 		const auto encode_started = std::chrono::steady_clock::now();
+		const int64_t cpu_before = profile_idr ? ThreadCpuNs() : -1;
 		auto encoded = m_encoder->Encode(frame, force_idr, error);
+		const int64_t cpu_after = profile_idr ? ThreadCpuNs() : -1;
 		const uint64_t encode_us = std::chrono::duration_cast<std::chrono::microseconds>(
 			std::chrono::steady_clock::now() - encode_started).count();
 		interval_encode_us += encode_us;
@@ -807,6 +874,9 @@ void MediaStreamer::video_loop()
 			}
 			++interval_idr_frames;
 			interval_idr_us += encode_us;
+			if (cpu_before >= 0 && cpu_after >= cpu_before)
+				idr_profile.record(encode_us, (cpu_after - cpu_before) / 1000,
+					encode_us > static_cast<uint64_t>(kVideoFramePeriod.count()));
 		}
 		else
 		{
@@ -984,7 +1054,9 @@ void MediaStreamer::video_loop()
 				" p_frames=" + std::to_string(interval_predicted_frames) +
 				" p_avg_us=" + std::to_string(interval_predicted_us / std::max<uint64_t>(1, interval_predicted_frames)) +
 				" resync_events=" + std::to_string(interval_resync_events) +
-				" coalesced_events=" + std::to_string(interval_coalesced_events));
+				" coalesced_events=" + std::to_string(interval_coalesced_events) +
+				(profile_idr ? idr_profile.detail() : ""));
+			idr_profile = {};
 			interval_encode_us = interval_encode_max_us = interval_encoded_frames = 0;
 			interval_idr_frames = interval_idr_us = interval_predicted_frames = interval_predicted_us = 0;
 			interval_over_budget = interval_resync_events = 0;

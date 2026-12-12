@@ -2,6 +2,7 @@
 
 #include "drh/encoder/encoder.h"
 #include "drh/encoder/x264/macroblock.h"
+#include "drh/encoder/x264/idr_stage_profile.h"
 
 namespace barista::drh::x264
 {
@@ -14,20 +15,23 @@ public:
     {
     }
 
-    void Encode(CabacMacroblock mb, int qpDelta = 0)
+    void Encode(CabacMacroblock& mb, int qpDelta = 0)
     {
+        profile::frame.mark(profile::Header);
         if (m_count >= 1620 || m_writer.IsFinished())
             throw std::logic_error("CABAC slice already contains a complete frame");
         const unsigned x = m_count % 54;
-        const auto* left = x ? &m_left : nullptr;
+        // Earlier columns hold the current row. Later columns still hold the row above.
+        const auto* left = x ? &m_top[x - 1] : nullptr;
         const auto* top = m_count >= 54 ? &m_top[x] : nullptr;
         if (m_count)
             m_writer.EncodeTerminal();
         EncodeMacroblockHeader(m_writer, m_contexts, m_kind, mb, left, top, qpDelta, m_previousQpDelta);
         m_previousQpDelta = (mb.cbp || mb.type >= 6) && qpDelta != 0;
+        profile::frame.mark(profile::Residual);
         EncodeMacroblockResidual(m_writer, m_contexts, mb, left, top);
-        m_topLeft = m_top[x];
-        m_left = mb;
+        profile::frame.mark(profile::Other);
+        m_topLeftType = m_top[x].type;
         m_top[x] = mb;
         ++m_count;
         if (m_count % 324 == 0 && m_count < 1620)
@@ -65,8 +69,8 @@ public:
     {
         const unsigned x = m_count % 54;
         return (m_count >= 54 && m_top[x].type >= 5 ? 1U : 0U) |
-            (x && m_left.type >= 5 ? 2U : 0U) |
-            (x && m_count >= 54 && m_topLeft.type >= 5 ? 4U : 0U) |
+            (x && m_top[x - 1].type >= 5 ? 2U : 0U) |
+            (x && m_count >= 54 && m_topLeftType >= 5 ? 4U : 0U) |
             (x < 53 && m_count >= 54 && m_top[x + 1].type >= 5 ? 8U : 0U);
     }
 
@@ -75,8 +79,7 @@ private:
     H264CabacContexts m_contexts;
     H264CabacWriter m_writer;
     std::array<CabacMacroblock, 54> m_top{};
-    CabacMacroblock m_left;
-    CabacMacroblock m_topLeft;
+    int m_topLeftType = -1;
     std::array<size_t, 4> m_ends{};
     unsigned m_count = 0;
     bool m_previousQpDelta = false;

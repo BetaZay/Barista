@@ -4,6 +4,9 @@ struct H264E_persist_tag;
 static void barista_minih264_macroblock(H264E_persist_tag*, int, int);
 static unsigned barista_minih264_intra_availability(H264E_persist_tag*);
 #define BARISTA_MINIH264_CABAC
+#define BARISTA_PROFILE_BLOCK(n) barista::drh::x264::profile::frame.block(n)
+#define BARISTA_PROFILE_STAGE(s) barista::drh::x264::profile::frame.mark(barista::drh::x264::profile::s)
+#define BARISTA_PROFILE_END() do { BARISTA_PROFILE_STAGE(Other); barista::drh::x264::profile::frame.sampling = false; } while (0)
 #define MINIH264_IMPLEMENTATION
 #include "minih264e.h"
 #include "reconstruction.h"
@@ -21,6 +24,7 @@ static unsigned barista_minih264_intra_availability(H264E_persist_tag* enc)
 
 static void barista_minih264_macroblock(H264E_persist_tag* enc, int cbpl, int cbpc)
 {
+    BARISTA_PROFILE_STAGE(Pack);
     using namespace barista::drh::x264;
     if (!enc->run_param.drh_cabac_context)
         return;
@@ -52,13 +56,16 @@ static void barista_minih264_macroblock(H264E_persist_tag* enc, int cbpl, int cb
         {
             if (mb.type >= 6)
                 mb.lumaDc[i] = enc->scratch->quant_dc[scan[i]];
-            for (unsigned cell = 0; cell < 16; ++cell)
-                mb.luma[cell][i] = enc->scratch->qy[cell].qv[scan[i]];
+            if (cbpl)
+                for (unsigned cell = 0; cell < 16; ++cell)
+                    mb.luma[cell][i] = enc->scratch->qy[cell].qv[scan[i]];
         }
-        for (unsigned plane = 0; plane < 2; ++plane)
+        for (unsigned plane = 0; cbpc && plane < 2; ++plane)
         {
             const auto* dc = plane ? enc->scratch->quant_dc_v : enc->scratch->quant_dc_u;
             std::copy_n(dc, 4, mb.chromaDc[plane].begin());
+            if (cbpc != 2)
+                continue;
             const auto* blocks = plane ? enc->scratch->qv : enc->scratch->qu;
             for (unsigned cell = 0; cell < 4; ++cell)
                 for (unsigned i = 1; i < 16; ++i)

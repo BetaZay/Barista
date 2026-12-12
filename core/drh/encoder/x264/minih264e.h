@@ -10647,8 +10647,14 @@ static void mb_deblock(deblock_filter_t *df, int mb_type, int qp_this, int mbx, 
 /**
 *   Macroblock encoding
 */
+#ifndef BARISTA_PROFILE_BLOCK
+#define BARISTA_PROFILE_BLOCK(n) ((void)0)
+#define BARISTA_PROFILE_STAGE(s) ((void)0)
+#define BARISTA_PROFILE_END() ((void)0)
+#endif
 static void mb_encode(h264e_enc_t *enc, int enc_type)
 {
+    BARISTA_PROFILE_BLOCK(enc->mb.num);
     pix_t *top = enc->top_line + 48 + enc->mb.x*32;
     pix_t *left = enc->top_line;
     int avail = enc->mb.avail = mb_avail_flag(enc);
@@ -10697,11 +10703,14 @@ static void mb_encode(h264e_enc_t *enc, int enc_type)
         if (!(avail & AVAIL_L)) left = NULL;
         if (!(avail & AVAIL_T)) top = NULL;
 #endif
+        BARISTA_PROFILE_STAGE(Intra16);
         intra_choose_16x16(enc, left, top, avail);
         if (enc->run_param.encode_speed < 2 || enc->slice.type != SLICE_TYPE_P) // enable intra4x4 on P slices
         {
+            BARISTA_PROFILE_STAGE(Intra4);
             intra_choose_4x4(enc);
         }
+        BARISTA_PROFILE_STAGE(Other);
     }
 
     if (enc->mb.type < 5)
@@ -10749,7 +10758,9 @@ static void mb_encode(h264e_enc_t *enc, int enc_type)
 #if H264E_SVC_API
 _WRITE_MB:
 #endif
+    BARISTA_PROFILE_STAGE(Transform);
     mb_write(enc, enc_type, base_mode);
+    BARISTA_PROFILE_STAGE(Other);
 
     if (!enc->speed.disable_deblock)
     {
@@ -10766,8 +10777,10 @@ _WRITE_MB:
             }
         }
 #endif
+        BARISTA_PROFILE_STAGE(Deblock);
         mb_deblock(&enc->df, enc->mb.type, enc->rc.prev_qp, mbx, mby, &enc->dec, base_mode);
     }
+    BARISTA_PROFILE_END();
 }
 
 

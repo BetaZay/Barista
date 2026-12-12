@@ -67,9 +67,15 @@ public:
         }
         const bool idr = requestIdr || m_firstFrame;
         CabacSlice slice(idr);
-        std::memcpy(m_input, input.data(), input.size());
-        H264E_io_yuv_t picture{{m_input, m_input + DrcVideoWidth * DrcVideoHeight,
-            m_input + DrcVideoWidth * DrcVideoHeight * 5 / 4},
+        // MiniH264 has const_input_flag set. Retain the aligned fallback for arbitrary spans.
+        auto* pixels = input.data();
+        if ((reinterpret_cast<std::uintptr_t>(pixels) & 63U) != 0U)
+        {
+            std::memcpy(m_input, pixels, input.size());
+            pixels = m_input;
+        }
+        H264E_io_yuv_t picture{{pixels, pixels + DrcVideoWidth * DrcVideoHeight,
+            pixels + DrcVideoWidth * DrcVideoHeight * 5 / 4},
             {int(DrcVideoWidth), int(DrcVideoWidth / 2), int(DrcVideoWidth / 2)}};
         H264E_run_param_t run{};
         run.frame_type = idr ? H264E_FRAME_TYPE_KEY : H264E_FRAME_TYPE_P;
@@ -81,8 +87,11 @@ public:
         int diagnosticSize = 0;
         try
         {
+            const bool stages = idr && profile::Enabled();
+            if (stages) profile::frame.start(m_frameIndex);
             if (H264E_encode(m_encoder, m_scratch, &run, &picture, &diagnosticOutput, &diagnosticSize))
                 throw std::runtime_error("MiniH264 frame encoding failed");
+            if (stages) profile::frame.finish();
             auto frame = slice.Finish(m_frameIndex++);
             m_firstFrame = false;
             return frame;

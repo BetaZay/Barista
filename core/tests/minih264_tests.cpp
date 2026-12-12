@@ -1,4 +1,5 @@
 #include "drh/encoder/x264/minih264e.h"
+#include "drh/encoder/x264/native_encoder.h"
 
 #include <algorithm>
 #include <cassert>
@@ -6,6 +7,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <span>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace
@@ -135,10 +139,44 @@ void FillFrame(std::uint8_t *frame, int phase)
     std::memset(frame + kLumaSize, 128, kFrameSize - kLumaSize);
 }
 
+void CheckNativeInputAlignment()
+{
+    using barista::drh::x264::NativeEncoder;
+    NativeEncoder direct({.gamepadQp = 28});
+    NativeEncoder fallback({.gamepadQp = 28});
+    AlignedBuffer storage(kFrameSize * 2 + 1);
+    std::span<std::uint8_t> aligned(storage.Data(), kFrameSize);
+    std::span<std::uint8_t> unaligned(storage.Data() + kFrameSize + 1, kFrameSize);
+    std::vector<std::uint8_t> original(kFrameSize);
+    std::string error;
+    // Reuse the input storage across an IDR, predicted pictures and a forced IDR.
+    for (int phase : {0, 3, 7, 12})
+    {
+        FillFrame(original.data(), phase);
+        std::copy(original.begin(), original.end(), aligned.begin());
+        std::copy(original.begin(), original.end(), unaligned.begin());
+        const auto first = direct.Encode(aligned, phase == 12, error);
+        if (!first)
+            throw std::runtime_error("aligned encoding failed: " + error);
+        const auto second = fallback.Encode(unaligned, phase == 12, error);
+        if (!second)
+            throw std::runtime_error("unaligned encoding failed: " + error);
+        if (!std::ranges::equal(original, aligned) || !std::ranges::equal(original, unaligned))
+            throw std::runtime_error("native encoder modified the input picture");
+        if (first->idr != second->idr)
+            throw std::runtime_error("input alignment changed the frame type");
+        for (std::size_t i = 0; i < first->chunks.size(); ++i)
+            if (first->chunks[i].bytes != second->chunks[i].bytes)
+                throw std::runtime_error("input alignment changed the encoded chunk");
+    }
+}
+
 } // namespace
 
 int main()
 {
+    CheckNativeInputAlignment();
+
     H264E_create_param_t create{};
     create.width = kWidth;
     create.height = kHeight;

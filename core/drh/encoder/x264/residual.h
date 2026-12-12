@@ -16,7 +16,7 @@ enum class ResidualCategory : unsigned
 
 // H.264 9.3.2/9.3.3: coefficients are supplied in scan order, with DC
 // omitted for AC categories. Neighbor flags must account for availability.
-inline void EncodeResidual(H264CabacWriter& writer, H264CabacContexts& contexts,
+inline bool EncodeResidual(H264CabacWriter& writer, H264CabacContexts& contexts,
     ResidualCategory category, std::span<const int16_t> coefficients,
     bool leftCoded, bool topCoded)
 {
@@ -37,7 +37,7 @@ inline void EncodeResidual(H264CabacWriter& writer, H264CabacContexts& contexts,
             lastNonzero = static_cast<int>(i);
     decision(85 + 4 * cat + unsigned(leftCoded) + 2 * unsigned(topCoded), lastNonzero >= 0);
     if (lastNonzero < 0)
-        return;
+        return false;
     for (int i = 0; i <= lastNonzero && i < static_cast<int>(coefficients.size()) - 1; ++i)
     {
         decision(significant[cat] + i, coefficients[i] != 0);
@@ -80,5 +80,6 @@ inline void EncodeResidual(H264CabacWriter& writer, H264CabacContexts& contexts,
             ++equalOne;
         writer.EncodeBypass(value < 0);
     }
+    return true;
 }
 }

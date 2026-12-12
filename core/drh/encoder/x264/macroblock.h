@@ -148,8 +148,7 @@ inline void EncodeMacroblockResidual(H264CabacWriter& writer, H264CabacContexts&
     auto block = [&](ResidualCategory category, unsigned slot, std::span<const int16_t> values,
                      bool a, bool b)
     {
-        EncodeResidual(writer, contexts, category, values, a, b);
-        mb.coded[slot] = std::any_of(values.begin(), values.end(), [](int16_t value) { return value != 0; });
+        mb.coded[slot] = EncodeResidual(writer, contexts, category, values, a, b);
     };
     if (mb.type >= 6)
         block(ResidualCategory::LumaDc, 24, mb.lumaDc,
