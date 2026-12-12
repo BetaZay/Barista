@@ -21,6 +21,15 @@ QByteArray KernelEvent(const QByteArray& line)
     if (pulse.hasMatch())
         return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toLatin1() +
             " heartbeat guest_uptime_ms=" + pulse.captured(1).toLatin1() + '\n';
+    static const QRegularExpression port(
+        R"(^BARISTA_PORT (control|usb|media) ([01]) ([01]) ([01]) ([0-9]{1,20}) ([0-9]{1,20}) ([0-9]{1,20})$)");
+    const auto sample = port.match(QString::fromLatin1(line));
+    if (sample.hasMatch())
+        return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toLatin1() +
+            " port=" + sample.captured(1).toLatin1() + " guest=" + sample.captured(2).toLatin1() +
+            " host=" + sample.captured(3).toLatin1() + " full=" + sample.captured(4).toLatin1() +
+            " tx=" + sample.captured(5).toLatin1() + " rx=" + sample.captured(6).toLatin1() +
+            " discarded=" + sample.captured(7).toLatin1() + '\n';
     static const QRegularExpression stamped(R"(^\[\s*([0-9]{1,12}\.[0-9]{3,9})\]\s+(.*)$)");
     const auto match = stamped.match(QString::fromLatin1(line));
     if (!match.hasMatch()) return {};

@@ -130,6 +130,11 @@ int main(int argc, char** argv)
         Write(pipe, "panic - fixture-secret\n");
         Write(pipe, "BARISTA_HEARTBEAT 1234 fixture-secret\nBARISTA_HEARTBEAT -2\n"
               "BARISTA_HEARTBEAT 12345678901234567890\nBARISTA_HEARTBEAT 45678\r\n");
+        Write(pipe, "BARISTA_PORT usb 1 1 0 1 2 3 fixture-secret\nBARISTA_PORT fixture-secret 0 1 0 1 2 3\n"
+              "BARISTA_PORT media 1 2 0 1 2 3\nBARISTA_PORT usb 1 1 0 0 111111111111111111111 3\n"
+              "BARISTA_PORT usb 1 1 1 13 0 1\r\nBARISTA_PORT media 1 1 0 2 4321000000 0\n"
+              "BARISTA_PORT control 1 0 0 42 18 0\n");
+        WaitFor(log, "Z port=control guest=1 host=0 full=0 tx=42 rx=18 discarded=0");
         WaitFor(log, "Z heartbeat guest_uptime_ms=45678");
         WaitFor(log, "[3.000000] kernel panic");
         const auto first = Read(log);
@@ -137,6 +142,9 @@ int main(int argc, char** argv)
               first.contains("kernel fault") && first.contains("call trace") &&
               first.contains("stack rtw_usb_tx+0x2/0x10 [rtw_usb]") &&
               first.count("heartbeat guest_uptime_ms=") == 1 &&
+              first.count("Z port=") == 3 &&
+              first.contains("port=usb guest=1 host=1 full=1 tx=13 rx=0 discarded=1") &&
+              first.contains("port=media guest=1 host=1 full=0 tx=2 rx=4321000000 discarded=0") &&
               !first.contains("fixture-secret"), "kernel field allowlist");
 
         Write(pipe, QByteArray("[  4.000000] BUG: fixture-secret\n").repeated(3500));

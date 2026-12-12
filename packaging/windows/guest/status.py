@@ -178,6 +178,23 @@ def serve(channel, control):
             return
 
 
+def port_counters(root=Path("/sys/kernel/debug/virtio-ports")):
+    """Sample only Barista's virtio counters, independently of the port workers."""
+    for port in root.glob("vport*"):
+        try:
+            fields = dict(line.split(": ", 1) for line in port.read_text(encoding="ascii").splitlines()
+                          if ": " in line)
+            match = re.fullmatch(r"org\.barista\.(control|usb|media)\.1", fields["name"])
+            if not match:
+                continue
+            flags = [fields[k] for k in ("guest_connected", "host_connected", "outvq_full")]
+            counts = [fields[k] for k in ("bytes_sent", "bytes_received", "bytes_discarded")]
+            if all(f in ("0", "1") for f in flags) and all(re.fullmatch("[0-9]{1,20}", n) for n in counts):
+                yield " ".join(["BARISTA_PORT", match[1], *flags, *counts])
+        except (OSError, UnicodeError, KeyError):
+            continue  # debugfs can be unavailable or a port can disappear.
+
+
 def kernel_heartbeat():
     while True:
         try:
@@ -186,6 +203,8 @@ def kernel_heartbeat():
             try:
                 uptime_ms = time.monotonic_ns() // 1_000_000
                 os.write(fd, f"\nBARISTA_HEARTBEAT {uptime_ms}\n".encode("ascii"))
+                for record in port_counters():
+                    os.write(fd, f"\n{record}\n".encode("ascii"))
             finally:
                 os.close(fd)
         except OSError:

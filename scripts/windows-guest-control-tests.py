@@ -12,6 +12,36 @@ path = Path(__file__).resolve().parents[1] / "packaging/windows/guest/status.py"
 spec = importlib.util.spec_from_file_location("guest_status", path)
 guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
+radio_spec = importlib.util.spec_from_file_location("guest_radio", path.with_name("radio.py"))
+radio = importlib.util.module_from_spec(radio_spec)
+radio_spec.loader.exec_module(radio)
+
+
+class UsbRelayTests(unittest.TestCase):
+    def test_partial_write_retries_only_unsent_bytes_and_resets_delay(self):
+        stop = Mock()
+        stop.wait.return_value = False
+        with patch.object(radio.os, "write", side_effect=[2, 0, 0, 1, 0, 3]) as write:
+            self.assertTrue(radio.write_usb(7, b"abcdef", stop))
+        self.assertEqual([bytes(call.args[1]) for call in write.call_args_list],
+                         [b"abcdef", b"cdef", b"cdef", b"cdef", b"def", b"def"])
+        self.assertEqual([call.args[0] for call in stop.wait.call_args_list], [0.001, 0.002, 0.001])
+
+    def test_zero_progress_wait_is_capped_and_cancelable(self):
+        stop = Mock()
+        stop.wait.side_effect = [False] * 9 + [True]
+        with patch.object(radio.os, "write", side_effect=[0] * 10) as write:
+            self.assertFalse(radio.write_usb(7, b"pending", stop))
+        self.assertEqual(write.call_count, 10)
+        self.assertEqual([call.args[0] for call in stop.wait.call_args_list][-3:], [0.05] * 3)
+
+    def test_positive_writes_do_not_wait_and_errors_are_not_retried(self):
+        stop = Mock()
+        with patch.object(radio.os, "write", side_effect=[2, 2, BrokenPipeError()]):
+            self.assertTrue(radio.write_usb(7, b"data", stop))
+            with self.assertRaises(BrokenPipeError):
+                radio.write_usb(7, b"error", stop)
+        stop.wait.assert_not_called()
 
 
 class MediaTimingTests(unittest.TestCase):
@@ -26,6 +56,20 @@ class MediaTimingTests(unittest.TestCase):
 
 
 class HeartbeatTests(unittest.TestCase):
+    def test_reports_only_recognized_port_counters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(list(guest.port_counters(root / "missing")), [])
+            sample = ("name: org.barista.usb.1\nguest_connected: 1\nhost_connected: 1\noutvq_full: 0\n"
+                      "bytes_sent: 218\nbytes_received: 4923456789\nbytes_discarded: 3\nother: secret\n")
+            for index, record in enumerate((sample, sample.replace("usb", "other"),
+                                            sample.replace("218", "1 secret"), sample.replace("full: 0", "full: 2"),
+                                            sample.replace("usb.1", "usb.10"), "bytes_received: 42\n")):
+                (root / f"vport2p{index}").write_text(record, encoding="ascii")
+            (root / "vport2p6").write_bytes(b"\xff")
+            (root / "vport2p7").mkdir()
+            self.assertEqual(list(guest.port_counters(root)), ["BARISTA_PORT usb 1 1 0 218 4923456789 3"])
+
     def test_only_enabled_for_explicit_firmware_flag(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(guest.subprocess, "Popen") as spawn:
             flag = Path(directory) / "raw"
@@ -42,10 +86,11 @@ class HeartbeatTests(unittest.TestCase):
                 self.assertIsNone(guest.start_heartbeat())
 
     def test_reopens_after_getty_hangup_and_handles_busy_console(self):
-        with patch.object(guest.os, "O_NONBLOCK", 0x800, create=True), \
+        with patch.object(guest, "port_counters", return_value=["BARISTA_PORT control 1 1 0 25 12 0"]), \
+             patch.object(guest.os, "O_NONBLOCK", 0x800, create=True), \
              patch.object(guest.os, "O_NOCTTY", 0x100, create=True), \
              patch.object(guest.os, "open", side_effect=[OSError(), 7, 8, 9]) as opened, \
-             patch.object(guest.os, "write", side_effect=[OSError(5, "I/O error"), BlockingIOError(), 25]) as written, \
+             patch.object(guest.os, "write", side_effect=[OSError(5, "I/O error"), BlockingIOError(), 25, 33]) as written, \
              patch.object(guest.os, "close") as closed, \
              patch.object(guest.time, "monotonic_ns", side_effect=[6000000000, 11000000000, 16000000000]), \
              patch.object(guest.time, "sleep", side_effect=[None, None, None, StopIteration]) as slept:
@@ -55,7 +100,7 @@ class HeartbeatTests(unittest.TestCase):
                              [("/dev/ttyS0", guest.os.O_WRONLY | guest.os.O_NONBLOCK | guest.os.O_NOCTTY)] * 4)
             self.assertEqual([call.args for call in written.call_args_list],
                              [(7, b"\nBARISTA_HEARTBEAT 6000\n"), (8, b"\nBARISTA_HEARTBEAT 11000\n"),
-                              (9, b"\nBARISTA_HEARTBEAT 16000\n")])
+                              (9, b"\nBARISTA_HEARTBEAT 16000\n"), (9, b"\nBARISTA_PORT control 1 1 0 25 12 0\n")])
             self.assertEqual([call.args for call in slept.call_args_list], [(5,)] * 4)
             self.assertEqual([call.args for call in closed.call_args_list], [(7,), (8,), (9,)])
 

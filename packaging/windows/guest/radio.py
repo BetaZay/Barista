@@ -16,6 +16,23 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=30).strip()
 
 
+def write_usb(port, data, stopped):
+    pending = memoryview(data)
+    delay = 0.001
+    while pending:
+        written = os.write(port, pending)
+        if written:
+            pending = pending[written:]
+            delay = 0.001
+            continue
+        # virtio_console can report zero when it cannot queue a buffer.
+        # Preserve the USB/IP byte stream and yield until the port progresses.
+        if stopped.wait(delay):
+            return False
+        delay = min(0.050, delay * 2)
+    return True
+
+
 def attach(busid):
     # The USB/IP client requires a TCP socket to pass to the vhci kernel driver.
     # Relay that single local connection over a dedicated virtio port to usbipd.
@@ -26,17 +43,31 @@ def attach(busid):
         conn, _ = listener.accept()
         listener.close()
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        stopped = threading.Event()
+
+        def disconnect():
+            stopped.set()
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # The other direction may already have closed the socket.
 
         def outbound():
-            while data := conn.recv(65536):
-                pending = memoryview(data)
-                while pending:
-                    pending = pending[os.write(port, pending):]
+            try:
+                while data := conn.recv(65536):
+                    if not write_usb(port, data, stopped):
+                        return
+            finally:
+                # A failed outbound relay must also wake the local USB/IP client.
+                disconnect()
 
         threading.Thread(target=outbound, daemon=True).start()
         with conn:
-            while data := os.read(port, 65536):
-                conn.sendall(data)
+            try:
+                while data := os.read(port, 65536):
+                    conn.sendall(data)
+            finally:
+                disconnect()
 
     threading.Thread(target=relay, daemon=True).start()
     run("usbip", "attach", "-r", "127.0.0.1", "-b", busid)
