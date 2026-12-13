@@ -71,7 +71,7 @@ your USB adapter. You don't need WSL or any other VM software. If Windows asks
 to enable Windows Hypervisor Platform or restart, do that, then reopen Barista.
 
 Windows currently offers **Screen + controller** mode, for example with the
-[Barista Cemu fork](#compatible-apps). To uninstall, run `BaristaSetup.exe`
+[Barista integration for Cemu](#compatible-apps). To uninstall, run `BaristaSetup.exe`
 again and choose **Uninstall**, or use Windows **Installed apps**.
 [Full Windows guide](docs/windows-experiment.md)
 
@@ -100,19 +100,23 @@ available. See the [compiling guide](COMPILING.md).
 
 ## Compatible apps
 
-Experimental Barista support lives in these forks. They are not features of,
-or endorsed by, the upstream projects.
+These integrations are experimental and independent of the upstream projects.
 
-- [Cemu](https://github.com/BetaZay/Cemu), branch `barista-connector-prototype`
-- [Azahar](https://github.com/BetaZay/Azahar)
+- [Cemu](https://github.com/BetaZay/Cemu) — existing builds from
+  `barista-connector-prototype` use the compatible legacy connector.
+- [Azahar](https://github.com/BetaZay/Azahar) — existing connector builds
+  can continue using the same local session.
 
-Building your own integration? See [AppHook](docs/api/README.md).
+See [connecting an app](docs/user-guide.md#compatible-applications).
+For your own Linux or Windows integration, see the
+[libbarista developer guide](docs/api/README.md) and
+[SDK source](https://github.com/BetaZay/libbarista).
 
 ## Project status
 
-Working with real hardware: pairing, video and audio streaming, controller
-input and AppHook. Still rough: video can show artifacts or lag, audio can
-stutter, and reconnecting after a dropout needs work. Touch and motion need
+Pairing, video and audio streaming, and controller input have worked with
+real hardware. Video can show artifacts or lag, audio can stutter, and
+reconnecting after a dropout needs work. Touch and motion need
 more testing. Camera and microphone are not exposed to apps yet.
 
 The GamePad NFC reader can scan a physical amiibo. With a compatible Cemu

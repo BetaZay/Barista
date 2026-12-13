@@ -12,7 +12,7 @@
 
 namespace barista::drh { class RuntimeTransport; class VideoEncoder; }
 namespace barista::drh { class GamepadHomeMenu; }
-namespace barista::api { class AppHook; }
+namespace barista { class Engine; }
 
 namespace barista::drh
 {
@@ -44,7 +44,7 @@ private:
 	bool m_black_frames = false;
 	bool m_generated_pattern = false;
 	bool m_home_menu_enabled = true;
-	std::unique_ptr<barista::api::AppHook> m_bridge;
+	std::unique_ptr<barista::Engine> m_bridge;
 	std::unique_ptr<VideoEncoder> m_encoder;
 	std::unique_ptr<GamepadHomeMenu> m_home_menu;
 	std::thread m_video_thread;

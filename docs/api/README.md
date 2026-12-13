@@ -1,77 +1,56 @@
-# Barista API
+# Barista developer guide
 
-Barista's API separates application-facing control and media from the radio,
-pairing, and encoder implementation. Portable contracts live in
-[`core/api`](../../core/api); platform transports adapt those contracts without
-becoming the source of truth.
+Use **libbarista** to add Wii U GamePad video, audio, input, motion, rumble,
+keyboard prompts and NFC to a desktop app on Linux or Windows. Barista owns
+pairing, the adapter and the radio session. Start **Screen + controller** in
+Barista before testing your app.
 
-## Start here
+## Link the client
 
-- [Control API](control.md) describes sessions, pairing, saved GamePads, errors,
-  and request validation.
-- [Status model](status.md) lists every `SessionStatus` field and the session
-  lifecycle.
-- [Linux D-Bus API](dbus.md) documents the installed system-service adapter.
-- [Media and input](media.md) covers the portable frame contracts and the
-  current Linux-local AppHook connector, including GamePad software-keyboard prompts.
-- [Transports and VM direction](transports.md) states what exists today and how
-  a bundled VM or remote backend should fit without duplicating the API.
+Barista uses [libbarista 0.3.0](https://github.com/BetaZay/libbarista/tree/4ae3edb850eb7f80592480d57bae6fd25be25874).
+Existing ABI 1 clients remain compatible.
 
-## Architecture
+From the Barista project root, build a local SDK prefix with CMake 3.20+
+and a C++20 compiler. Use a Visual Studio developer shell on Windows.
 
-```text
-desktop application / Barista GUI
-                 |
-       barista::api contracts
-       /                   \
-Linux D-Bus control    AppHook media/input
-       \                   /
-         service + DRH engine
-                  |
-            Wii U GamePad
+```sh
+git clone https://github.com/BetaZay/libbarista.git ../libbarista
+git -C ../libbarista checkout --detach 4ae3edb850eb7f80592480d57bae6fd25be25874
+cmake -S ../libbarista -B build-sdk -DCMAKE_BUILD_TYPE=Release
+cmake --build build-sdk --config Release --parallel
+cmake --install build-sdk --config Release --prefix ./build-sdk/prefix
 ```
 
-The portable API has three boundaries:
-
-| Boundary | Header | Responsibility |
-| --- | --- | --- |
-| Control | [`service.h`](../../core/api/service.h) | Session lifecycle, pairing, preparation, and saved GamePads |
-| Data model | [`types.h`](../../core/api/types.h) | Requests, status, errors, media frames, and input reports |
-| Media | [`media.h`](../../core/api/media.h) | Video/audio submission and input consumption |
-
-`barista::api::ApiVersion` is currently `3`. Consumers should reject a higher
-contract version they cannot understand and tolerate newly added optional
-status fields in transport adapters.
-
-## Using the C++ contracts
-
-From another target in this repository:
+Set `CMAKE_PREFIX_PATH` to the absolute path of `build-sdk/prefix` when
+configuring your app. Add these lines after defining its target.
 
 ```cmake
-target_link_libraries(my_target PRIVATE barista::api)
+find_package(Barista 0.3 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE Barista::barista)
 ```
 
-```cpp
-#include "api/service.h"
-#include "api/media.h"
-```
+Include `<barista/barista.h>` in C99 or `<barista/barista.hpp>` in C++17.
+Both use the same C ABI. With the default shared build, put `barista.dll`
+beside the executable on Windows or make `libbarista.so.1` available to the
+Linux loader. For a static client configure the SDK with `-DBUILD_SHARED_LIBS=OFF`.
 
-`barista::api` is an interface target, so using the data model does not pull in
-Qt, D-Bus, Linux radio code, or the encoder. The present `AppHook`
-implementation is built in the transitional `drc_ipc` target and is Linux-only;
-its public class is declared in [`app_hook.h`](../../core/api/app_hook.h).
+See [Media and input](media.md) for a complete input reader, data formats,
+reconnect handling, [keyboard prompts](media.md#gamepad-software-keyboard)
+and [verified NFC saves](media.md#gamepad-nfc). The local SDK checkout
+contains standalone programs in `examples/`.
 
-## Compatibility levels
+## Working on Barista itself
 
-| Surface | Current role | Compatibility expectation |
-| --- | --- | --- |
-| `barista::api` C++ types | Canonical application contract | Evolve deliberately with `ApiVersion` |
-| `org.barista.Service1` | Installed Linux control adapter | Supported local API; map keys may be added |
-| AppHook/MUG1 | Installed Linux-local media adapter | Supported by current connector clients, but not a portable network protocol |
-| `/tmp/drcd.sock` control | Legacy compatibility | Internal and scheduled for replacement |
-| VM/TCP transport | Planned | Must adapt the same control/media contracts; no endpoint or port exists yet |
+| Area | Reference |
+| --- | --- |
+| Pair, connect and stop a session | [Control model](control.md) and [Linux system D-Bus](dbus.md) |
+| Interpret service status and ownership | [Status fields](status.md) |
+| Understand discovery, the Windows guest and private records | [Transports](transports.md) |
+| Build the service, GUI and radio engine | [Compiling Barista](../../COMPILING.md) |
 
-The abstract `SessionService`, `MediaProducer`, and `InputConsumer` interfaces
-define the intended boundary. The current Qt service does not yet implement
-`SessionService` directly; it maps the shared types to D-Bus while that cleanup
-continues.
+The service's [C++ control model](../../core/api/types.h) uses
+`barista::api::ApiVersion` 3. Its version is independent of the SDK's
+`BARISTA_ABI_VERSION` 1. Linux engine builds also use `Barista::engine`,
+the SDK's C++20 server component declared in `<barista/engine.hpp>`.
+Only the service and engine need access to the radio. Client applications
+link just `Barista::barista`.

@@ -29,9 +29,9 @@ void EmitBackendFailure(std::string_view message)
 
 void ClassifyStatusEvent(std::string_view message)
 {
-	if (message.find("MUG AppHook client connected") != std::string_view::npos)
+	if (message.find("libbarista client connected") != std::string_view::npos)
 		EmitDiagnostic("MEDIA_CLIENT_CONNECTED", "media");
-	else if (message.find("MUG AppHook client disconnected") != std::string_view::npos)
+	else if (message.find("libbarista client disconnected") != std::string_view::npos)
 		EmitDiagnostic("MEDIA_CLIENT_DISCONNECTED", "media");
 	else if (message.find("Video send backpressure") != std::string_view::npos)
 		EmitDiagnostic("MEDIA_BACKPRESSURE", "media");

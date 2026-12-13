@@ -1547,3 +1547,204 @@ visible tears or end-to-end latency. Timing samples are in
 `build-win-offline/guest/typing/typing-timing.log`. The Cemu test source
 and outcome are in its local `build/keyboard-live.cpp` and
 `build/typing-live-result.log`.
+
+## December 13, 2026 — Sampling the live source at the recovery gap
+
+**Physical follow-up below.** The four December 11 guest intervals above
+had 290, 289, 289 and 284 encode attempts, including 10, 11, 10 and 16 IDRs.
+Adding one mandatory format-only tick per IDR gives 300, 300, 299 and 300
+ticks, consistent with the 60,000/1,001 Hz clock over five seconds. Even
+with only the periodic IDR every 60 pictures, 60 pictures in 61 ticks
+allow about 58.96 pictures/s. The old counters cannot establish how many
+frames reached the screen. All six recorded console recoveries used
+33,367 µs between the IDR and resumed P timestamps.
+
+Previously the producer could sample the first P immediately after submitting
+the IDR, two ticks before the P format. A live source now gets the intervening
+tick to advance. The producer waits for successful publication of the gap
+before reading the latest frame, leaving the normal one-tick encode budget.
+This could cost an extra tick if the next encode or redraw runs long.
+The 5 ms format lead, kernel receive clock, packet spacing, 1,694-byte
+payloads, preset 5, zero motion, Linux QP32 and Windows guest QP28 stay
+unchanged. A request during the resumed P remains immediately eligible.
+
+The `Media UDP` line adds interval counts after the cumulative `resync` field.
+
+- Divide `video_slots + gap_slots + empty_slots` by `interval_us` in seconds
+  for accepted formats per second. Empty slots had no video reservation.
+  `blocked_formats` counts refused sends and `skipped_ticks` counts deadlines
+  already expired when the clock restarted after a stall.
+- `sent_frames` counts complete frames accepted by the local socket.
+  `dropped_frames` includes partial sends abandoned under backpressure
+  and dependent frames suppressed until a keyframe. `late_starts` counts
+  starts at least 1 ms late. An in-flight frame can cross a sample boundary.
+- `resync_settling`, `resync_resumed` and `resync_other` count raw requests
+  between video send starts following an IDR, the first resumed P and
+  other frames respectively. Each window ends at the next send start.
+  Several requests can produce one encoder event. Arrival time alone
+  cannot distinguish repeated requests from a new decoder failure.
+- `resume_sample_avg_us` averages the time from beginning the live source
+  read until publishing the resumed P format over `resume_samples` frames.
+  The expected reduction is about 16.7 ms when the source advances.
+  Capture age, radio delivery and display latency require separate checks.
+
+The format scheduler regression checks the source revision at the gap,
+the next P slot, elapsed time, backpressure retries, skipped deadlines
+and request attribution across intervals. Before deployment save the
+working engine and run both test suites. Compare the same idle, keyboard
+and moving scenes with the default and with `DRCD_SAMPLE_AFTER_GAP=0`
+in the engine environment. The latter restores immediate sampling after
+the IDR. Compare on-screen responsiveness and corruption alongside the
+counters, and revert if additional empty slots or visual regressions appear.
+
+## December 13, 2026 — Nano idle and motion comparison
+
+The installed Windows service reported guest version 0.2.103, QP28, a
+TP-Link 2357:011e and a physical GamePad paired on the saved US configuration.
+The first run with HTButtonTester showed 289–291 pictures per five seconds.
+The GamePad displayed the tester and the user confirmed input. After Cemu
+closed, requests persisted on the Barista logo. Without any app connected
+the stream later entered a sustained recovery cycle.
+
+| Five-second sample | Encodes | IDRs | Change in pad requests |
+| --- | ---: | ---: | ---: |
+| Logo, no client | 225 | 75 | 225 |
+| Stationary bar, libbarista client | 225 | 75 | 225 |
+| Moving bar, temporary recovery | 291 | 8 | 12 |
+| Moving bar, relapse | 224 | 75 | 224 |
+| Moving bar after a session restart | 289–292 | 8–11 | 12–17 |
+
+The SDK sent 1,559 stationary frames without replacements in 26 seconds.
+The restarted session sent all 2,758 moving frames in 46 seconds, with no
+replacements. The user reported stutter and tearing before and after the
+restart. No sampled interval recorded an encode over budget, a local send
+error or a command timeout. UDP send success cannot establish reception at
+the pad. The pattern also occurred without an app, ruling out a dependency
+on Cemu, its graphics backend or app frame replacement.
+
+About 300 format ticks fit in five seconds. With one format-only tick
+after each IDR, 75 IDRs leave 225 pictures, or 45 fps. The raw counter
+counts GamePad requests, including repeats. The encoder consumes a pending
+flag and can coalesce multiple requests during an ongoing recovery.
+The initiating failure is still unknown.
+
+The updated engine adds four more timing fields to the same diagnostics.
+`clock_steps` counts changes in the media timestamp that differ from the
+host publication interval by at least 1 ms. `max_clock_step_us` reports the
+largest difference. `late_tails` counts final sends at least 1 ms behind their
+scheduled offset. `crossed_period` counts frames finishing more than one
+nominal format period after their own format. Multi-packet tails can cross
+that boundary by design. These are measurements on the sending side.
+
+With `DRCD_PERIODIC_IDR=0` the clean Linux test measured 59.94 pictures/s
+after startup. This switch removes only scheduled refreshes. A separate
+request-injection test checks immediate recovery with this setting.
+The default remains one refresh after 60 pictures without a keyframe.
+Keep it enabled for normal use while the physical trigger is unresolved.
+The physical runs above used the installed engine and do not validate
+the new timing changes or the diagnostic switch.
+
+## December 13, 2026 — Physical Nano timing comparison
+
+The Linux package used Barista `4f42be1` with libbarista `4ae3edb`.
+The SHA-256 digest of the packaged engine was
+`9fbf8605fa1d005ce61ddf8371769db761f7237bf7419f33f94932fe25abe33a`.
+The development package reports 0.1.0-1. Both tests use the same Windows
+service, layered Ubuntu environment, saved GamePad, TP-Link Nano and QP28.
+The service starts each guest with a disposable OS snapshot. The local
+comparison uses the installed service's existing session controls. No
+re-pairing, custom hardware or second radio is involved.
+
+### A. Scheduled keyframes and a later source read
+
+A temporary offline-checked guest with backend ID starting `6e9f20f1`
+ran the default configuration. The 92-second 864 × 480 moving bar submitted
+5,514 pictures through the SDK. The client missed one source deadline and
+replaced two frames. The user still saw stuttering and tearing.
+
+The first distinct sample at least five seconds after motion began served
+as a baseline. Across the next 16 complete intervals (79.997 seconds),
+the guest accepted 4,795 formats at 59.940 Hz. There were 4,646 pictures
+sent to the local socket (58.078/s), 148 mandatory recovery gaps and one
+empty slot. No blocked format, skipped tick, dropped send or over-budget
+encode was recorded. The worst encode took 8.797 ms. Two starts and five
+final sends were at least 1 ms late. The largest deviation between clock
+and publication intervals was 10.447 ms.
+
+Video traffic was 23,230 datagrams, exactly five per picture, the minimum
+for the five logical chunks. Even if all 1,694 bytes per video payload
+were filled, this is at most 3.94 Mbit/s of video payload. Audio, headers,
+retries and radio airtime are separate. Local acceptance cannot establish
+radio delivery, display timing or the absence of a driver queue.
+
+Of 230 raw requests, 146 arrived between the first resumed P send start
+and the next frame start. One arrived in the preceding IDR/gap window and
+83 elsewhere. These counts associate arrival times with transmission
+windows. They cannot identify which frame prompted each request. The
+resumed sample read preceded its format by 16.68 ms on average. The later
+read alone did not resolve the user's complaint.
+
+The original guest and recipe digests matched after restoration. The
+local measurements are under `build-win-offline/sdk-validation/` in
+`nano-trial-6e9f.log`, `offline-validation.json` and `compare.py`. The
+probe was `build-win-offline/nano-trial-6e9f.py`.
+
+### B. Immediate recovery without scheduled refreshes
+
+A second temporary guest (backend ID starting `d2792d93`) set
+`DRCD_PERIODIC_IDR=0` in the launcher. The encoder package was identical
+to A. The guest also exposed read-only station and interface counters
+through the existing diagnostic request. This comparison used a fresh
+session. The first trial after restarting the original guest still showed
+tearing. The Windows service, pad and adapter stayed the same throughout.
+
+| Scene | Complete intervals | Socket pictures/s | Raw requests | IDRs | Interface Mbit/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A, plain bar | 80 s | 58.078 | 230 | 148 | unavailable |
+| B, plain bar | 60 s | 59.890 | 7 | 2 | 1.94 |
+| B, scrolling texture | 30 s | 59.907 | 3 | 1 | 6.38 |
+| B, plain bar again | 20 s | 59.490 | 14 | 9 | 1.94 |
+| B, Cemu HTButtonTester | 40 s | 59.815 | 8 | 4 | unrecorded |
+
+The GamePad user reported smooth motion without visible tears in the
+initial plain pass, a few tears over the scrolling texture and greater
+overall stability. During the comparable plain intervals, requests fell
+from 2.875/s to 0.117/s. The first 25 measured seconds of B had zero
+requests and 59.94 sends/s. A single 20.096 ms encode and one empty slot
+appeared later in that pass. The last five seconds sampled after returning
+to plain motion included a burst of 14 requests. A requested recovery can
+still produce further requests. The test did not isolate the firmware
+condition that triggers them.
+
+Network rates use deltas of the guest interface byte counter and its own
+monotonic clock, excluding duplicate reads. Its boundaries can differ from
+the five-second engine samples. Video traffic rose from 299 to 590 packets/s
+during the textured pass. The Nano reported a 65 Mbit/s transmit rate,
+received signal between −32 and −28 dBm, and zero counted retries, failed
+transmissions, interface drops or interface errors in the pattern samples.
+These results weaken the sustained bandwidth saturation hypothesis.
+The counters cannot exclude short USB or radio stalls, unreported retries
+or a missed decoder deadline. The link rate measures PHY signaling.
+
+The last packet crossed the following format boundary on 1,744 of 1,797
+textured frames versus five of 3,594 plain ones. The current 5 ms lead
+plus the last multi-packet chunk's 13 ms offset permits this by design.
+Only one textured tail was at least 1 ms behind its scheduled send. The
+crossing count alone cannot establish missed display deadlines or explain
+the isolated tears. Visual markers synchronized to final-chunk timing
+would help distinguish packet timing from decoder effects.
+
+**Decision.** Use requested-only recovery for normal sessions with the
+tested TP-Link 2357:011e on the Windows guest's virtual USB bus and
+`rtw88_8821au` driver. The launcher preserves explicit overrides.
+Pairing, native Linux and other adapters retain their previous policies.
+The temporary test launcher set the flag directly. The final automatic
+adapter selection is covered by simulated sysfs launcher tests. Longer
+gameplay and fading scenes still need comparison because scheduled
+refreshes previously limited visible corruption on other configurations.
+
+The original installed guest and selection were restored and verified.
+The private test workspace contains `nano-trial-requested.log`,
+`radio-intervals.py`, `nano-cemu-requested.jsonl` and
+`periodic-off/telemetry/offline-validation.json` alongside the A results.
+The source probe was `build-win-offline/nano-trial-requested.py`.

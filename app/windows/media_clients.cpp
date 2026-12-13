@@ -1,4 +1,4 @@
-#include "app_hook_clients.h"
+#include "media_clients.h"
 #include <QFileInfo>
 #include <QScopeGuard>
 #include <QtEndian>
@@ -71,7 +71,7 @@ Instance ProcessInstance(DWORD pid)
 }
 }
 
-void AppHookClients::remember(quint32 pipeClientPid)
+void MediaClients::remember(quint32 pipeClientPid)
 {
     if (!pipeClientPid) return;
     const auto instance = ProcessInstance(pipeClientPid);
@@ -84,10 +84,10 @@ void AppHookClients::remember(quint32 pipeClientPid)
     m_clients.push_back({pipeClientPid, instance.name, instance.generation});
 }
 
-void AppHookClients::identify(quint16 mediaPort, QJsonObject& status) const
+void MediaClients::identify(quint16 mediaPort, QJsonObject& status) const
 {
     if (!status.value("appConnected").toBool()) return;
-    status["appName"] = QStringLiteral("Windows AppHook");
+    status["appName"] = QStringLiteral("Windows app");
     status["appPid"] = 0;
     if (!mediaPort || m_clients.empty()) return;
 

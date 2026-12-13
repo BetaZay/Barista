@@ -134,13 +134,13 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
             {
                 if (!m_guest.running()) { close(); return Fail(error); }
                 // A status read never shuts a live guest down. Keep its owner,
-                // USB session and AppHook available, including when control is lost.
+                // USB session and media connection available, including when control is lost.
                 return Fail("Could not read the active Windows GamePad session status. " + error);
             }
             auto status = value.toObject();
             if (!status.value("running").isBool() || !status.value("phase").isString())
                 return Fail("The active Windows GamePad session returned incomplete status.");
-            m_guest.resolveAppHookClient(status);
+            m_guest.resolveMediaClient(status);
             status["available"] = true;
             status["interface"] = m_adapter;
             status["windowsSessionId"] = m_sessionId;
@@ -172,8 +172,9 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
         if (!m_guest.running()) return Ok(QString{});
         return guestCall(method, value, error) ? Ok(value) : Fail(error);
     }
-    if (method == "GetAppHook")
-        return mine && m_guest.running() ? Ok(m_guest.appHook(pipeClientPid)) : Fail("Start a Barista session to connect an app.");
+    // SDK 0.2 clients use the old discovery name with the same ownership checks.
+    if (method == "GetMediaSession" || method == "GetAppHook")
+        return mine && m_guest.running() ? Ok(m_guest.mediaSession(pipeClientPid)) : Fail("Start a Barista session to connect an app.");
     if (method == "CheckLinuxBackend")
     {
         if (m_guest.running())

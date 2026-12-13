@@ -1,4 +1,4 @@
-#include "app_hook_clients.h"
+#include "media_clients.h"
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QProcess>
@@ -8,7 +8,7 @@
 #include <winternl.h>
 #include <iostream>
 
-using barista::windows::AppHookClients;
+using barista::windows::MediaClients;
 
 int main(int argc, char** argv)
 {
@@ -52,11 +52,11 @@ int main(int argc, char** argv)
         return 1;
     }
     if (GetLastError() != ERROR_ACCESS_DENIED) return 1;
-    AppHookClients clients;
+    MediaClients clients;
     QJsonObject status{{"appConnected", true}};
     const auto matches = [&](quint32 expectedPid) {
         clients.identify(server.serverPort(), status);
-        const auto expectedName = expectedPid ? QFileInfo(app.applicationFilePath()).fileName() : QString("Windows AppHook");
+        const auto expectedName = expectedPid ? QFileInfo(app.applicationFilePath()).fileName() : QString("Windows app");
         if (status.value("appName").toString() == expectedName && status.value("appPid").toInteger() == expectedPid) return true;
         std::cerr << "Expected " << expectedPid << " but resolved " << status.value("appPid").toInteger() << '\n';
         return false;

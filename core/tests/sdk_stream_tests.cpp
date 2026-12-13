@@ -1,6 +1,9 @@
 #include "drh/encoder/media_streamer.h"
 #include "drh/runtime_transport.h"
-#include "api/app_hook.h"
+#include <barista/barista.hpp>
+#include <barista/engine.hpp>
+#include <array>
+#include <algorithm>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -48,9 +51,10 @@ int main()
     if (!write_idle(barista::api::FrameBytes+1) || media.start(error)) { std::cerr << "oversized idle file accepted"; return 1; }
     if (!write_idle(barista::api::FrameBytes)) return 1;
     if (!media.start(error)) { std::cerr << error; return 1; }
-    barista::api::AppHook client(false);
-    client.submit_rgb(std::vector<uint8_t>(12, 32), 2, 2, true);
-    if (!client.start(path, error)) return 1;
+    barista::GamePad client;
+    if (client.Open(path.c_str()) != BARISTA_OK || client.SetActive(false) != BARISTA_OK) return 1;
+    const std::vector<uint8_t> idle(12, 32);
+    if (client.SetIdleFrame({BARISTA_RGB24, 2, 2, idle.data(), idle.size(), 0}) != BARISTA_OK) return 1;
     using Clock = std::chrono::steady_clock;
     const auto started = Clock::now();
     unsigned frames = 0, pcm_packets = 0;
@@ -93,26 +97,29 @@ int main()
     auto next_burst = Clock::time_point{};
     const bool resumed_request_test = std::getenv("DRCD_TEST_RESUMED_P_REQUEST") != nullptr;
     const bool periodic_idr_test = std::getenv("DRCD_TEST_PERIODIC_IDR") != nullptr;
+    const bool clean_cadence = std::getenv("DRCD_TEST_CLEAN_CADENCE") != nullptr;
+    const unsigned minimum_idrs = clean_cadence ? 1u : periodic_idr_test ? 3u : 4u;
     auto resumed_request_at = Clock::time_point{};
     auto resumed_request_sent = Clock::time_point{};
     bool resumed_request_answered = false;
     while (Clock::now() - started < std::chrono::seconds(3))
     {
-        if (client.connected() && !activated)
+        if (client.Connected() && !activated)
         {
-            client.set_active(true);
-            client.submit_rgb(std::vector<uint8_t>(12, 220), 2, 2);
+            client.SetActive(true);
+            const std::vector<uint8_t> rgb(12, 220);
+            client.SubmitVideo({BARISTA_RGB24, 2, 2, rgb.data(), rgb.size(), 0});
             activated = true;
         }
         if (Clock::now() >= next_audio)
         {
-            client.submit_pcm(samples);
+            client.SubmitAudio(samples.data(), samples.size() / 2);
             sendto(video, input.data(), input.size(), 0, reinterpret_cast<sockaddr*>(&console), sizeof(console));
             next_audio = Clock::now() + std::chrono::milliseconds(8);
         }
         const bool periodic_request = Clock::now() >= next_resync;
         const bool burst_request = Clock::now() < burst_until && Clock::now() >= next_burst;
-        if (!periodic_idr_test && (periodic_request || burst_request))
+        if (!periodic_idr_test && !clean_cadence && (periodic_request || burst_request))
         {
             auto message_address = console;
             message_address.sin_port = htons(50010);
@@ -132,10 +139,9 @@ int main()
                 reinterpret_cast<sockaddr*>(&message_address), sizeof(message_address));
             resumed_request_sent = Clock::now();
         }
-        std::array<uint8_t, 128> received{};
-        barista::GamePadMotion motion;
-        input_received |= client.read_input(received, motion) && received == input &&
-            std::abs(motion.angularVelocityDegreesPerSecond[1] - 300.0f) < 0.01f;
+        barista_input received{};
+        input_received |= client.ReadInput(received) == BARISTA_OK && std::ranges::equal(received.raw, input) &&
+            std::abs(received.gyro_dps[1] - 300.0f) < 0.01f;
         for (int fd : {video, audio})
         {
             uint8_t packet[2048]; ssize_t n;
@@ -218,7 +224,7 @@ int main()
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    client.stop(); media.stop(); transport.stop(); close(video); close(audio);
+    client.Close(); media.stop(); transport.stop(); close(video); close(audio);
     const char* send_time = std::getenv("DRCD_SEND_TIME_VIDEO");
     bool timing_ok = true;
     // All-IDR diagnostics reserve a format-only slot after every video frame.
@@ -281,7 +287,7 @@ int main()
         const auto idr_gap = after_idr_gaps.empty() ? 0 : after_idr_gaps[after_idr_gaps.size()/2];
         const auto p_gap = after_p_gaps.empty() ? 0 : after_p_gaps[after_p_gaps.size()/2];
         std::cout << "post_idr_median_us=" << idr_gap << " post_p_median_us=" << p_gap << '\n';
-        spacing_ok = after_idr_gaps.size() >= (periodic_idr_test ? 3u : 4u) && idr_gap >= 30000 &&
+        spacing_ok = after_idr_gaps.size() >= minimum_idrs && idr_gap >= 30000 &&
             idr_gap < (all_idr ? 60000 : 43000);
         if (!all_idr)
             spacing_ok &= after_p_gaps.size() >= 100 && p_gap >= 14000 && p_gap < 23000;
@@ -308,6 +314,19 @@ int main()
     std::cout << "format_packets=" << format_times.size() << " recovery_gaps=" << recovery_gaps
               << " recovery_slots_ok=" << recovery_slots_ok << '\n';
     bool periodic_idrs_ok = true;
+    if (clean_cadence)
+    {
+        // Exclude the initial connection and idle-art transitions. There
+        // should be no refresh gaps once this clean test source is active.
+        if (video_order.size() < 160) return 1;
+        for (size_t i = 10; i < video_order.size(); ++i)
+            if (video_order[i].second) return 1;
+        const auto elapsed = uint32_t(video_order.back().first - video_order[10].first);
+        if (!elapsed) return 1;
+        const double fps = 1e6 * (video_order.size() - 11) / elapsed;
+        std::cout << "steady_picture_fps=" << fps << '\n';
+        if (fps < 57.0 || fps > 61.0) return 1;
+    }
     if (periodic_idr_test)
     {
         size_t last_idr = 0;
@@ -334,5 +353,5 @@ int main()
     return frames >= minimum_frames && format_times.size() >= 165 && recovery_slots_ok &&
         periodic_idrs_ok && (!resumed_request_test || resumed_request_answered) &&
         pcm_packets >= 300 && input_received && audible_pcm && timing_ok &&
-        reference_chain_ok && spacing_ok && pacing_ok && (!recovery_test || (recovery_idrs >= (periodic_idr_test ? 3u : 4u) && recovery_flags_ok)) ? 0 : 1;
+        reference_chain_ok && spacing_ok && pacing_ok && (!recovery_test || (recovery_idrs >= minimum_idrs && recovery_flags_ok)) ? 0 : 1;
 }

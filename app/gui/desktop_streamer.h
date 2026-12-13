@@ -1,5 +1,4 @@
 #pragma once
-#include "api/app_hook.h"
 #include "api/touch_mouse.h"
 #include "desktop_audio.h"
 #include <QObject>
@@ -9,6 +8,10 @@
 #include <QVariant>
 #include <QScreen>
 #include <QPointer>
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
+#define BARISTA_DESKTOP_CLIENT 1
+#include <barista/barista.hpp>
+#endif
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0) && !defined(BARISTA_FORCE_LEGACY_CAPTURE)
 #define BARISTA_QT_CAPTURE 1
 #include <QMediaCaptureSession>
@@ -36,10 +39,7 @@ public:
     {
         return m_requested;
     }
-    bool KeyboardAvailable() const
-    {
-        return m_desktopControls && m_hook && m_hook->connected() && !m_rgb.empty() && !m_keyboardId;
-    }
+    bool KeyboardAvailable() const;
     static QImage Letterbox(const QImage& image);
 signals:
     void Status(const QString& text);
@@ -60,7 +60,9 @@ private:
     QRect m_content;
     barista::TouchMouseMapper m_touchMapper;
     uint32_t m_previousButtons = 0, m_keyboardId = 0, m_nextKeyboardId = 1;
-    std::unique_ptr<barista::api::AppHook> m_hook;
+#ifdef BARISTA_DESKTOP_CLIENT
+    barista::GamePad m_pad;
+#endif
 #ifdef BARISTA_QT_CAPTURE
     QMediaCaptureSession m_session;
     QScreenCapture m_screen;
@@ -76,7 +78,7 @@ private:
 #endif
     QTimer m_timer;
     QElapsedTimer m_captureClock;
-    std::vector<uint8_t> m_rgb;
+    QImage m_frame;
     qint64 m_lastFrame = -1;
 #ifdef BARISTA_PORTAL_CAPTURE
     PortalCapture* m_portal = nullptr;

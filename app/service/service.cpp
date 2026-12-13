@@ -4,7 +4,8 @@
 #include "../branding/idle_screen.h"
 #include "api/diagnostics.h"
 #include "api/controller.h"
-#include "api/app_hook_wire.h"
+#include "api/controller_input.h"
+#include <barista/engine.hpp>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusReply>
@@ -232,14 +233,16 @@ Service::Service(QObject* parent) : QObject(parent)
             return;
         }
         if (!m_input) return;
-        std::array<uint8_t,128> raw{};
+        barista_input input{};
         barista::ControllerState state;
-        barista::GamePadMotion motion;
-        if (m_input->read_input(raw, motion)) {
-            state = barista::DecodeInput(raw);
-            state.motion = motion;
+        if (m_input->ReadInput(input) == BARISTA_OK) {
+            state.buttons = input.buttons;
+            std::copy_n(input.sticks, 4, state.sticks.begin());
+            state.motion.emplace().sequence = input.sequence;
+            std::copy_n(input.acceleration_g, 3, state.motion->accelerationG.begin());
+            std::copy_n(input.gyro_dps, 3, state.motion->angularVelocityDegreesPerSecond.begin());
         }
-        m_input->submit_rumble(m_controller.RumbleActive());
+        m_input->SetRumble(m_controller.RumbleActive());
         if (!m_controller.Submit(state)) {
             m_error = "Virtual controller write failed; session stopped";
             m_errorCode = "CONTROLLER_WRITE_FAILED";
@@ -294,8 +297,8 @@ barista::api::SessionStatus Service::Status(bool ownedByCaller) const
     }
     if (m_mode != barista::api::SessionMode::Controller && !m_endpoint.isEmpty())
     {
-        barista::api::AppHook::ConnectedAppInfo appInfo{};
-        if (barista::api::AppHook::read_app_lock(m_endpoint.toStdString(), appInfo))
+        barista::Engine::ConnectedAppInfo appInfo{};
+        if (barista::Engine::read_app_lock(m_endpoint.toStdString(), appInfo))
         {
             status.application.connected = appInfo.connected;
             status.application.name = std::move(appInfo.name);
@@ -827,11 +830,11 @@ QString Service::Start(const QString& interface, barista::api::SessionMode mode,
             return error.empty() ? "Cannot create virtual controller" : QString::fromStdString(error);
         }
         if (mode == barista::api::SessionMode::Controller) {
-            m_input = std::make_unique<barista::api::AppHook>(false);
-            if (!m_input->start(m_endpoint.toStdString(), error)) {
+            m_input = std::make_unique<barista::GamePad>();
+            if (const auto status = m_input->Open(m_endpoint.toUtf8().constData()); status != BARISTA_OK) {
                 m_controller.Stop(); m_input.reset(); m_errorCode = "ENGINE_START_FAILED";
                 RecordDiagnostic(m_errorCode, "media"); CloseSupportRun();
-                return QString::fromStdString(error);
+                return QString::fromUtf8(barista_status_string(status));
             }
         }
     }
@@ -870,7 +873,7 @@ void Service::SubmitDesktopInput(const QByteArray& report)
     if (!calledFromDBus() || message().service() != m_owner ||
         (!m_mode || !barista::api::IsMirroringMode(*m_mode)) || m_stopping ||
         m_worker.state() == QProcess::NotRunning || (report.size() != 128 &&
-        report.size() != barista::api::mug::MotionInputBytes && !report.isEmpty())) {
+        report.size() != barista::api::MotionInputBytes && !report.isEmpty())) {
         if (calledFromDBus()) sendErrorReply(QDBusError::AccessDenied, "No owned mirroring session");
         return;
     }
@@ -880,8 +883,8 @@ void Service::SubmitDesktopInput(const QByteArray& report)
     } else {
         const std::span bytes(reinterpret_cast<const uint8_t*>(report.constData()), size_t(report.size()));
         m_desktopState = barista::DecodeInput(bytes.first<128>());
-        if (bytes.size() == barista::api::mug::MotionInputBytes)
-            barista::api::mug::DecodeInput(bytes, *m_desktopState.motion);
+        if (bytes.size() == barista::api::MotionInputBytes)
+            barista::api::DecodeControllerInput(bytes, *m_desktopState.motion);
     }
     m_desktopReceived = std::chrono::steady_clock::now();
 }

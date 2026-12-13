@@ -1,6 +1,9 @@
 #include "drh/runtime_transport.h"
 #include "drh/encoder/media_streamer.h"
-#include "api/app_hook.h"
+#include <barista/barista.hpp>
+#include <barista/engine.hpp>
+#include <array>
+#include <algorithm>
 #include <arpa/inet.h>
 #include <algorithm>
 #include <atomic>
@@ -54,14 +57,15 @@ int main()
     barista::drh::MediaStreamer media(transport, "");
     blockFormats.store(true);
     if (!media.start(error)) return 4;
-    barista::api::AppHook client(false);
-    if (!client.start(endpoint, error)) return 5;
+    barista::GamePad client;
+    if (client.Open(endpoint.c_str()) != BARISTA_OK) return 5;
     auto waitFor = [&](auto predicate, int milliseconds = 4000) {
         const auto until = steady_clock::now() + std::chrono::milliseconds(milliseconds);
         while (steady_clock::now() < until)
         {
-            client.set_active(true);
-            client.submit_rgb(std::vector<uint8_t>(12, 180), 2, 2);
+            client.SetActive(true);
+            const std::vector<uint8_t> rgb(12, 180);
+            client.SubmitVideo({BARISTA_RGB24, 2, 2, rgb.data(), rgb.size(), 0});
             if (predicate()) return true;
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
@@ -82,17 +86,21 @@ int main()
         return 17;
     }
     blockFormats.store(false);
-    if (!waitFor([&] { return client.connected() && frameArrived(true); })) return 6;
-    const auto connectionBefore = client.connection_revision();
+    if (!waitFor([&] { return client.Connected() && frameArrived(true); })) return 6;
+    const auto revision = [&] {
+        barista_stats stats{};
+        return client.Stats(stats) == BARISTA_OK ? stats.revision : uint64_t{0};
+    };
+    const auto connectionBefore = revision();
     const auto errorsBeforeTransient = transport.stats().send_errors;
     nextFormatError.store(EAGAIN);
     if (!waitFor([&] { return transport.stats().send_errors > errorsBeforeTransient; })) return 18;
     const auto videoAfterTransient = transport.stats().video_packets_sent;
     if (!waitFor([&] { return transport.stats().video_packets_sent > videoAfterTransient + 20; }) ||
-        !media.running() || !client.connected() || client.connection_revision() != connectionBefore ||
+        !media.running() || !client.Connected() || revision() != connectionBefore ||
         transport.stats().send_errors != errorsBeforeTransient + 1)
     {
-        std::cerr << "Video did not resume on the same AppHook connection after a format EAGAIN\n";
+        std::cerr << "Video did not resume on the same SDK connection after a format EAGAIN\n";
         return 19;
     }
 
@@ -114,8 +122,8 @@ int main()
     // Discard the old stream's buffered packets before requiring a new IDR.
     while (frameArrived(false)) {}
     if (!media.start(error)) return 9; // Same path used by the backend's recovery poll.
-    if (!waitFor([&] { return media.running() && client.connected() &&
-        client.connection_revision() != connectionBefore && frameArrived(true); })) return 10;
+    if (!waitFor([&] { return media.running() && client.Connected() &&
+        revision() != connectionBefore && frameArrived(true); })) return 10;
     // The existing client object reconnects; no new desktop capture/permission is needed.
     const auto before = transport.stats().video_packets_sent;
     if (!waitFor([&] { return transport.stats().video_packets_sent > before + 20; })) return 11;
@@ -139,7 +147,7 @@ int main()
             return 23;
         }
     }
-    client.stop();
+    client.Close();
 
     // A replay worker exits itself after a failed send. Its std::thread
     // remains joinable even after the worker has cleared its running flag.
@@ -176,5 +184,5 @@ int main()
     if (transport.stats().audio_packets_sent == audioBeforeRestart) return 16;
     replay.stop();
     transport.stop(); close(video); unlink(recording.c_str()); rmdir(directory);
-    std::cout << "Format send backpressure, shutdown, fatal diagnostics and AppHook recovery passed\n";
+    std::cout << "Format send backpressure, shutdown, fatal diagnostics and SDK recovery passed\n";
 }

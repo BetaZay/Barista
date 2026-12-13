@@ -5,7 +5,7 @@
 
 namespace barista::windows
 {
-class AppHookClients
+class MediaClients
 {
 public:
     void remember(quint32 pipeClientPid);

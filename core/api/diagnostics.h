@@ -88,9 +88,9 @@ inline constexpr DiagnosticAdvice AdviceForDiagnostic(std::string_view code)
     if (code == "PROTOCOL_START_FAILED")
         return {"The GamePad protocol transport could not start.", "Stop the session, reconnect the adapter, and include the run log if it happens again."};
     if (code == "MEDIA_CLIENT_CONNECTED")
-        return {"An AppHook media client connected.", "Video and audio from the application can now be forwarded."};
+        return {"A Barista app connected.", "Video and audio from the application can now be forwarded."};
     if (code == "MEDIA_CLIENT_DISCONNECTED")
-        return {"The AppHook media client disconnected.", "Restart or reconnect the supported application."};
+        return {"The Barista app disconnected.", "Restart or reconnect the supported application."};
     if (code == "MEDIA_BACKPRESSURE")
         return {"Video packets missed their send deadline.", "Check Wi-Fi signal quality and include the run log with any video problem report."};
     if (code == "MEDIA_SEND_FAILED")

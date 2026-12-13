@@ -1,4 +1,4 @@
-"""Relay authenticated loopback AppHook records to the Linux session's MUG1 socket."""
+"""Relay authenticated loopback libbarista records to the Linux session's MUG1 socket."""
 import hashlib
 import hmac
 import os
@@ -20,7 +20,7 @@ def receive(port, size, timeout):
     while len(data) < size:
         left = end - time.monotonic()
         if left <= 0 or not select.select([port], [], [], left)[0]:
-            raise TimeoutError("Incomplete AppHook record")
+            raise TimeoutError("Incomplete libbarista record")
         part = os.read(port, size - len(data))
         if not part:
             raise EOFError
@@ -34,7 +34,7 @@ def write_all(port, data):
     while pending:
         left = end - time.monotonic()
         if left <= 0 or not select.select([], [port], [], left)[1]:
-            raise TimeoutError("AppHook client stopped receiving")
+            raise TimeoutError("libbarista client stopped receiving")
         try:
             n = os.write(port, pending)
         except BlockingIOError:
@@ -66,7 +66,7 @@ def session(port, key, destination=MEDIA_SOCKET):
         while True:
             readable = select.select([mug, port], [], [], 5)[0]
             if not readable:
-                raise TimeoutError("AppHook heartbeat expired")
+                raise TimeoutError("libbarista heartbeat expired")
             if mug in readable:
                 data = mug.recv(MAX_PACKET + 1)
                 if len(data) < 16 or len(data) > MAX_PACKET or data[:4] != b"MUG1":

@@ -1,5 +1,6 @@
 #include "desktop_streamer.h"
-#include "api/app_hook_wire.h"
+#include "api/controller_input.h"
+#include <barista/engine.hpp>
 #include "x11_capture.h"
 #include <QApplication>
 #include <QWidget>
@@ -67,7 +68,7 @@ int main(int argc, char** argv)
     QCursor::setPos(5, 5);
 
     QTemporaryDir temporary;
-    barista::api::AppHook server(true);
+    barista::Engine server;
     std::string error;
     const auto endpoint = temporary.path() + "/media.sock";
     if (!server.start(endpoint.toStdString(), error))
@@ -84,9 +85,9 @@ int main(int argc, char** argv)
                          barista::GamePadMotion motion;
                          if (desktopControls && bytes.size() == 128 && bytes[2] == 0x80)
                              inputReceived = true;
-                         if (!desktopControls && bytes.size() == barista::api::mug::MotionInputBytes &&
-                             bytes[2] == 0x80 && barista::api::mug::DecodeInput(bytes, motion) &&
-                             motion.angularVelocityDegreesPerSecond[1] == 42.0f)
+                         if (!desktopControls && bytes.size() == barista::api::MotionInputBytes &&
+                             bytes[2] == 0x80 && barista::api::DecodeControllerInput(bytes, motion) &&
+                             motion.accelerationG[0] == -0.25f && motion.angularVelocityDegreesPerSecond[1] == 42.0f)
                              inputReceived = true;
                          if (report.isEmpty() && inputReceived)
                              released = true;
@@ -97,7 +98,7 @@ int main(int argc, char** argv)
     selected = QVariant::fromValue(quint32(window.winId()));
     if (!selected.isValid())
         return 4;
-    // Test the actual desktop streamer -> AppHook RGB -> I420 path for both sources.
+    // Test RGB capture through libbarista to the engine for both sources.
     for (int trial = 0; trial < 4; ++trial)
     {
         const bool application = trial % 2;
@@ -111,13 +112,14 @@ int main(int argc, char** argv)
         QObject::connect(&streamer, &DesktopStreamer::Text, &poll, [&](const QString& text) {
             keyboardTextReceived = text == "Hello!";
         });
-        std::vector<uint8_t> frame(barista::api::FrameBytes);
+        std::vector<uint8_t> frame(BARISTA_I420_BYTES);
         std::array<uint8_t, 128> input{};
         input[2] = 0x80;
         QObject::connect(&poll, &QTimer::timeout,
                          [&]
                          {
                              barista::GamePadMotion motion;
+                             motion.accelerationG[0] = -0.25f;
                              motion.angularVelocityDegreesPerSecond[1] = 42.0f;
                              server.submit_input(input, motion);
                              bool active = false;
@@ -185,7 +187,7 @@ int main(int argc, char** argv)
         std::cerr << "Desktop input was not released on stop\n";
         return 6;
     }
-    // Radio loss must release desktop input without closing capture/AppHook.
+    // Radio loss must release desktop input without closing capture or the SDK session.
     // Returning input resumes through the same capture object and connection.
     desktopControls = true;
     inputReceived = released = false;
@@ -194,7 +196,7 @@ int main(int argc, char** argv)
     QEventLoop reconnect;
     QTimer reconnectPoll;
     std::array<uint8_t, 128> held{}; held[2] = 0x80;
-    std::vector<uint8_t> reconnectFrame(barista::api::FrameBytes);
+    std::vector<uint8_t> reconnectFrame(BARISTA_I420_BYTES);
     QObject::connect(&reconnectPoll, &QTimer::timeout, [&] {
         server.submit_input(held);
         bool active = false;

@@ -3,6 +3,28 @@
 Checked entries have a recorded outcome, not necessarily a successful fix.
 Detailed measurements are in [the experiment report](gamepad-recovery-experiment.md).
 
+- [x] **Requested-only recovery on the Windows Nano — retained for this adapter.**
+  The same moving bar improved from 58.08 to 59.89 local sends/s and from
+  2.875 to 0.117 raw requests/s. The user saw smooth motion with the plain
+  bar and a few tears on the heavier texture. Cemu averaged 59.82 sends/s.
+  The December 13 physical comparison records a later burst, driver counters
+  and the remaining uncertainty about visual deadlines. Keep immediate
+  recovery and the existing refresh policy on other hardware.
+
+- [x] **Separate app delivery from physical recovery.** The TP-Link Nano
+  requested about 45 refreshes/s with no application attached. Restarting
+  the session restored about 58 encoded pictures/s. The user still saw
+  tearing. See the December 13 idle and motion comparison.
+
+- [x] **Sample the live source at the recovery gap — inconclusive for smoothness.**
+  A 59.94 Hz format clock with one format-only tick after each IDR explains
+  the observed 58 pictures/s in the December 11 guest samples. The first
+  resumed P now samples 16.68 ms before its format on average. The physical
+  Nano test showed 58.08 local sends/s, one empty slot in 4,795 ticks and
+  continued stutter and tearing. A separate comparison against the same
+  engine with `DRCD_SAMPLE_AFTER_GAP=0` would isolate any latency benefit.
+  See the December 13 physical comparison.
+
 - [x] **Avoid a full keyframe per keyboard edit — retained on Windows.**
   The user confirmed less lag and tearing on the GamePad keyboard.
   Opening and closing still trigger full frames. The 12-edit test went from

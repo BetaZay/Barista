@@ -1,4 +1,6 @@
-#include "api/app_hook.h"
+#include <barista/barista.hpp>
+#include <array>
+#include <algorithm>
 #include "api/controller.h"
 #include "drh/encoder/media_streamer.h"
 #include "drh/runtime_transport.h"
@@ -32,7 +34,6 @@ template<class Function> void Wait(Function condition, const char* stage)
 }
 int main()
 {
-    using namespace barista::api;
     char directory[] = "/tmp/barista-keyboard-stream-XXXXXX";
     Check(mkdtemp(directory), "temporary directory");
     const auto path = std::string(directory) + "/media.sock";
@@ -80,15 +81,18 @@ int main()
     Check(transport.start({.console_address = "127.0.0.3", .gamepad_address = "127.0.0.4"}, error), "start mock transport");
     barista::drh::MediaStreamer media(transport, "");
     Check(media.start(error), "start engine");
-    AppHook client(false);
-    Check(client.start(path, error), "connect client");
-    Wait([&] { return client.connected(); }, "connect");
-    Check(nextFrameIsIdr() && !nextFrameIsIdr(), "expected startup IDR followed by P");
-    Check(client.request_keyboard({1, "Player name", "Link", 16}), "first request");
-    Check(client.request_keyboard({2}), "second request");
-    KeyboardResult result;
-    Wait([&] { return client.read_keyboard_result(result); }, "result");
-    Check(result.id == 2 && result.outcome == KeyboardOutcome::Busy, "engine did not open first keyboard");
+    barista::GamePad client;
+    Check(client.Open(path.c_str()) == BARISTA_OK, "connect client");
+    Wait([&] { return client.Connected(); }, "connect");
+    Check(nextFrameIsIdr(), "expected startup IDR");
+    // The SDK starts active. Its first connection can change the idle source
+    // during startup, producing a second transition before prediction starts.
+    if (nextFrameIsIdr()) Check(!nextFrameIsIdr(), "prediction never started");
+    Check(client.RequestKeyboard(1, "Player name", "Link", 16) == BARISTA_OK, "first request");
+    Check(client.RequestKeyboard(2, "Enter text") == BARISTA_OK, "second request");
+    barista_keyboard_result result{};
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; }, "result");
+    Check(result.id == 2 && result.outcome == BARISTA_KEYBOARD_BUSY, "engine did not open first keyboard");
     int input = socket(AF_INET, SOCK_DGRAM, 0);
     Check(input >= 0, "input socket");
     sockaddr_in address{}; address.sin_family = AF_INET; address.sin_port = htons(50022);
@@ -111,10 +115,10 @@ int main()
         Check(sendto(input, report.data(), report.size(), 0, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 128, "send native input");
         Wait([&]
         {
-            std::array<uint8_t, 128> received{};
-            if (!client.read_input(received) || received[0] != report[0]) return false;
-            Check(barista::DecodeInput(received).buttons == 0, "keyboard input escaped engine overlay");
-            Check(barista::DecodeInput(received).sticks == std::array<int, 4>{}, "keyboard stick input escaped");
+            barista_input received{};
+            if (client.ReadInput(received) != BARISTA_OK || received.raw[0] != report[0]) return false;
+            Check(barista::DecodeInput(received.raw).buttons == 0, "keyboard input escaped engine overlay");
+            Check(barista::DecodeInput(received.raw).sticks == std::array<int, 4>{}, "keyboard stick input escaped");
             return true;
         }, "native input");
     };
@@ -127,35 +131,35 @@ int main()
     for (int i = 0; i < 4; ++i)
         Check(!nextFrameIsIdr(), "typing forced an IDR instead of a predicted update");
     send(0x8); // Done.
-    Wait([&] { return client.read_keyboard_result(result); }, "result");
-    Check(result.id == 1 && result.outcome == KeyboardOutcome::Submitted && result.text == "Linkq", "engine text round trip");
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; }, "result");
+    Check(result.id == 1 && result.outcome == BARISTA_KEYBOARD_SUBMITTED && std::string_view(result.text) == "Linkq", "engine text round trip");
     expectTransition("closing keyboard did not force IDR");
     close(video);
     send(0);
-    Check(client.request_keyboard({3, "Old prompt", "private", 100, true}), "old prompt");
-    Check(client.request_keyboard({4}), "busy probe");
-    Wait([&] { return client.read_keyboard_result(result); }, "result");
-    Check(result.id == 4 && result.outcome == KeyboardOutcome::Busy, "old prompt not open");
-    client.stop();
+    Check(client.RequestKeyboard(3, "Old prompt", "private", 100, true) == BARISTA_OK, "old prompt");
+    Check(client.RequestKeyboard(4, "Enter text") == BARISTA_OK, "busy probe");
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; }, "result");
+    Check(result.id == 4 && result.outcome == BARISTA_KEYBOARD_BUSY, "old prompt not open");
+    client.Close();
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    Check(client.start(path, error), "replacement connection");
-    Wait([&] { return client.connected(); }, "connect");
-    Check(client.request_keyboard({5, "New prompt", "", 100}), "replacement prompt");
-    Check(client.request_keyboard({6}), "replacement busy probe");
-    Wait([&] { return client.read_keyboard_result(result); }, "result");
-    Check(result.id == 6 && result.outcome == KeyboardOutcome::Busy, "disconnected prompt blocked replacement");
-    Check(client.cancel_keyboard(5), "cancel replacement");
+    Check(client.Open(path.c_str()) == BARISTA_OK, "replacement connection");
+    Wait([&] { return client.Connected(); }, "connect");
+    Check(client.RequestKeyboard(5, "New prompt", "", 100) == BARISTA_OK, "replacement prompt");
+    Check(client.RequestKeyboard(6, "Enter text") == BARISTA_OK, "replacement busy probe");
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; }, "result");
+    Check(result.id == 6 && result.outcome == BARISTA_KEYBOARD_BUSY, "disconnected prompt blocked replacement");
+    Check(client.CancelKeyboard(5) == BARISTA_OK, "cancel replacement");
     // A game can dismiss a form and open another before the next input tick.
-    Check(client.request_keyboard({7, "Next prompt", "Yoshi", 16}), "immediate replacement");
-    Check(client.request_keyboard({8}), "immediate replacement busy probe");
-    Wait([&] { return client.read_keyboard_result(result); }, "result");
-    Check(result.id == 5 && result.outcome == KeyboardOutcome::Cancelled && result.text.empty(), "cancel engine prompt");
-    Wait([&] { return client.read_keyboard_result(result); }, "replacement open");
-    Check(result.id == 8 && result.outcome == KeyboardOutcome::Busy, "cancelled prompt blocked immediate replacement");
+    Check(client.RequestKeyboard(7, "Next prompt", "Yoshi", 16) == BARISTA_OK, "immediate replacement");
+    Check(client.RequestKeyboard(8, "Enter text") == BARISTA_OK, "immediate replacement busy probe");
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; }, "result");
+    Check(result.id == 5 && result.outcome == BARISTA_KEYBOARD_CANCELLED && !result.text[0], "cancel engine prompt");
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; }, "replacement open");
+    Check(result.id == 8 && result.outcome == BARISTA_KEYBOARD_BUSY, "cancelled prompt blocked immediate replacement");
     send(0x8);
-    Wait([&] { return client.read_keyboard_result(result); }, "replacement submission");
-    Check(result.id == 7 && result.outcome == KeyboardOutcome::Submitted && result.text == "Yoshi", "replacement result");
-    client.stop(); media.stop(); transport.stop(); close(input);
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; }, "replacement submission");
+    Check(result.id == 7 && result.outcome == BARISTA_KEYBOARD_SUBMITTED && std::string_view(result.text) == "Yoshi", "replacement result");
+    client.Close(); media.stop(); transport.stop(); close(input);
     std::filesystem::remove_all(directory);
     std::cout << "keyboard engine: request, native input consumption, result and reconnect passed\n";
 }

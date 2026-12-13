@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app_hook_clients.h"
+#include "media_clients.h"
 #include "guest_console.h"
 #include "guest_reply.h"
 #include <QJsonObject>
@@ -18,8 +18,8 @@ public:
     GuestReply call(QJsonObject request, QJsonValue& result, QString& error);
     bool close(int timeoutMs = 20000, QString* error = nullptr);
     bool running() const { return m_process.state() != QProcess::NotRunning; }
-    QJsonObject appHook(quint32 pipeClientPid);
-    void resolveAppHookClient(QJsonObject& status) const { m_appHookClients.identify(m_mediaPort, status); }
+    QJsonObject mediaSession(quint32 pipeClientPid);
+    void resolveMediaClient(QJsonObject& status) const { m_mediaClients.identify(m_mediaPort, status); }
 
 private:
     QString m_controlError;
@@ -29,6 +29,6 @@ private:
     void* m_job = nullptr;
     quint16 m_mediaPort = 0;
     QByteArray m_mediaToken;
-    AppHookClients m_appHookClients;
+    MediaClients m_mediaClients;
 };
 }

@@ -16,6 +16,13 @@ Barista has two build layers:
 
 ## Prerequisites
 
+CMake looks for an installed **libbarista 0.3** package, then fetches the
+[pinned SDK source](https://github.com/BetaZay/libbarista/tree/4ae3edb850eb7f80592480d57bae6fd25be25874)
+with Git if the package is absent. Linux builds need the SDK engine component.
+For offline development or to override an installed package, pass
+`-DLIBBARISTA_SOURCE_DIR=/absolute/path/to/libbarista` at configure time.
+Source builds link the SDK statically.
+
 Install a C++20 compiler, CMake 3.20 or newer, Ninja, Git, Python 3, Qt 6 Core/
 Widgets/Network/DBus/Svg/Multimedia development packages (Qt 6.4 or newer),
 OpenSSL development headers, FreeType development headers for the GamePad UI,

@@ -59,12 +59,12 @@ terminal, press SYNC on the GamePad, and enter the displayed symbols from left
 to right. To choose a pattern, add `--code 0123`: `0` is Spade, `1` Heart,
 `2` Diamond, and `3` Club. Successful pairing continues into a running session.
 
-`--start` reconnects using saved pairing data. The default mode is `real`, for
-applications using AppHook; `--mode controller` provides a virtual controller.
+`--start` reconnects using saved pairing data. The default `real` mode
+connects compatible applications. Use `--mode controller` for a virtual controller.
 On Linux, controller and game-mirroring modes also expose **Barista Wii U GamePad
 Motion Sensors** through evdev. Applications that support a separate motion
 device can select it to receive the gyroscope and accelerometer. On Windows,
-applications receive motion through AppHook.
+compatible applications receive motion through the Barista connection.
 Use the GUI for desktop and game mirroring, which require its capture controls.
 `--country` is optional and must match your physical location; it is passed
 explicitly and does not change the GUI's saved country setting.
@@ -113,9 +113,8 @@ session and exits.
 Select **Game mirroring** in **Settings → General** before connecting. When the
 GamePad connects, share the monitor or window showing your Steam game or other
 PC game. Games receive the sticks, D-pad, triggers and buttons through the
-**Barista Wii U GamePad** virtual controller. No AppHook integration or special
-launch options are needed in the game; Barista uses its internal media bridge
-for the captured picture. Steam Input can map the controller for your game.
+**Barista Wii U GamePad** virtual controller. Games need no special launch
+options or Barista integration. Steam Input can map the controller for your game.
 
 Keep Barista running while playing. Stopping sharing, disconnecting the pad,
 or losing the input bridge releases held controls. Right stick click remains
@@ -163,7 +162,7 @@ application. This first desktop typing implementation accepts printable ASCII
 and assumes a US host keyboard layout on both X11 and Wayland. Characters are
 paced at one per 8-ms input tick, with each key and Shift released after use;
 stop/disconnect/stale input cancels pending typing. Applications can instead
-use [AppHook text prompts](api/media.md#gamepad-software-keyboard) for direct
+use [libbarista text prompts](api/media.md#gamepad-software-keyboard) for direct
 UTF-8 results, initial text, length limits and password masking.
 
 ![GamePad keyboard in the custom Home Menu style](screenshots/gamepad-keyboard.png)
@@ -193,7 +192,7 @@ sounds, even when only one window is shared; it does not capture the microphone
 or mute the PC output. Start sharing to begin audio capture; stopping sharing
 also stops audio. Video continues if system audio is unavailable. Toggle the
 checkbox to retry after an audio-server failure. The capture queue is capped at
-100 ms, in addition to the existing bounded AppHook queue. Other platforms do
+100 ms. The media client also buffers up to 100 ms of stereo sound. Other platforms do
 not currently provide desktop audio capture.
 
 ![Optional system audio with desktop sharing](screenshots/desktop-system-audio.png)
@@ -207,27 +206,26 @@ owns the session; stale input and disconnects release held buttons and keys.
 
 ## Compatible applications
 
-These are experimental forks, not features of or endorsements by their
-upstream projects.
+Start **Screen + controller** in Barista, then open the compatible app
+under the same desktop account. Keep Barista running. Only one app can
+use the connection at a time. If another app is listed on Home, disconnect
+that app before switching.
 
-- [BetaZay/Cemu](https://github.com/BetaZay/Cemu), branch
-  `barista-connector-prototype` — Wii U GamePad video, audio, controls, and
-  touchscreen integration.
-- [BetaZay/Azahar](https://github.com/BetaZay/Azahar) — 3DS top/bottom-screen
-  layouts, video, audio, controls, touchscreen, motion, and C-stick support.
+For the local Cemu development build on `feature/libbarista`, open
+**Options → General settings → Barista** and select **Connect to Barista**.
+On Linux, leave the socket field blank to use the default. Windows finds
+the session through the installed service. For controls, open **Input
+settings**, emulate a Wii U GamePad and add **Wii U GamePad 1** from the
+**WiiUGamePad** API.
 
-The prototypes use Barista's default per-user session socket,
-`/run/barista/media-<uid>.sock`, automatically. Other clients can use that
-endpoint directly or set `BARISTA_MUG_SOCKET` as a development override.
+The earlier [Cemu integration](https://github.com/BetaZay/Cemu) on
+`barista-connector-prototype` and the [Azahar fork](https://github.com/BetaZay/Azahar)
+use compatible connectors. Their settings may have different names. Azahar
+supports 3DS screen layouts, touch, motion and the C-stick. These experimental
+integrations are independent of the upstream projects.
 
-Start a **Screen + controller** session, then launch the application normally.
-The AppHook endpoint exists only during that session and is permissioned for
-the desktop user. **Settings → Support** displays it.
-
-AppHook (internally called MUG, Media User Gateway) is a Linux-local Unix
-`SOCK_SEQPACKET` protocol carrying RGB video, stereo PCM, and GamePad input.
-Applications can implement it without embedding radio or pairing logic; see
-the [API documentation](api/README.md).
+App developers can use [libbarista](api/README.md) for media, input,
+keyboard prompts and NFC. You only need the SDK when building an integration.
 
 ## Settings and support
 

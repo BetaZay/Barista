@@ -15,9 +15,9 @@ namespace barista::windows
 {
 GuestSession::~GuestSession() { close(); }
 
-QJsonObject GuestSession::appHook(quint32 pipeClientPid)
+QJsonObject GuestSession::mediaSession(quint32 pipeClientPid)
 {
-    m_appHookClients.remember(pipeClientPid);
+    m_mediaClients.remember(pipeClientPid);
     return {{"port", m_mediaPort}, {"token", QString::fromLatin1(m_mediaToken)}};
 }
 
@@ -62,7 +62,7 @@ bool GuestSession::start(const QString& busId, const QString& stateFile, QString
         QTcpServer reservation;
         if (!reservation.listen(QHostAddress::LocalHost, 0))
         {
-            error = "Could not reserve the local AppHook endpoint.";
+            error = "Could not reserve the local media connection endpoint.";
             return false;
         }
         m_mediaPort = reservation.serverPort();
@@ -187,7 +187,7 @@ bool GuestSession::close(int timeoutMs, QString* error)
     m_mediaPort = 0;
     m_controlError.clear();
     m_mediaToken.clear();
-    m_appHookClients = {};
+    m_mediaClients = {};
     return cleanShutdown;
 }
 }

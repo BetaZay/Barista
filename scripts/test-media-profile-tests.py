@@ -21,7 +21,7 @@ class Profiles(unittest.TestCase):
 
     def test_matrix(self):
         for profile in ("baseline", "all-idr", "audio-time", "combined", "burst"):
-            for source in ("apphook", "generated"):
+            for source in ("sdk", "generated"):
                 with self.subTest(profile=profile, source=source):
                     result = self.run_profile(profile, source, "/tmp/profile test.pcap")
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -39,13 +39,13 @@ class Profiles(unittest.TestCase):
                     self.assertEqual(settings["DRCD_REFERENCE_AUDIO_TIME"], str(int(profile in ("audio-time", "combined"))))
                     self.assertEqual(settings["DRCD_CHUNK_PACING"], str(int(profile != "burst")))
                     self.assertEqual(settings["DRCD_GENERATED_AV"], str(int(source == "generated")))
-                    self.assertEqual("BARISTA_MUG_SOCKET" in settings, source == "apphook")
+                    self.assertEqual("BARISTA_MUG_SOCKET" in settings, source == "sdk")
                     self.assertEqual("--black" in command, source == "generated")
                     self.assertIn("/tmp/profile test.pcap", command)
                     self.assertEqual(settings["DRCD_LOG_FILE"], "/tmp/profile test.log")
 
     def test_bad_arguments(self):
-        for args in (("typo",), ("baseline", "typo"), ("baseline", "apphook", "a", "extra")):
+        for args in (("typo",), ("baseline", "typo"), ("baseline", "sdk", "a", "extra")):
             self.assertEqual(self.run_profile(*args).returncode, 2)
 
 

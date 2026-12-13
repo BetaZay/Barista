@@ -8,7 +8,7 @@ the fields they can support.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `apiVersion` | `uint32_t` | Contract version; currently `2` |
+| `apiVersion` | `uint32_t` | Service control version `3`, separate from the libbarista client ABI |
 | `available` | `bool` | The control backend is reachable |
 | `activating` | `bool` | An adapter is being activated but is not ready yet |
 | `platform` | `string` | Backend platform identifier, currently `linux` for the installed service |
@@ -22,7 +22,7 @@ the fields they can support.
 | `ownedByCaller` | `bool` | The requesting control client owns this session |
 | `busy` | `bool` | An authorization or stop operation is pending |
 | `mediaEndpoint` | `string` | Caller-private media endpoint; empty when unavailable or not owned |
-| `application` | `ConnectedApplication` | AppHook client metadata |
+| `application` | `ConnectedApplication` | Media client metadata |
 | `capabilities` | `Capabilities` | Features supported by this backend |
 | `health` | `ServiceHealth` | Host dependency checks and migration warnings |
 | `error` | optional `Error` | Most relevant current failure |
@@ -51,16 +51,17 @@ not silently mapped to `idle`.
 
 | Field | Meaning |
 | --- | --- |
-| `connected` | An AppHook client currently owns the connection |
+| `connected` | An application currently owns the media connection |
 | `name` | Process name reported by the local operating system |
 | `pid` | Local process ID |
 | `lastSeen` | Unix timestamp in seconds of the latest client activity |
 | `connectedAt` | Unix timestamp in seconds when the client connected |
 | `idleLogo` | Connector idle-art metadata when present |
 
-These values describe a local process in the current AppHook adapter. A future
-VM/network adapter should avoid pretending a guest process ID is a host PID;
-it may leave unsupported fields empty or introduce versioned peer metadata.
+The Linux engine identifies the local socket peer. In a Windows guest
+that peer can be the guest relay. Its PID does not identify a Windows app.
+SDK clients can query [connection status](media.md#connection-and-recovery)
+on both platforms. Process metadata from `barista_get_app_info` is Linux-only.
 
 ## Capabilities
 

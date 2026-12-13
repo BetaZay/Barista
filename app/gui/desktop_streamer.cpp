@@ -1,13 +1,13 @@
 #include "desktop_streamer.h"
 #include "desktop_backend.h"
-#include "api/controller.h"
-#include "api/app_hook_wire.h"
+#ifdef BARISTA_DESKTOP_CLIENT
+#include "api/controller_input.h"
+#endif
 #include <QGuiApplication>
 #include <QPainter>
 #ifdef BARISTA_QT_CAPTURE
 #include <QVideoFrame>
 #endif
-#include <cstring>
 #ifdef BARISTA_PORTAL_CAPTURE
 #include "portal_capture.h"
 #endif
@@ -70,14 +70,18 @@ void DesktopStreamer::Start(const QString& endpoint, QScreen* screen, const QVar
         emit Status("Start a desktop session before sharing.");
         return;
     }
-    m_hook = std::make_unique<barista::api::AppHook>(false);
-    std::string error;
-    if (!m_hook->start(endpoint.toStdString(), error))
+#ifdef BARISTA_DESKTOP_CLIENT
+    const auto status = m_pad.Open(endpoint.toUtf8().constData());
+    if (status != BARISTA_OK)
     {
-        m_hook.reset();
-        emit Status(QString::fromStdString(error));
+        emit Status(QString::fromUtf8(barista_status_string(status)));
         return;
     }
+    m_pad.SetActive(false);
+#else
+    emit Status("Desktop sharing requires libbarista on Linux or Windows.");
+    return;
+#endif
     m_desktopControls = desktopControls;
     m_requested = true;
     m_captureClock.start();
@@ -125,7 +129,8 @@ void DesktopStreamer::Receive(const QImage& image)
     // Bound expensive scaling/conversion even on high-refresh-rate displays.
     if (m_lastFrame >= 0 && m_captureClock.elapsed() - m_lastFrame < 15)
         return;
-    auto frame = Letterbox(image);
+    m_frame = Letterbox(image);
+    if (m_frame.isNull()) return;
     const auto contentSize = image.size().scaled(854, 480, Qt::KeepAspectRatio);
     const QRect content((854 - contentSize.width()) / 2, (480 - contentSize.height()) / 2,
                         contentSize.width(), contentSize.height());
@@ -134,26 +139,34 @@ void DesktopStreamer::Receive(const QImage& image)
         ReleaseTouchPointer();
         m_content = content;
     }
-    m_rgb.resize(864 * 480 * 3);
-    for (int y = 0; y < 480; ++y)
-        std::memcpy(m_rgb.data() + y * 864 * 3, frame.constScanLine(y), 864 * 3);
-    if (m_rgb.size() && m_lastFrame < 0)
+    if (m_lastFrame < 0)
     {
         emit Status("Desktop sharing active.");
         StartAudio();
     }
     m_lastFrame = m_captureClock.elapsed();
 }
+bool DesktopStreamer::KeyboardAvailable() const
+{
+#ifdef BARISTA_DESKTOP_CLIENT
+    return m_requested && m_desktopControls && m_gamePadConnected && m_pad.Connected() &&
+           !m_frame.isNull() && !m_keyboardId;
+#else
+    return false;
+#endif
+}
 void DesktopStreamer::ShowKeyboard()
 {
+#ifdef BARISTA_DESKTOP_CLIENT
     if (!KeyboardAvailable()) return;
-    const barista::api::KeyboardRequest request{m_nextKeyboardId++, "Type into desktop", {}, 1024, false};
+    const auto id = m_nextKeyboardId++;
     if (m_nextKeyboardId == 0) m_nextKeyboardId = 1;
-    if (m_hook->request_keyboard(request))
+    if (m_pad.RequestKeyboard(id, "Type into desktop", "", 1024) == BARISTA_OK)
     {
-        m_keyboardId = request.id;
+        m_keyboardId = id;
         ReleaseTouchPointer();
     }
+#endif
 }
 void DesktopStreamer::SetTouchMouse(bool enabled)
 {
@@ -173,7 +186,7 @@ void DesktopStreamer::SetSystemAudio(bool enabled)
     m_audio.Stop();
     m_audioAttempted = false;
     m_audioHasFrames = false;
-    if (m_requested && !m_rgb.empty())
+    if (m_requested && !m_frame.isNull())
     {
         emit Status("Desktop sharing active.");
         StartAudio();
@@ -186,6 +199,13 @@ void DesktopStreamer::SetGamePadConnected(bool connected)
     m_audio.Take(false);
     m_audioHasFrames = false;
     m_gamePadConnected = connected;
+#ifdef BARISTA_DESKTOP_CLIENT
+    if (!connected && m_keyboardId)
+    {
+        m_pad.CancelKeyboard(m_keyboardId);
+        m_keyboardId = 0;
+    }
+#endif
 }
 void DesktopStreamer::StartAudio()
 {
@@ -199,7 +219,8 @@ void DesktopStreamer::StartAudio()
 }
 void DesktopStreamer::Tick()
 {
-    if (!m_hook)
+#ifdef BARISTA_DESKTOP_CLIENT
+    if (!m_requested)
         return;
 #ifdef BARISTA_X11_CAPTURE
     if (m_x11)
@@ -225,14 +246,14 @@ void DesktopStreamer::Tick()
     if (m_screen)
         Receive(m_screen->grabWindow(0).toImage());
 #endif
-    const bool active = m_hook->connected() && !m_rgb.empty();
-    m_hook->set_active(active);
+    const bool active = m_pad.Connected() && !m_frame.isNull();
+    m_pad.SetActive(active);
     if (active)
-        m_hook->submit_rgb(m_rgb, 864, 480);
+        m_pad.SubmitVideo({BARISTA_RGB24, 864, 480, m_frame.constBits(),
+                           size_t(m_frame.sizeInBytes()), size_t(m_frame.bytesPerLine())});
     const auto audio = m_audio.Take(active && m_gamePadConnected);
-    if (!audio.empty())
+    if (!audio.empty() && m_pad.SubmitAudio(audio.data(), audio.size() / 2) >= BARISTA_OK)
     {
-        m_hook->submit_pcm(audio);
         if (!m_audioHasFrames)
         {
             m_audioHasFrames = true;
@@ -245,27 +266,26 @@ void DesktopStreamer::Tick()
         m_audio.Stop();
         emit Status("System audio unavailable. " + QString::fromStdString(audioError));
     }
-    std::array<uint8_t, 128> report{};
-    barista::GamePadMotion motion;
-    if (active && m_gamePadConnected && m_hook->read_input(report, motion))
+    barista_input input{};
+    if (active && m_gamePadConnected && m_pad.ReadInput(input) == BARISTA_OK)
     {
-        const auto buttons = barista::DecodeInput(report).buttons;
+        const auto buttons = input.buttons;
         if (m_desktopControls && ((buttons & ~m_previousButtons) & 0x400000)) ShowKeyboard(); // Right stick click.
         m_previousButtons = buttons;
 #ifdef BARISTA_PORTAL_CAPTURE
         if (m_portal && m_touchMouse && m_desktopControls)
         {
-            const auto touch = m_touchMapper.Map(m_keyboardId ? barista::TouchContact{} : barista::DecodeTouch(report),
+            const auto touch = m_touchMapper.Map(m_keyboardId ? barista::TouchContact{} : barista::DecodeTouch(input.raw),
                 m_content.x(), m_content.y(), m_content.width(), m_content.height());
             m_portal->TouchPointer(touch.pressed, touch.x, touch.y);
         }
 #endif
         if (m_desktopControls)
-            emit Input(QByteArray(reinterpret_cast<const char*>(report.data()), report.size()));
+            emit Input(QByteArray(reinterpret_cast<const char*>(input.raw), sizeof(input.raw)));
         else
         {
-            const auto input = barista::api::mug::EncodeInput(report, motion);
-            emit Input(QByteArray(reinterpret_cast<const char*>(input.data()), input.size()));
+            const auto bytes = barista::api::EncodeControllerInput(input);
+            emit Input(QByteArray(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
         }
     }
     else
@@ -274,15 +294,16 @@ void DesktopStreamer::Tick()
         ReleaseTouchPointer();
         emit Input({}); // Release held mouse/keyboard state when pad/bridge disconnects.
     }
-    barista::api::KeyboardResult result;
-    while (m_hook->read_keyboard_result(result))
+    if (!m_pad.Connected()) m_keyboardId = 0;
+    barista_keyboard_result result{};
+    while (m_pad.PollKeyboard(result) == BARISTA_OK)
         if (result.id == m_keyboardId)
         {
             m_keyboardId = 0;
-            if (result.outcome == barista::api::KeyboardOutcome::Submitted)
-                emit Text(QString::fromStdString(result.text));
+            if (result.outcome == BARISTA_KEYBOARD_SUBMITTED)
+                emit Text(QString::fromUtf8(result.text));
         }
-    if (!m_hook->connected()) m_keyboardId = 0;
+#endif
 }
 void DesktopStreamer::Stop()
 {
@@ -309,13 +330,10 @@ void DesktopStreamer::Stop()
     if (m_portal)
         m_portal->Stop();
 #endif
-    if (m_hook)
-    {
-        m_hook->set_active(false);
-        m_hook->stop();
-        m_hook.reset();
-    }
-    m_rgb.clear();
+#ifdef BARISTA_DESKTOP_CLIENT
+    m_pad.Close();
+#endif
+    m_frame = {};
     m_lastFrame = -1;
     emit Input({});
 }
