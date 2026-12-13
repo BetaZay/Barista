@@ -72,7 +72,8 @@ int main()
     std::array<uint8_t, 4> frame_timestamp{};
     // Recovery spacing is now unconditional, not an opt-in pause of formats.
     const bool pause_test = true;
-    std::vector<int64_t> after_idr_gaps, after_p_gaps;
+    constexpr unsigned last_startup_transition = 4;
+    std::vector<int64_t> after_idr_gaps, after_p_gaps, startup_idr_gaps;
     auto previous_frame_time = Clock::time_point{};
     bool previous_idr = false;
     unsigned recovery_idrs = 0;
@@ -177,15 +178,21 @@ int main()
                 if (fd == video && n >= 16 && (packet[2] & 0x40))
                 {
                     const auto received_at = Clock::now();
+                    const bool idr = std::find(packet + 8, packet + 16, uint8_t{0x80}) != packet + 16;
                     if (previous_frame_time != Clock::time_point{})
                     {
                         const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(
                             received_at - previous_frame_time).count();
-                        (previous_idr ? after_idr_gaps : after_p_gaps).push_back(gap);
+                        // Activating the client can replace the idle IDR with another
+                        // IDR. Its encode time must not skew the IDR-to-P median.
+                        if (!all_idr && previous_idr && idr && frames <= last_startup_transition)
+                            startup_idr_gaps.push_back(gap);
+                        else
+                            (previous_idr ? after_idr_gaps : after_p_gaps).push_back(gap);
                     }
                     previous_frame_time = received_at;
                     const bool follows_idr = previous_idr;
-                    previous_idr = std::find(packet + 8, packet + 16, uint8_t{0x80}) != packet + 16;
+                    previous_idr = idr;
                     // Inject one request within the first resumed P, after
                     // startup. It must survive until another recovery IDR.
                     if (resumed_request_test && follows_idr && !previous_idr && frames > 5 &&
@@ -289,6 +296,13 @@ int main()
         std::cout << "post_idr_median_us=" << idr_gap << " post_p_median_us=" << p_gap << '\n';
         spacing_ok = after_idr_gaps.size() >= minimum_idrs && idr_gap >= 30000 &&
             idr_gap < (all_idr ? 60000 : 43000);
+        // Like the all-IDR test, allow one extra format tick for a second
+        // keyframe on a slow Debug build. Check each startup transition.
+        for (const auto gap : startup_idr_gaps)
+        {
+            std::cout << "startup_idr_to_idr_us=" << gap << '\n';
+            spacing_ok &= gap >= 30000 && gap < 60000;
+        }
         if (!all_idr)
             spacing_ok &= after_p_gaps.size() >= 100 && p_gap >= 14000 && p_gap < 23000;
     }
@@ -308,7 +322,7 @@ int main()
                     format_stamp != previous_stamp && !video_times.contains(format_stamp)) ++empty_formats;
             recovery_slots_ok &= empty_formats >= 1;
             // Source activation may explicitly force a second startup IDR.
-            if (!all_idr && i > 4) recovery_slots_ok &= !is_idr;
+            if (!all_idr && i > last_startup_transition) recovery_slots_ok &= !is_idr;
             ++recovery_gaps;
         }
     std::cout << "format_packets=" << format_times.size() << " recovery_gaps=" << recovery_gaps
