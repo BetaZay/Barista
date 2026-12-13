@@ -250,7 +250,9 @@ if(BUILD_TESTING)
         add_test(NAME barista_windows_cli_monitor_stop COMMAND barista_cli_monitor_test interrupt)
         add_test(NAME barista_windows_cli_monitor_replacement COMMAND barista_cli_monitor_test replacement)
         add_test(NAME barista_windows_cli_monitor_invalid_start COMMAND barista_cli_monitor_test invalid)
+        add_test(NAME barista_windows_cli_monitor_periodic COMMAND barista_cli_monitor_test periodic)
         set_tests_properties(barista_windows_guest_reply barista_windows_host_status
+            barista_windows_cli_monitor_periodic
             barista_windows_cli_monitor_invalid_start barista_windows_cli_monitor_stop
             barista_windows_cli_monitor_replacement PROPERTIES TIMEOUT 10)
         add_executable(barista_service_pipe_test windows/service_pipe_test.cpp)

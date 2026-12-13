@@ -107,8 +107,8 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     static const QRegularExpression sidFormat("^S-1-[0-9]+(?:-[0-9]+)+$");
     if (!sidFormat.match(sid).hasMatch()) return Fail("Could not verify the Windows account.");
     const QDir runtime(QCoreApplication::applicationDirPath() + "/../runtime");
-    const bool pair = method == "PairWithCountry";
-    const bool start = method == "StartSessionWithCountry";
+    const bool pair = method == "PairWithCountry" || method == "PairWithOptions";
+    const bool start = method == "StartSessionWithCountry" || method == "StartSessionWithOptions";
     const bool scanNfc = method == "ScanNfc" && args.size() == 1 && args.first().isDouble();
     const bool writeNfc = method == "WriteNfc" && args.size() == 4 && args[0].isString() &&
         args[1].isDouble() && args[2].isString() && args[3].isString();
@@ -231,10 +231,14 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     }
     if (!pair && !start) return Fail("Unknown Windows backend method.");
     if (m_guest.running()) return Fail("Stop the current GamePad session before starting another.");
-    if (args.size() != (pair ? 4 : 3)) return Fail("Invalid session arguments.");
+    const bool withOptions = method.endsWith("WithOptions");
+    const int countryIndex = pair ? 3 : 2;
+    if (args.size() != countryIndex + (withOptions ? 2 : 1) || !args.at(countryIndex).isString() ||
+        (withOptions && !args.last().isBool()))
+        return Fail("Invalid session arguments.");
     const QUuid id(args.at(0).toString());
-    const auto mode = args.at(args.size()-2).toString();
-    const auto country = args.last().toString();
+    const auto mode = args.at(countryIndex - 1).toString();
+    const auto country = args.at(countryIndex).toString();
     if (id.isNull() || (mode != "real" && mode != "auto") ||
         !QRegularExpression("^(?:[A-Z]{2})?$").match(country).hasMatch() ||
         (pair && !QRegularExpression("^[0-3]{4}$").match(args.at(1).toString()).hasMatch()))
@@ -267,6 +271,7 @@ QJsonObject HostBackend::dispatch(const QString& sid, quint32 pipeClientPid, con
     if (pair) RecordPairingState(profile, false);
     QJsonObject request{{"method",pair ? "Pair" : "Start"},{"country",country},{"usbId",radio->usbId}};
     if (pair) request["code"] = args.at(1);
+    if (withOptions) request["periodicKeyframes"] = args.last();
     if (m_guest.call(request, value, error) != GuestReply::Ok) { close(); return Fail(error); }
     m_sessionId = QUuid::createUuid().toString(QUuid::Id128);
     return Ok(QJsonObject{{"windowsSessionId", m_sessionId}});

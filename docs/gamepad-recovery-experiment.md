@@ -1734,7 +1734,7 @@ crossing count alone cannot establish missed display deadlines or explain
 the isolated tears. Visual markers synchronized to final-chunk timing
 would help distinguish packet timing from decoder effects.
 
-**Decision.** Use requested-only recovery for normal sessions with the
+**Initial decision, superseded below.** Use requested-only recovery for normal sessions with the
 tested TP-Link 2357:011e on the Windows guest's virtual USB bus and
 `rtw88_8821au` driver. The launcher preserves explicit overrides.
 Pairing, native Linux and other adapters retain their previous policies.
@@ -1748,3 +1748,19 @@ The private test workspace contains `nano-trial-requested.log`,
 `radio-intervals.py`, `nano-cemu-requested.jsonl` and
 `periodic-off/telemetry/offline-validation.json` alongside the A results.
 The source probe was `build-win-offline/nano-trial-requested.py`.
+
+### Follow-up — shared default and optional periodic refresh
+
+The same default now applies on native Linux and in the Windows guest,
+regardless of adapter. The Nano-specific check in the guest launcher
+only selects pairing behavior. The session owner can restore the 60-frame
+refresh through **Settings → General → GamePad video → Periodic keyframes**
+or the `--periodic-keyframes` option with `--start` or `--pair`. A fresh CLI
+session defaults to off. The GUI remembers its preference across sessions.
+
+The service passes the selected boolean to the worker as
+`DRCD_PERIODIC_IDR=0` or `1`. The standalone engine also defaults to off
+when this variable is absent. Startup, source transitions, requested
+recovery and format-only slots are unchanged. The comparison above
+remains specific to one Nano and GamePad. Adapter coverage beyond it is
+based on shared code and automated tests.

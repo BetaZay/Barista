@@ -29,6 +29,19 @@ unavailable. Select an available adapter before connecting or pairing.
 The selected adapter is dedicated to the GamePad during a session. Use Ethernet
 or another adapter for Internet access. See [Wi-Fi compatibility](hardware.md).
 
+## GamePad video
+
+On Linux and Windows, all compatible adapters start with **Periodic
+keyframes** off. Barista sends a full picture when streaming starts, when
+the source changes and when the GamePad asks for recovery. This avoids
+regular pauses in motion caused by extra refreshes.
+
+If corruption lingers, open **Settings → General → GamePad video** and
+enable **Periodic keyframes**. Barista will also send a full picture after
+60 frames without one, which can make motion less smooth. The app saves
+the setting for the next connection, including a new pairing. Reconnect
+to apply a change to an existing session.
+
 ## Terminal commands
 
 Use `barista` with an action to control the installed Linux service without
@@ -41,12 +54,17 @@ barista --list
 barista --interfaces
 barista --pair --interface wlan0 --country US
 barista --start --interface wlan0
+barista --start --interface wlan0 --periodic-keyframes
 barista --start --interface wlan0 --mode controller
 barista --status
 barista --stop
 barista --diagnostics
 barista --help
 ```
+
+Use `--periodic-keyframes` with `--start` or `--pair` for one session on
+Linux or Windows. Omitting the flag leaves scheduled refreshes off. CLI
+sessions are independent of the saved GUI preference.
 
 `--list` shows wireless adapters and saved GamePads. `--interfaces` lists only
 local adapters and works without the service. If you omit `--interface`, Barista

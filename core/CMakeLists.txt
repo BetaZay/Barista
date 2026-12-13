@@ -293,10 +293,13 @@ if(BUILD_TESTING)
             set_tests_properties(drcd_sdk_stream_tests PROPERTIES RUN_SERIAL TRUE TIMEOUT 15)
             add_test(NAME drcd_resumed_p_recovery_tests COMMAND drcd_sdk_stream_tests)
             set_tests_properties(drcd_resumed_p_recovery_tests PROPERTIES RUN_SERIAL TRUE TIMEOUT 15
-                ENVIRONMENT "DRCD_TEST_RESUMED_P_REQUEST=1")
+                ENVIRONMENT "DRCD_TEST_RESUMED_P_REQUEST=1;DRCD_PERIODIC_IDR=1")
             add_test(NAME drcd_periodic_idr_tests COMMAND drcd_sdk_stream_tests)
             set_tests_properties(drcd_periodic_idr_tests PROPERTIES RUN_SERIAL TRUE TIMEOUT 15
-                ENVIRONMENT "DRCD_TEST_PERIODIC_IDR=1")
+                ENVIRONMENT "DRCD_TEST_PERIODIC_IDR=1;DRCD_PERIODIC_IDR=1")
+            add_test(NAME drcd_default_cadence_tests COMMAND "${CMAKE_COMMAND}" -E env
+                --unset=DRCD_PERIODIC_IDR DRCD_TEST_CLEAN_CADENCE=1 $<TARGET_FILE:drcd_sdk_stream_tests>)
+            set_tests_properties(drcd_default_cadence_tests PROPERTIES RUN_SERIAL TRUE TIMEOUT 15)
             add_test(NAME drcd_clean_cadence_tests COMMAND drcd_sdk_stream_tests)
             set_tests_properties(drcd_clean_cadence_tests PROPERTIES RUN_SERIAL TRUE TIMEOUT 15
                 ENVIRONMENT "DRCD_TEST_CLEAN_CADENCE=1;DRCD_PERIODIC_IDR=0")

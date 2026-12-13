@@ -103,6 +103,9 @@ class GuestControl:
             code = request.get("code", "")
             if method == "Pair" and (not isinstance(code, str) or not re.fullmatch(r"[0-3]{4}", code)):
                 raise ValueError("Enter four pairing symbols")
+            periodic = request.get("periodicKeyframes")
+            if "periodicKeyframes" in request and type(periodic) is not bool:
+                raise ValueError("periodicKeyframes must be a boolean")
             if method == "Start" and self.needs_pairing():
                 raise ValueError("Open GamePads → Add GamePad to pair this installation first.")
             radio = self.adapter()
@@ -114,7 +117,12 @@ class GuestControl:
             if request.get("interface", iface) not in ("", iface):
                 raise ValueError("The requested interface does not belong to the selected adapter")
             if method == "Pair":
-                self.service.PairWithCountry(iface, code, "real", country, timeout=135)
+                if periodic is None:
+                    self.service.PairWithCountry(iface, code, "real", country, timeout=135)
+                else:
+                    self.service.PairWithOptions(iface, code, "real", country, periodic, timeout=135)
+            elif periodic is not None:
+                self.service.StartSessionWithOptions(iface, "real", country, periodic, timeout=135)
             else:
                 self.service.StartSessionWithCountry(iface, "real", country, timeout=135)
         elif method == "ScanNfc":

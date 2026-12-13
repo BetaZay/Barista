@@ -30,8 +30,12 @@ public slots:
     void RenameGamePad(const QString& mac, const QString& name);
     void StartSession(const QString& interface, const QString& mode);
     void StartSessionWithCountry(const QString& interface, const QString& mode, const QString& regulatoryCountry);
+    void StartSessionWithOptions(const QString& interface, const QString& mode, const QString& regulatoryCountry,
+        bool periodicKeyframes);
     void Pair(const QString& interface, const QString& code, const QString& mode);
     void PairWithCountry(const QString& interface, const QString& code, const QString& mode, const QString& regulatoryCountry);
+    void PairWithOptions(const QString& interface, const QString& code, const QString& mode,
+        const QString& regulatoryCountry, bool periodicKeyframes);
     void StopSession();
     void PrepareSystem();
     void SubmitDesktopInput(const QByteArray& report);
@@ -49,7 +53,7 @@ private:
     void Prepare(bool controller, const QString& caller, Completion done);
     void RunSetup(const QString& program, const QStringList& args, Completion done);
     QString Start(const QString& interface, barista::api::SessionMode mode, const QString& code,
-        const QString& regulatoryCountry, uint uid, const QString& caller);
+        const QString& regulatoryCountry, bool periodicKeyframes, uint uid, const QString& caller);
     barista::api::SessionStatus Status(bool ownedByCaller) const;
     void Poll();
     void ParseStatus();

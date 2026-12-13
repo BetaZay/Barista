@@ -39,6 +39,10 @@ pair.regulatoryCountry = "US";
 pair.code = {0, 1, 2, 3};
 ```
 
+Both request types accept `periodicKeyframes`, which defaults to `false`.
+Set it to `true` to refresh the picture after 60 frames without a keyframe.
+GamePad recovery requests remain immediate in either mode.
+
 `regulatoryCountry` is optional. When it is an uppercase ISO 3166-1 alpha-2
 code and the current Linux regulatory domain is the unset world domain (`00`),
 the Linux engine applies it for the session and restores `00` at shutdown. It

@@ -737,14 +737,15 @@ void MediaStreamer::video_loop()
 	const bool chunk_pacing = DefaultEnabled("DRCD_CHUNK_PACING");
 	const char* all_idr_option = std::getenv("DRCD_ALL_IDR");
 	const bool all_idr = all_idr_option && std::strcmp(all_idr_option, "1") == 0;
-	// Diagnostic control for measuring a clean link's cadence. Explicit
-	// recovery, source transitions and the format-only gap remain mandatory.
-	const bool periodic_idr = DefaultEnabled("DRCD_PERIODIC_IDR");
+	// Only scheduled refreshes are optional. Startup, requested recovery,
+	// source transitions and the format-only slot still use the same path.
+	const char* periodic_idr_option = std::getenv("DRCD_PERIODIC_IDR");
+	const bool periodic_idr = periodic_idr_option && std::strcmp(periodic_idr_option, "1") == 0;
 	const bool sample_after_gap = m_bridge && !all_idr && DefaultEnabled("DRCD_SAMPLE_AFTER_GAP");
 	m_transport.report_status(all_idr
 		? "Video experiment: every frame independently encoded as IDR; increased encode/radio load expected"
-		: periodic_idr ? "Video reference chain experiment: IDR after 60 frames without one; requested recovery remains immediate"
-		: "Video cadence test: no periodic IDR; requested recovery remains immediate");
+		: periodic_idr ? "Video cadence: IDR after 60 frames without one; requested recovery remains immediate"
+		: "Video cadence: no periodic IDR; requested recovery remains immediate");
 	m_transport.report_status(chunk_pacing
 		? "Video pacing: 0/3/6/9/11ms chunk starts; multi-packet IDR/P chunks spread through 2.5/5/7.5/10/13ms"
 		: "Video chunk pacing disabled: whole-frame burst");

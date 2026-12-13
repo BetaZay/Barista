@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "../session_call.h"
 #include "api/types.h"
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -48,7 +49,7 @@ int GuiSessionLease()
     const auto method = command.value("method").toString();
     const auto args = command.value("arguments").toVariant().toList();
     const QUuid adapter(args.value(0).toString());
-    if ((method != "PairWithCountry" && method != "StartSessionWithCountry") || adapter.isNull())
+    if (!IsSessionStart(method) || adapter.isNull())
         return 2;
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (!QDir().mkpath(directory)) { errors << "Could not create the adapter lock directory."; return 1; }
@@ -229,6 +230,7 @@ int Run(int argc, char** argv)
 #endif
     parser.addOption({"pair", "Pair a GamePad, then keep its session running."});
     parser.addOption({"start", "Connect an already paired GamePad."});
+    parser.addOption({"periodic-keyframes", "With --start or --pair, refresh the picture after 60 frames without a keyframe."});
     parser.addOption({"stop", "Stop this user's CLI session in the same desktop login."});
 #ifdef Q_OS_WIN
     parser.addOption({"prepare", "Enable Windows Hypervisor Platform if needed (requests elevation, never reboots)."});
@@ -270,7 +272,7 @@ int Run(int argc, char** argv)
 #ifdef BARISTA_LINUX_CONTROL
     if (parser.isSet("amiibo") && !session) return fail("--amiibo is only valid with --start or --pair.", 2);
 #endif
-    for (const auto* option : {"interface", "mode", "country", "code"})
+    for (const auto* option : {"interface", "mode", "country", "code", "periodic-keyframes"})
         if (parser.isSet(option) && !((action == "share" || action == "unshare") && QString(option) == "interface") && (!session || (QString(option) == "code" && action != "pair")))
             return fail(QString("--%1 is only valid with %2.").arg(option,
                 QString(option) == "code" ? "--pair" : "--start or --pair"), 2);
@@ -287,6 +289,8 @@ int Run(int argc, char** argv)
     QString code = parser.value("code");
     if (parser.isSet("code") && !api::ParsePairCode(code.toStdString()))
         return fail("--code must contain exactly four digits, each 0..3.", 2);
+    if (action == "pair" && code.isEmpty())
+        for (int i = 0; i < 4; ++i) code += QString::number(QRandomGenerator::global()->bounded(4u));
 #ifdef Q_OS_WIN
     if (parser.isSet("qemu") && !parser.isSet("guest-image"))
         return fail("--qemu requires --guest-image.", 2);
@@ -386,17 +390,11 @@ int Run(int argc, char** argv)
         out << message << '\n';
         return 0;
     }
-    QVariantList args{adapter};
-    if (action == "pair") {
-        if (code.isEmpty())
-            for (int i = 0; i < 4; ++i) code += QString::number(QRandomGenerator::global()->bounded(4u));
-        args << code;
-    }
-    args << parser.value("mode") << country;
+    const auto request = MakeSessionCall(adapter, parser.value("mode"), country, parser.isSet("periodic-keyframes"), code);
     interrupted = 0;
     std::signal(SIGINT, Interrupt);
     std::signal(SIGTERM, Interrupt);
-    if (!hostCall(action == "pair" ? "PairWithCountry" : "StartSessionWithCountry", args)) return 1;
+    if (!hostCall(request.method, request.arguments)) return 1;
     const auto sessionId = value.toMap().value("windowsSessionId").toString();
     const QRegularExpression sessionIdFormat("^[0-9a-fA-F]{32}$");
     if (!sessionIdFormat.match(sessionId).hasMatch())
@@ -455,8 +453,6 @@ int Run(int argc, char** argv)
         }
         if (!api::ValidInterfaceName(interface.toStdString()))
             return fail("Choose an adapter with --interface NAME. Use --interfaces to list adapters.", 2);
-        if (action == "pair" && code.isEmpty())
-            for (int i = 0; i < 4; ++i) code += QString::number(QRandomGenerator::global()->bounded(4u));
     }
 #ifndef BARISTA_LINUX_CONTROL
     return fail("GamePad session control requires the Linux Barista service.");
@@ -513,10 +509,8 @@ int Run(int argc, char** argv)
         error << "Warning [NETWORK_SUBNET_CONFLICT] " << subnetWarning << '\n' << Qt::flush;
     out << "Taking over " << interface << " for the GamePad. Polkit may request authorization.\n"
         << "Keep this terminal open. Ctrl+C or barista --stop ends the session.\n" << Qt::flush;
-    QVariantList arguments{interface};
-    if (action == "pair") arguments << code;
-    arguments << parser.value("mode") << country;
-    if (!checked(Call(systemBus, action == "pair" ? "PairWithCountry" : "StartSessionWithCountry", arguments)))
+    const auto request = MakeSessionCall(interface, parser.value("mode"), country, parser.isSet("periodic-keyframes"), code);
+    if (!checked(Call(systemBus, request.method, request.arguments)))
         return 1;
     const QString amiiboPath = parser.value("amiibo");
     enum class AmiiboScan { Off, Waiting, Requested, Done } amiibo = amiiboPath.isEmpty() ? AmiiboScan::Off : AmiiboScan::Waiting;

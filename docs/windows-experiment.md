@@ -4,11 +4,15 @@ The native Qt frontend controls the Linux radio backend through the installed Wi
 
 ## USB Wi-Fi coverage
 
-For the TP-Link Nano 2357:011e using the guest's `rtw88_8821au` driver,
-streaming now skips scheduled keyframes and still honors GamePad recovery
-requests immediately. In the [physical comparison](gamepad-recovery-experiment.md)
-this reduced missing picture intervals on the plain motion test. Occasional
-tears remained under higher load. Other adapters keep periodic refreshes.
+All compatible adapters now use the same [video setting](user-guide.md#gamepad-video)
+as native Linux. The default skips scheduled keyframes and still honors
+GamePad recovery requests immediately. The Windows service passes the
+preference to the guest when starting or pairing. Update the frontend,
+service and guest together to use the new option.
+
+In the [physical comparison](gamepad-recovery-experiment.md), this reduced
+missing picture intervals on the TP-Link Nano. Occasional tears remained
+under higher load. Results for other adapters need physical verification.
 
 The TP-Link Nano AC600 (`2357:011e`, RTL8821AU) has paired, reconnected and
 streamed to a physical GamePad on Windows. The Ubuntu guest also includes

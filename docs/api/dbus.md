@@ -24,8 +24,10 @@ must remain unprivileged.
 | `SavedGamePads` | none | List of maps with `mac` and `name` |
 | `StartSession` | `interface: string`, `mode: string` | Empty on completion; compatibility entry point without a country override |
 | `StartSessionWithCountry` | `interface: string`, `mode: string`, `regulatoryCountry: string` | Empty on completion |
+| `StartSessionWithOptions` | `interface: string`, `mode: string`, `regulatoryCountry: string`, `periodicKeyframes: bool` | Empty on completion |
 | `Pair` | `interface: string`, `code: string`, `mode: string` | Empty on completion; compatibility entry point without a country override |
 | `PairWithCountry` | `interface: string`, `code: string`, `mode: string`, `regulatoryCountry: string` | Empty on completion |
+| `PairWithOptions` | `interface: string`, `code: string`, `mode: string`, `regulatoryCountry: string`, `periodicKeyframes: bool` | Empty on completion |
 | `StopSession` | none | Empty on completion |
 | `SubmitDesktopText` | `text: s` | Empty; queue up to 1,024 printable ASCII characters for desktop typing |
 | `SubmitDesktopInput` | `report: ay` | Accepts a 128-byte report, optionally with 24 bytes of motion data, or empty bytes to release input |
@@ -35,6 +37,10 @@ must remain unprivileged.
 | `ScanNfc` | `timeoutMs: u` | Empty once the GamePad starts looking for a tag (1,000–60,000 ms) |
 | `WriteNfc` | `expectedGeneration: u`, `expectedPages: s`, `desiredPages: s` | Empty once the engine accepts a write to the previously read figure |
 | `CancelNfc` | none | Empty once the running scan is told to stop |
+
+Methods without `periodicKeyframes` use the default of `false`. Passing
+`true` enables a scheduled refresh after 60 pictures without a keyframe
+for that session. Both modes honor GamePad requests immediately.
 
 The session, pairing, stop, and preparation methods use PolicyKit and may
 hold the D-Bus reply while user authorization or setup completes. The bundled

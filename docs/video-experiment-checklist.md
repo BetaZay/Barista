@@ -3,13 +3,18 @@
 Checked entries have a recorded outcome, not necessarily a successful fix.
 Detailed measurements are in [the experiment report](gamepad-recovery-experiment.md).
 
-- [x] **Requested-only recovery on the Windows Nano — retained for this adapter.**
+- [x] **Scheduled refreshes are optional on Linux and Windows.** The shared
+  engine defaults to requested recovery for all compatible adapters. The
+  per-session option restores the 60-frame refresh policy. Keep the startup
+  keyframe, source transitions, requested recovery and format-only slot.
+  Physical evidence below covers the Nano only.
+
+- [x] **Requested-only recovery on the Windows Nano — physical comparison.**
   The same moving bar improved from 58.08 to 59.89 local sends/s and from
   2.875 to 0.117 raw requests/s. The user saw smooth motion with the plain
   bar and a few tears on the heavier texture. Cemu averaged 59.82 sends/s.
   The December 13 physical comparison records a later burst, driver counters
-  and the remaining uncertainty about visual deadlines. Keep immediate
-  recovery and the existing refresh policy on other hardware.
+  and the remaining uncertainty about visual deadlines.
 
 - [x] **Separate app delivery from physical recovery.** The TP-Link Nano
   requested about 45 refreshes/s with no application attached. Restarting

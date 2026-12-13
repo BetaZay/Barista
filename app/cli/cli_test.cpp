@@ -42,6 +42,7 @@ class MockService : public QObject, protected QDBusContext
 public:
     QString owner, interface, mode, country, code;
     bool running = false, failStatus = false, denyStart = false, wrongOwner = false;
+    bool periodicKeyframes = false;
     int starts = 0, stops = 0, polls = 0, prepares = 0;
 public slots:
     QVariantList SavedGamePads()
@@ -70,8 +71,15 @@ public slots:
         interface = adapter;
         mode = requestedMode;
         country = requestedCountry;
+        periodicKeyframes = false;
         code.clear();
         running = true;
+    }
+    void StartSessionWithOptions(const QString& adapter, const QString& requestedMode,
+        const QString& requestedCountry, bool periodic)
+    {
+        StartSessionWithCountry(adapter, requestedMode, requestedCountry);
+        periodicKeyframes = periodic;
     }
     void PairWithCountry(const QString& adapter, const QString& pattern,
         const QString& requestedMode, const QString& requestedCountry)
@@ -83,6 +91,12 @@ public slots:
         const auto response = message().createReply();
         const auto bus = connection();
         QTimer::singleShot(200, this, [bus, response] { bus.send(response); });
+    }
+    void PairWithOptions(const QString& adapter, const QString& pattern, const QString& requestedMode,
+        const QString& requestedCountry, bool periodic)
+    {
+        PairWithCountry(adapter, pattern, requestedMode, requestedCountry);
+        periodicKeyframes = periodic;
     }
     void StopSession()
     {
@@ -135,7 +149,8 @@ int main(int argc, char** argv)
         };
         for (const auto& executable : {cli, gui})
         {
-            Check(run(executable, {"--help"}).contains("--pair"), "headless help");
+            const auto help = run(executable, {"--help"});
+            Check(help.contains("--pair") && help.contains("--periodic-keyframes"), "headless help");
             Check(run(executable, {"--help-all"}).contains("--start"), "extended help");
             Check(run(executable, {"--version"}).contains("Barista"), "headless version");
             Check(run(executable, {"--list"}).contains("Test GamePad"), "saved GamePad list");
@@ -147,6 +162,7 @@ int main(int argc, char** argv)
                 {"--unknown"}, {"--list", "--start"}, {"--start", "--interface", "../bad"},
                 {"--pair", "--code", "0124"}, {"--start", "--code", "0123"},
                 {"--start", "--mode", "desktop"}, {"--start", "--country", "USA"},
+                {"--status", "--periodic-keyframes"},
                 {"--status", "--interface", "wlan0"}, {"--pair", "unexpected"}})
                 run(executable, invalid, 2);
         }
@@ -160,15 +176,16 @@ int main(int argc, char** argv)
         Check(Wait([&] { return service.running && service.polls > 2; }), "foreground start");
         Check(owner.state() == QProcess::Running, "owner must remain alive");
         Check(service.interface == "mock0" && service.mode == "controller" && service.country == "US", "start arguments");
+        Check(!service.periodicKeyframes, "starts default to requested recovery");
         run(cli, {"--start", "--interface", "mock0"}, 1);
         Check(service.starts == 1, "second CLI must not start another session");
         run(cli, {"--stop"});
         finish(owner, 0);
         Check(service.stops == 1 && !service.running && !service.wrongOwner, "stop through original owner");
 
-        launch(owner, cli, {"--pair", "--interface", "mock0", "--code", "0123"});
+        launch(owner, cli, {"--pair", "--interface", "mock0", "--code", "0123", "--periodic-keyframes"});
         Check(Wait([&] { return service.running; }), "pair start");
-        Check(service.code == "0123" && service.mode == "real", "pair arguments");
+        Check(service.code == "0123" && service.mode == "real" && service.periodicKeyframes, "pair arguments");
         Check(Wait([&] { return owner.bytesAvailable() > 0; }), "pair output");
         QByteArray transcript;
         Check(Wait([&] { transcript += owner.readAllStandardOutput(); return transcript.contains("Pair now:"); }), "pair ready");
@@ -179,13 +196,14 @@ int main(int argc, char** argv)
 
         launch(owner, cli, {"--pair", "--interface", "mock0"});
         Check(Wait([&] { return service.running; }), "random pair start");
-        Check(service.code.size() == 4, "random pairing code");
+        Check(service.code.size() == 4 && !service.periodicKeyframes, "random pair uses default recovery");
         run(gui, {"--stop"});
         finish(owner, 0);
         Check(service.stops == 3 && !service.running, "stop during pending pair");
 
-        launch(owner, cli, {"--start", "--interface", "mock0"});
+        launch(owner, cli, {"--start", "--interface", "mock0", "--periodic-keyframes", "--country", "us"});
         Check(Wait([&] { return service.running; }), "start before interrupt");
+        Check(service.periodicKeyframes && service.country == "US" && service.code.isEmpty(), "start with keyframes");
         Check(::kill(static_cast<pid_t>(owner.processId()), SIGINT) == 0, "send Ctrl+C");
         finish(owner, 0);
         Check(service.stops == 4 && !service.running, "SIGINT cleanup");

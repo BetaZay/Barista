@@ -7,7 +7,7 @@ import tempfile
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 path = Path(__file__).resolve().parents[1] / "packaging/windows/guest/status.py"
 spec = importlib.util.spec_from_file_location("guest_status", path)
@@ -48,12 +48,13 @@ class EngineLauncherTests(unittest.TestCase):
             return dict(line.split("=", 1) for line in result.stdout.splitlines()
                         if line.startswith(("DRCD_PERIODIC_IDR=", "DRCD_PAIR_")))
 
-    def test_nano_streaming_default_and_explicit_override(self):
-        self.assertEqual(self.launch(), {"DRCD_PERIODIC_IDR": "0"})
-        self.assertEqual(self.launch(country="JP", channel="36"), {"DRCD_PERIODIC_IDR": "0"})
+    def test_launcher_leaves_the_keyframe_policy_to_the_service(self):
+        self.assertEqual(self.launch(), {})
+        self.assertEqual(self.launch(country="JP", channel="36"), {})
         for value in ("1", "0", ""):
             with self.subTest(value=value):
                 self.assertEqual(self.launch(DRCD_PERIODIC_IDR=value), {"DRCD_PERIODIC_IDR": value})
+                self.assertEqual(self.launch(product="011f", DRCD_PERIODIC_IDR=value), {"DRCD_PERIODIC_IDR": value})
 
     def test_only_the_verified_virtual_usb_adapter_matches(self):
         for mismatch in ({"vendor": "1234"}, {"product": "011f"}, {"driver": "mt76x2u"}, {"bus": "xhci_hcd.0"}):
@@ -62,7 +63,9 @@ class EngineLauncherTests(unittest.TestCase):
                 self.assertEqual(self.launch(pair=True, **mismatch), {})
 
     def test_pairing_keeps_its_us_channel_policy_only(self):
-        self.assertEqual(self.launch(pair=True), {"DRCD_PAIR_WINDOW_SECONDS": "180", "DRCD_PAIR_CHANNEL_SWEEP": "0"})
+        policy = {"DRCD_PAIR_WINDOW_SECONDS": "180", "DRCD_PAIR_CHANNEL_SWEEP": "0"}
+        self.assertEqual(self.launch(pair=True), policy)
+        self.assertEqual(self.launch(pair=True, DRCD_PERIODIC_IDR="1"), {**policy, "DRCD_PERIODIC_IDR": "1"})
         self.assertEqual(self.launch(pair=True, country="CA"), {})
         self.assertEqual(self.launch(pair=True, channel="36"), {})
 
@@ -190,6 +193,43 @@ class StartTests(unittest.TestCase):
                     return_value={"interface": "wlan0", "usbId": "2357:011e", "ap": True}):
                 control.invoke("Start", {"country": "US"})
         service.StartSessionWithCountry.assert_called_once_with("wlan0", "real", "US", timeout=135)
+        service.StartSessionWithOptions.assert_not_called()
+
+    def test_pair_without_options_uses_the_country_method(self):
+        service = Mock()
+        control = guest.GuestControl(service, "1-9")
+        with patch.object(control, "adapter", return_value={"interface": "wlan0", "usbId": "2357:011e", "ap": True}):
+            control.invoke("Pair", {"code": "0123", "country": "US"})
+        self.assertEqual(service.method_calls, [call.PairWithCountry("wlan0", "0123", "real", "US", timeout=135)])
+
+    def test_explicit_keyframe_policy_is_forwarded_as_a_boolean(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                service = Mock()
+                control = guest.GuestControl(service, "1-9")
+                request = {"country": "JP", "periodicKeyframes": enabled}
+                with patch.object(control, "needs_pairing", return_value=False), patch.object(
+                        control, "adapter", return_value={"interface": "wlan1", "usbId": "1234:5678", "ap": True}):
+                    control.invoke("Start", request)
+                    control.invoke("Pair", {**request, "code": "3210"})
+                self.assertEqual(service.method_calls, [
+                    call.StartSessionWithOptions("wlan1", "real", "JP", enabled, timeout=135),
+                    call.PairWithOptions("wlan1", "3210", "real", "JP", enabled, timeout=135),
+                ])
+                for invocation in service.method_calls:
+                    self.assertIs(invocation.args[-1], enabled)
+
+    def test_invalid_keyframe_policy_is_rejected_before_accessing_radio_or_service(self):
+        service = Mock()
+        control = guest.GuestControl(service, "1-9")
+        with patch.object(control, "adapter") as adapter, patch.object(control, "needs_pairing") as needs_pairing:
+            for method in ("Start", "Pair"):
+                for value in (0, 1, "true", "false", None, [], {}):
+                    with self.subTest(method=method, value=value), self.assertRaisesRegex(ValueError, "boolean"):
+                        control.invoke(method, {"code": "0123", "periodicKeyframes": value})
+            adapter.assert_not_called()
+            needs_pairing.assert_not_called()
+        self.assertEqual(service.method_calls, [])
 
 
 class NfcTests(unittest.TestCase):

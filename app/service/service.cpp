@@ -669,9 +669,14 @@ void Service::StartSession(const QString& interface, const QString& mode)
 }
 void Service::StartSessionWithCountry(const QString& interface, const QString& mode, const QString& regulatoryCountry)
 {
+    StartSessionWithOptions(interface,mode,regulatoryCountry,false);
+}
+void Service::StartSessionWithOptions(const QString& interface, const QString& mode, const QString& regulatoryCountry,
+    bool periodicKeyframes)
+{
     const auto parsedMode = barista::api::ParseSessionMode(mode.toStdString());
     const QString country = regulatoryCountry.trimmed().toUpper();
-    AuthorizeAsync([this,interface,parsedMode,country](uint uid,const QString& caller,Completion done) {
+    AuthorizeAsync([this,interface,parsedMode,country,periodicKeyframes](uint uid,const QString& caller,Completion done) {
         if (!barista::api::ValidInterfaceName(interface.toStdString()) || !QFileInfo::exists("/sys/class/net/" + interface + "/phy80211") ||
             !parsedMode) { done("Choose an existing wireless adapter and supported mode"); return; }
         if (!country.isEmpty() && !barista::api::ValidRegulatoryCountry(country.toStdString()))
@@ -679,9 +684,10 @@ void Service::StartSessionWithCountry(const QString& interface, const QString& m
         if (m_worker.state() != QProcess::NotRunning) { done("Stop the current session before starting another one"); return; }
         m_error.clear(); m_errorCode.clear(); m_mode = *parsedMode; m_interface = interface;
         StartSupportRun("run", ModeName(*parsedMode));
-        Prepare(*parsedMode != barista::api::SessionMode::Real,caller,[this,interface,mode=*parsedMode,country,uid,caller,done](QString error) {
+        Prepare(*parsedMode != barista::api::SessionMode::Real,caller,
+            [this,interface,mode=*parsedMode,country,periodicKeyframes,uid,caller,done](QString error) {
             if (!error.isEmpty()) { done(error); CloseSupportRun(); return; }
-            done(Start(interface,mode,{},country,uid,caller));
+            done(Start(interface,mode,{},country,periodicKeyframes,uid,caller));
         });
     });
 }
@@ -691,10 +697,15 @@ void Service::Pair(const QString& interface, const QString& code, const QString&
 }
 void Service::PairWithCountry(const QString& interface, const QString& code, const QString& mode, const QString& regulatoryCountry)
 {
+    PairWithOptions(interface,code,mode,regulatoryCountry,false);
+}
+void Service::PairWithOptions(const QString& interface, const QString& code, const QString& mode,
+    const QString& regulatoryCountry, bool periodicKeyframes)
+{
     if (!barista::api::ParsePairCode(code.toStdString())) { sendErrorReply("org.barista.Error.Invalid", "Pairing code must be four digits 0–3"); return; }
     const auto parsedMode = barista::api::ParseSessionMode(mode.toStdString());
     const QString country = regulatoryCountry.trimmed().toUpper();
-    AuthorizeAsync([this,interface,code,parsedMode,country](uint uid,const QString& caller,Completion done) {
+    AuthorizeAsync([this,interface,code,parsedMode,country,periodicKeyframes](uint uid,const QString& caller,Completion done) {
         if (!barista::api::ValidInterfaceName(interface.toStdString()) || !QFileInfo::exists("/sys/class/net/" + interface + "/phy80211") ||
             !parsedMode) { done("Choose an existing wireless adapter and supported mode"); return; }
         if (!country.isEmpty() && !barista::api::ValidRegulatoryCountry(country.toStdString()))
@@ -702,9 +713,10 @@ void Service::PairWithCountry(const QString& interface, const QString& code, con
         if (m_worker.state() != QProcess::NotRunning) { done("Stop the current session before starting another one"); return; }
         m_error.clear(); m_errorCode.clear(); m_mode = *parsedMode; m_interface = interface;
         StartSupportRun("pair", ModeName(*parsedMode));
-        Prepare(*parsedMode != barista::api::SessionMode::Real,caller,[this,interface,code,mode=*parsedMode,country,uid,caller,done](QString error) {
+        Prepare(*parsedMode != barista::api::SessionMode::Real,caller,
+            [this,interface,code,mode=*parsedMode,country,periodicKeyframes,uid,caller,done](QString error) {
             if (!error.isEmpty()) { done(error); CloseSupportRun(); return; }
-            done(Start(interface,mode,code,country,uid,caller));
+            done(Start(interface,mode,code,country,periodicKeyframes,uid,caller));
         });
     });
 }
@@ -777,7 +789,7 @@ void Service::StopSession()
     });
 }
 QString Service::Start(const QString& interface, barista::api::SessionMode mode, const QString& code,
-    const QString& regulatoryCountry, uint uid, const QString& caller)
+    const QString& regulatoryCountry, bool periodicKeyframes, uint uid, const QString& caller)
 {
     if (m_worker.state() != QProcess::NotRunning) {
         RecordDiagnostic("SESSION_BUSY"); CloseSupportRun(); return "Stop the current session before changing mode or pairing";
@@ -846,6 +858,7 @@ QString Service::Start(const QString& interface, barista::api::SessionMode mode,
     env.insert("DRCD_LOG_FILE",QString::fromLatin1(RawLogDirectory) + "/private-" + m_runLogName);
     // Prefer the known-good non-DFS Wii U pairing channel before the fallback sweep.
     env.insert("DRCD_AP_CHANNEL","149");
+    env.insert("DRCD_PERIODIC_IDR",periodicKeyframes ? "1" : "0");
     if (!regulatoryCountry.isEmpty())
         env.insert("DRCD_REGULATORY_COUNTRY",regulatoryCountry);
     env.insert("BARISTA_MUG_SOCKET",m_endpoint);

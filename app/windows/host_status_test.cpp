@@ -15,6 +15,7 @@ bool needsPairing = true;
 bool cleanShutdown = true;
 QString lastState;
 int radioRequests = 0;
+QJsonObject lastSessionRequest;
 QJsonObject lastWrite;
 }
 
@@ -54,6 +55,7 @@ QJsonObject GuestSession::mediaSession(quint32) { return {}; }
 GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
 {
     const QString method = request["method"].toString();
+    if (method == "Pair" || method == "Start") lastSessionRequest = request;
     if (method == "WriteNfc") lastWrite = request;
     if (method == "GetStatus")
     {
@@ -93,11 +95,29 @@ int main(int argc, char** argv)
     QFile saved(lastState);
     if (!saved.open(QIODevice::ReadOnly) || saved.readAll() != "profile") return 1;
     saved.close();
+    const QString adapter = "{05050505-0505-0505-0505-050505050505}";
+    const auto accepted = [&](const QString& method, const QJsonArray& args) {
+        return backend.dispatch(owner, 0, method, args)["ok"].toBool();
+    };
+    // Invalid options must fail before USB resolution or guest startup.
+    for (const QJsonValue invalid : QJsonArray{0, 1, "true", "false", QJsonValue{}, QJsonArray{}, QJsonObject{}})
+    {
+        if (accepted("StartSessionWithOptions", {adapter, "real", "US", invalid}) ||
+            accepted("PairWithOptions", {adapter, "0123", "auto", "US", invalid})) return 1;
+    }
+    if (accepted("StartSessionWithOptions", {adapter, "real", "US"}) ||
+        accepted("PairWithOptions", {adapter, "0123", "real", "US"}) ||
+        accepted("StartSessionWithOptions", {adapter, "real", false, true}) ||
+        accepted("PairWithOptions", {adapter, "0123", "real", "US", true, false}) ||
+        accepted("StartSessionWithCountry", {adapter, "real", "US", true}) ||
+        accepted("PairWithCountry", {adapter, "0123", "real", "US", true}) ||
+        radioRequests || !lastSessionRequest.isEmpty()) return 1;
     shutdowns = 0;
-    const auto start = backend.dispatch(owner, 0, "PairWithCountry",
-        {"{05050505-0505-0505-0505-050505050505}","0123","real","US"});
+    const auto start = backend.dispatch(owner, 0, "PairWithCountry", {adapter, "0123", "real", "US"});
     const QString session = start["result"].toObject()["windowsSessionId"].toString();
     if (!start["ok"].toBool() || session.size() != 32) return 1;
+    const QJsonObject pairRequest{{"method", "Pair"}, {"country", "US"}, {"usbId", "0000:0000"}, {"code", "0123"}};
+    if (lastSessionRequest != pairRequest) return 1;
     if (!initialize(owner) || initialize(other) || radioRequests != 1 || shutdowns) return 1;
     for (auto issue : {Query::Error, Query::Timeout, Query::Broken, Query::Incomplete})
     {
@@ -126,5 +146,20 @@ int main(int argc, char** argv)
         lastWrite["expectedPages"].toString() != before || lastWrite["desiredPages"].toString() != after) return 1;
     if (backend.dispatch(other,0,"StopSession",{session})["ok"].toBool() || shutdowns) return 1;
     if (backend.dispatch(owner,0,"StopSession",{"old-session"})["ok"].toBool() || shutdowns) return 1;
-    return backend.dispatch(owner,0,"StopSession",{session})["ok"].toBool() && shutdowns == 1 ? 0 : 1;
+    if (!accepted("StopSession", {session}) || shutdowns != 1) return 1;
+    const QJsonObject startRequest{{"method", "Start"}, {"country", "JP"}, {"usbId", "0000:0000"}};
+    if (!accepted("StartSessionWithCountry", {adapter, "auto", "JP"}) ||
+        lastSessionRequest != startRequest || !accepted("StopSession", {})) return 1;
+    for (bool enabled : {true, false})
+    {
+        auto expected = startRequest;
+        expected["periodicKeyframes"] = enabled;
+        if (!accepted("StartSessionWithOptions", {adapter, "auto", "JP", enabled}) ||
+            lastSessionRequest != expected || !accepted("StopSession", {})) return 1;
+        expected = pairRequest;
+        expected["periodicKeyframes"] = enabled;
+        if (!accepted("PairWithOptions", {adapter, "0123", "real", "US", enabled}) ||
+            lastSessionRequest != expected || !accepted("StopSession", {})) return 1;
+    }
+    return 0;
 }

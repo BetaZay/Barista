@@ -1,5 +1,6 @@
 #include "control_client.h"
 #include "../service_integration.h"
+#include "../session_call.h"
 #include "api/diagnostics.h"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -181,16 +182,18 @@ void ControlClient::Retry() { m_nextRetry = 0; Refresh(); }
 void ControlClient::Prepare() { Call("PrepareSystem"); }
 void ControlClient::Start(const barista::api::StartSessionRequest& request)
 {
-    Call("StartSessionWithCountry", {QString::fromStdString(request.interfaceName),
+    const auto call = barista::MakeSessionCall(QString::fromStdString(request.interfaceName),
         QString::fromLatin1(barista::api::SessionModeName(request.mode)),
-        QString::fromStdString(request.regulatoryCountry)});
+        QString::fromStdString(request.regulatoryCountry), request.periodicKeyframes);
+    Call(call.method, call.arguments);
 }
 void ControlClient::Pair(const barista::api::PairRequest& request)
 {
-    Call("PairWithCountry", {QString::fromStdString(request.interfaceName),
-        QString::fromStdString(barista::api::PairCodeName(request.code)),
+    const auto call = barista::MakeSessionCall(QString::fromStdString(request.interfaceName),
         QString::fromLatin1(barista::api::SessionModeName(request.mode)),
-        QString::fromStdString(request.regulatoryCountry)});
+        QString::fromStdString(request.regulatoryCountry), request.periodicKeyframes,
+        QString::fromStdString(barista::api::PairCodeName(request.code)));
+    Call(call.method, call.arguments);
 }
 void ControlClient::RenameGamePad(const barista::api::RenameGamePadRequest& request)
 {
@@ -338,7 +341,7 @@ void ControlClient::Call(const QString& method, const QVariantList& arguments)
         if (m_stopAfterOperation) {
             m_stopAfterOperation = false;
 #ifdef Q_OS_WIN
-            if (!success && (method == "PairWithCountry" || method == "StartSessionWithCountry"))
+            if (!success && barista::IsSessionStart(method))
                 emit Stopped(true);
             else
 #endif
@@ -351,7 +354,7 @@ void ControlClient::Call(const QString& method, const QVariantList& arguments)
         m_radioLease->closeWriteChannel();
         return;
     }
-    if (method == "PairWithCountry" || method == "StartSessionWithCountry") {
+    if (barista::IsSessionStart(method)) {
         if (m_radioLease) { finish(false, {}, "Stop the current USB session first."); return; }
         auto* lease = new QProcess(this);
         m_radioLease = lease;

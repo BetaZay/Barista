@@ -212,6 +212,13 @@ int main(int argc, char** argv)
         }
         settingsTabs->setCurrentIndex(0);
         QApplication::processEvents();
+        auto* periodicKeyframes = settingsTabs->widget(0)->findChild<QCheckBox*>("periodicKeyframesCheck");
+        Check(periodicKeyframes && periodicKeyframes->isVisible() && !periodicKeyframes->isChecked() &&
+            periodicKeyframes->text() == "Periodic keyframes", "General offers periodic keyframes, off by default");
+        Check(periodicKeyframes->accessibleDescription().contains("next time you connect"),
+            "keyframe preference explains when it takes effect");
+        periodicKeyframes->click();
+        Check(periodicKeyframes->isChecked(),"periodic keyframes can be enabled");
         auto* settingsBar = settingsTabs->tabBar();
         Check(std::abs(settingsBar->width() - settingsTabs->width()) <= 2 &&
             settingsBar->tabRect(3).right() >= settingsTabs->width() - 2,
@@ -715,6 +722,11 @@ int main(int argc, char** argv)
         window.close();
         Check(window.isMinimized() && operations == 0,"no-tray close minimizes without stopping session");
         window.ShowWindow(); Check(!window.isMinimized() && window.isVisible(),"restore background window");
+        Check(periodicKeyframes->isChecked() && periodicKeyframes->isEnabled(),
+            "session updates preserve the next connection's video preference");
+        periodicKeyframes->click();
+        Check(!periodicKeyframes->isChecked() && operations == 0,
+            "changing periodic keyframes leaves the active session alone");
         background->setChecked(false);
         bool quitPrompt = false;
         QTimer::singleShot(0,[&] {

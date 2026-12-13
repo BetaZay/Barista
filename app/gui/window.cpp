@@ -1147,6 +1147,24 @@ Window::Window(bool smokeTest)
         m_country->setText(settings.value("regulatoryCountry",SuggestedRegulatoryCountry()).toString().toUpper());
     }
     modeButtons->button(m_mode->currentIndex())->setChecked(true);
+    auto* videoCard = Card(settingsPage);
+    auto* videoLayout = new QVBoxLayout(videoCard);
+    videoLayout->setContentsMargins(18,16,18,18);
+    videoLayout->setSpacing(8);
+    videoLayout->addWidget(SectionLabel("GamePad video",videoCard));
+    auto* periodicKeyframes = new QCheckBox("Periodic keyframes",videoCard);
+    periodicKeyframes->setObjectName("periodicKeyframesCheck");
+    periodicKeyframes->setChecked(!smokeTest && QSettings().value("video/periodicKeyframes",false).toBool());
+    videoLayout->addWidget(periodicKeyframes);
+    auto* videoHint = FormHint("A full refresh about once a second can clear lingering image corruption "
+        "but may make motion less smooth. Changes apply the next time you connect.",videoCard);
+    periodicKeyframes->setAccessibleDescription(videoHint->text());
+    videoLayout->addWidget(videoHint);
+    connect(periodicKeyframes,&QCheckBox::toggled,this,[smokeTest](bool enabled) {
+        if (!smokeTest) QSettings().setValue("video/periodicKeyframes",enabled);
+    });
+    settingsLayout->addWidget(videoCard);
+
     auto* windowCard = Card(settingsPage);
     auto* windowLayout = new QVBoxLayout(windowCard);
     windowLayout->setContentsMargins(18,16,18,18);
@@ -1597,7 +1615,11 @@ Window::Window(bool smokeTest)
     });
     describe();
 
-    connect(m_start,&QPushButton::clicked,this,[this] {
+    const auto sessionRequest = [this,periodicKeyframes](const QString& interface, const QString& country) {
+        return barista::api::StartSessionRequest{interface.toStdString(), Mode(), country.toStdString(),
+            periodicKeyframes->isChecked()};
+    };
+    connect(m_start,&QPushButton::clicked,this,[this,sessionRequest] {
         CheckInstalledVersion();
         if (m_restartRequired) return;
 #ifdef Q_OS_WIN
@@ -1614,10 +1636,10 @@ Window::Window(bool smokeTest)
         settings.setValue("regulatoryCountry",country);
         HideMessage();
         ShowConnectionProgress();
-        m_client.Start({interface.toStdString(), Mode(), country.toStdString()});
+        m_client.Start(sessionRequest(interface,country));
     });
     connect(m_stop,&QPushButton::clicked,&m_client,&ControlClient::Stop);
-    connect(m_pair,&QPushButton::clicked,this,[this] {
+    connect(m_pair,&QPushButton::clicked,this,[this,sessionRequest] {
         CheckInstalledVersion();
         if (m_restartRequired) return;
         const QString interface = InterfaceName(m_interface);
@@ -1631,7 +1653,7 @@ Window::Window(bool smokeTest)
         const auto code = barista::api::ParsePairCode(m_code->text().toStdString());
         if (!code) return;
         m_pairingRequested = true;
-        m_client.Pair({{interface.toStdString(), Mode(), country.toStdString()}, *code});
+        m_client.Pair({sessionRequest(interface,country), *code});
         ApplyStatus(m_lastStatus);
     });
     auto copyPrefix = [this] {

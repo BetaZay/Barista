@@ -24,13 +24,9 @@ is_guest_nano() {
         [ "$(cat "$device/../idProduct")" = 011e ]
 }
 
-if [ "$pair" = true ]; then
-    if [ "${DRCD_REGULATORY_COUNTRY:-}" = US ] && [ "${DRCD_AP_CHANNEL:-}" = 149 ] && is_guest_nano; then
-        export DRCD_PAIR_WINDOW_SECONDS=180 DRCD_PAIR_CHANNEL_SWEEP=0
-    fi
-elif is_guest_nano; then
-    # Avoid periodic format-only ticks on this adapter. Requested recovery stays enabled.
-    export DRCD_PERIODIC_IDR="${DRCD_PERIODIC_IDR-0}"
+if [ "$pair" = true ] && [ "${DRCD_REGULATORY_COUNTRY:-}" = US ] &&
+   [ "${DRCD_AP_CHANNEL:-}" = 149 ] && is_guest_nano; then
+    export DRCD_PAIR_WINDOW_SECONDS=180 DRCD_PAIR_CHANNEL_SWEEP=0
 fi
 if [ -r /etc/barista/gamepad-video-qp ]; then
     IFS= read -r qp < /etc/barista/gamepad-video-qp
