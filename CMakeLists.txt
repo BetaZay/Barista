@@ -27,27 +27,36 @@ endif()
 option(BARISTA_BUILD_ENGINE "Build the Linux GamePad radio/media engine" ${BARISTA_ENGINE_DEFAULT})
 option(BARISTA_BUILD_DESKTOP "Build the Qt6 Barista desktop application" ON)
 
-# The SDK owns both ends of the app connection. A sibling checkout supports
-# coordinated development without fetching or updating dependencies at build time.
+# The SDK owns both ends of the app connection. Keep offline builds possible
+# with an explicit checkout or an installed package.
 set(LIBBARISTA_SOURCE_DIR "" CACHE PATH "Optional local libbarista checkout (0.3 or newer)")
-if(NOT LIBBARISTA_SOURCE_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../libbarista/CMakeLists.txt")
-    get_filename_component(LIBBARISTA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libbarista" ABSOLUTE)
-endif()
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    if(LIBBARISTA_SOURCE_DIR)
+    if(NOT LIBBARISTA_SOURCE_DIR)
+        if(BARISTA_ENGINE_DEFAULT)
+            find_package(Barista 0.3 CONFIG QUIET COMPONENTS engine)
+        else()
+            find_package(Barista 0.3 CONFIG QUIET)
+        endif()
+    endif()
+    if(NOT TARGET Barista::barista)
         function(add_barista_sdk)
             set(BUILD_SHARED_LIBS OFF)
             set(BUILD_TESTING OFF)
             set(BARISTA_BUILD_EXAMPLES OFF)
             # Desktop-only Linux builds use the server for local integration tests.
             set(BARISTA_BUILD_ENGINE ${BARISTA_ENGINE_DEFAULT})
-            add_subdirectory("${LIBBARISTA_SOURCE_DIR}" libbarista EXCLUDE_FROM_ALL)
+            if(LIBBARISTA_SOURCE_DIR)
+                add_subdirectory("${LIBBARISTA_SOURCE_DIR}" libbarista EXCLUDE_FROM_ALL)
+            else()
+                include(FetchContent)
+                FetchContent_Declare(libbarista
+                    GIT_REPOSITORY https://github.com/BetaZay/libbarista.git
+                    GIT_TAG 4ae3edb850eb7f80592480d57bae6fd25be25874
+                    GIT_SUBMODULES "")
+                FetchContent_MakeAvailable(libbarista)
+            endif()
         endfunction()
         add_barista_sdk()
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        find_package(Barista 0.3 CONFIG REQUIRED COMPONENTS engine)
-    else()
-        find_package(Barista 0.3 CONFIG REQUIRED)
     endif()
     if(NOT TARGET Barista::barista OR (BARISTA_ENGINE_DEFAULT AND NOT TARGET Barista::engine))
         message(FATAL_ERROR "Install libbarista 0.3 or specify -DLIBBARISTA_SOURCE_DIR=/path/to/libbarista")

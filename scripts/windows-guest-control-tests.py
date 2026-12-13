@@ -1,7 +1,8 @@
-"""Exercise Start against fresh and previously enrolled guest state."""
+"""Exercise the Windows guest control service and engine launcher."""
 
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import sys
 from types import SimpleNamespace
@@ -15,6 +16,55 @@ spec.loader.exec_module(guest)
 radio_spec = importlib.util.spec_from_file_location("guest_radio", path.with_name("radio.py"))
 radio = importlib.util.module_from_spec(radio_spec)
 radio_spec.loader.exec_module(radio)
+
+
+@unittest.skipUnless(sys.platform == "linux", "The guest launcher uses Linux sysfs and /bin/sh")
+class EngineLauncherTests(unittest.TestCase):
+    def launch(self, *, vendor="2357", product="011e", driver="rtw88_8821au", bus="vhci_hcd.0",
+               pair=False, country="US", channel="149", **overrides):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            usb = root / bus / "usb1" / "1-2"
+            device = usb / "1-2:1.0"
+            device.mkdir(parents=True)
+            (usb / "idVendor").write_text(vendor + "\n")
+            (usb / "idProduct").write_text(product + "\n")
+            (root / driver).mkdir()
+            (device / "driver").symlink_to(root / driver)
+            interface = root / "net" / "wlan0"
+            interface.mkdir(parents=True)
+            (interface / "device").symlink_to(device)
+
+            launcher = path.with_name("engine.sh").read_text()
+            (root / "engine").write_text(launcher.replace("/sys/class/net/", "./net/")
+                                        .replace("/etc/barista/", "./etc/"))
+            stub = root / "engine.guest"
+            stub.write_text("#!/bin/sh\nexec env\n")
+            stub.chmod(0o755)
+            args = ["--interface", "wlan0"] + (["--pair"] if pair else [])
+            env = {"PATH": "/usr/bin:/bin", "DRCD_REGULATORY_COUNTRY": country, "DRCD_AP_CHANNEL": channel}
+            result = subprocess.run(["/bin/sh", "./engine", *args], cwd=root, env={**env, **overrides},
+                                    check=True, text=True, stdout=subprocess.PIPE)
+            return dict(line.split("=", 1) for line in result.stdout.splitlines()
+                        if line.startswith(("DRCD_PERIODIC_IDR=", "DRCD_PAIR_")))
+
+    def test_nano_streaming_default_and_explicit_override(self):
+        self.assertEqual(self.launch(), {"DRCD_PERIODIC_IDR": "0"})
+        self.assertEqual(self.launch(country="JP", channel="36"), {"DRCD_PERIODIC_IDR": "0"})
+        for value in ("1", "0", ""):
+            with self.subTest(value=value):
+                self.assertEqual(self.launch(DRCD_PERIODIC_IDR=value), {"DRCD_PERIODIC_IDR": value})
+
+    def test_only_the_verified_virtual_usb_adapter_matches(self):
+        for mismatch in ({"vendor": "1234"}, {"product": "011f"}, {"driver": "mt76x2u"}, {"bus": "xhci_hcd.0"}):
+            with self.subTest(mismatch=mismatch):
+                self.assertEqual(self.launch(**mismatch), {})
+                self.assertEqual(self.launch(pair=True, **mismatch), {})
+
+    def test_pairing_keeps_its_us_channel_policy_only(self):
+        self.assertEqual(self.launch(pair=True), {"DRCD_PAIR_WINDOW_SECONDS": "180", "DRCD_PAIR_CHANNEL_SWEEP": "0"})
+        self.assertEqual(self.launch(pair=True, country="CA"), {})
+        self.assertEqual(self.launch(pair=True, channel="36"), {})
 
 
 class UsbRelayTests(unittest.TestCase):

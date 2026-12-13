@@ -1550,7 +1550,7 @@ and outcome are in its local `build/keyboard-live.cpp` and
 
 ## December 13, 2026 — Sampling the live source at the recovery gap
 
-**Physical comparison pending.** The four December 11 guest intervals above
+**Physical follow-up below.** The four December 11 guest intervals above
 had 290, 289, 289 and 284 encode attempts, including 10, 11, 10 and 16 IDRs.
 Adding one mandatory format-only tick per IDR gives 300, 300, 299 and 300
 ticks, consistent with the 60,000/1,001 Hz clock over five seconds. Even
@@ -1643,3 +1643,108 @@ The default remains one refresh after 60 pictures without a keyframe.
 Keep it enabled for normal use while the physical trigger is unresolved.
 The physical runs above used the installed engine and do not validate
 the new timing changes or the diagnostic switch.
+
+## December 13, 2026 — Physical Nano timing comparison
+
+The Linux package used Barista `4f42be1` with libbarista `4ae3edb`.
+The SHA-256 digest of the packaged engine was
+`9fbf8605fa1d005ce61ddf8371769db761f7237bf7419f33f94932fe25abe33a`.
+The development package reports 0.1.0-1. Both tests use the same Windows
+service, layered Ubuntu environment, saved GamePad, TP-Link Nano and QP28.
+The service starts each guest with a disposable OS snapshot. The local
+comparison uses the installed service's existing session controls. No
+re-pairing, custom hardware or second radio is involved.
+
+### A. Scheduled keyframes and a later source read
+
+A temporary offline-checked guest with backend ID starting `6e9f20f1`
+ran the default configuration. The 92-second 864 × 480 moving bar submitted
+5,514 pictures through the SDK. The client missed one source deadline and
+replaced two frames. The user still saw stuttering and tearing.
+
+The first distinct sample at least five seconds after motion began served
+as a baseline. Across the next 16 complete intervals (79.997 seconds),
+the guest accepted 4,795 formats at 59.940 Hz. There were 4,646 pictures
+sent to the local socket (58.078/s), 148 mandatory recovery gaps and one
+empty slot. No blocked format, skipped tick, dropped send or over-budget
+encode was recorded. The worst encode took 8.797 ms. Two starts and five
+final sends were at least 1 ms late. The largest deviation between clock
+and publication intervals was 10.447 ms.
+
+Video traffic was 23,230 datagrams, exactly five per picture, the minimum
+for the five logical chunks. Even if all 1,694 bytes per video payload
+were filled, this is at most 3.94 Mbit/s of video payload. Audio, headers,
+retries and radio airtime are separate. Local acceptance cannot establish
+radio delivery, display timing or the absence of a driver queue.
+
+Of 230 raw requests, 146 arrived between the first resumed P send start
+and the next frame start. One arrived in the preceding IDR/gap window and
+83 elsewhere. These counts associate arrival times with transmission
+windows. They cannot identify which frame prompted each request. The
+resumed sample read preceded its format by 16.68 ms on average. The later
+read alone did not resolve the user's complaint.
+
+The original guest and recipe digests matched after restoration. The
+local measurements are under `build-win-offline/sdk-validation/` in
+`nano-trial-6e9f.log`, `offline-validation.json` and `compare.py`. The
+probe was `build-win-offline/nano-trial-6e9f.py`.
+
+### B. Immediate recovery without scheduled refreshes
+
+A second temporary guest (backend ID starting `d2792d93`) set
+`DRCD_PERIODIC_IDR=0` in the launcher. The encoder package was identical
+to A. The guest also exposed read-only station and interface counters
+through the existing diagnostic request. This comparison used a fresh
+session. The first trial after restarting the original guest still showed
+tearing. The Windows service, pad and adapter stayed the same throughout.
+
+| Scene | Complete intervals | Socket pictures/s | Raw requests | IDRs | Interface Mbit/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A, plain bar | 80 s | 58.078 | 230 | 148 | unavailable |
+| B, plain bar | 60 s | 59.890 | 7 | 2 | 1.94 |
+| B, scrolling texture | 30 s | 59.907 | 3 | 1 | 6.38 |
+| B, plain bar again | 20 s | 59.490 | 14 | 9 | 1.94 |
+| B, Cemu HTButtonTester | 40 s | 59.815 | 8 | 4 | unrecorded |
+
+The GamePad user reported smooth motion without visible tears in the
+initial plain pass, a few tears over the scrolling texture and greater
+overall stability. During the comparable plain intervals, requests fell
+from 2.875/s to 0.117/s. The first 25 measured seconds of B had zero
+requests and 59.94 sends/s. A single 20.096 ms encode and one empty slot
+appeared later in that pass. The last five seconds sampled after returning
+to plain motion included a burst of 14 requests. A requested recovery can
+still produce further requests. The test did not isolate the firmware
+condition that triggers them.
+
+Network rates use deltas of the guest interface byte counter and its own
+monotonic clock, excluding duplicate reads. Its boundaries can differ from
+the five-second engine samples. Video traffic rose from 299 to 590 packets/s
+during the textured pass. The Nano reported a 65 Mbit/s transmit rate,
+received signal between −32 and −28 dBm, and zero counted retries, failed
+transmissions, interface drops or interface errors in the pattern samples.
+These results weaken the sustained bandwidth saturation hypothesis.
+The counters cannot exclude short USB or radio stalls, unreported retries
+or a missed decoder deadline. The link rate measures PHY signaling.
+
+The last packet crossed the following format boundary on 1,744 of 1,797
+textured frames versus five of 3,594 plain ones. The current 5 ms lead
+plus the last multi-packet chunk's 13 ms offset permits this by design.
+Only one textured tail was at least 1 ms behind its scheduled send. The
+crossing count alone cannot establish missed display deadlines or explain
+the isolated tears. Visual markers synchronized to final-chunk timing
+would help distinguish packet timing from decoder effects.
+
+**Decision.** Use requested-only recovery for normal sessions with the
+tested TP-Link 2357:011e on the Windows guest's virtual USB bus and
+`rtw88_8821au` driver. The launcher preserves explicit overrides.
+Pairing, native Linux and other adapters retain their previous policies.
+The temporary test launcher set the flag directly. The final automatic
+adapter selection is covered by simulated sysfs launcher tests. Longer
+gameplay and fading scenes still need comparison because scheduled
+refreshes previously limited visible corruption on other configurations.
+
+The original installed guest and selection were restored and verified.
+The private test workspace contains `nano-trial-requested.log`,
+`radio-intervals.py`, `nano-cemu-requested.jsonl` and
+`periodic-off/telemetry/offline-validation.json` alongside the A results.
+The source probe was `build-win-offline/nano-trial-requested.py`.

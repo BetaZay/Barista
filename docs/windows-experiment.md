@@ -4,6 +4,12 @@ The native Qt frontend controls the Linux radio backend through the installed Wi
 
 ## USB Wi-Fi coverage
 
+For the TP-Link Nano 2357:011e using the guest's `rtw88_8821au` driver,
+streaming now skips scheduled keyframes and still honors GamePad recovery
+requests immediately. In the [physical comparison](gamepad-recovery-experiment.md)
+this reduced missing picture intervals on the plain motion test. Occasional
+tears remained under higher load. Other adapters keep periodic refreshes.
+
 The TP-Link Nano AC600 (`2357:011e`, RTL8821AU) has paired, reconnected and
 streamed to a physical GamePad on Windows. The Ubuntu guest also includes
 drivers and firmware for these families from [Vanilla’s compatibility list](https://github.com/vanilla-wiiu/vanilla/wiki/Wireless-Compatibility).
@@ -185,8 +191,8 @@ zero UDP send errors and 165 resync requests by the end of the observation.
 
 ## Build the host
 
-For this development tree, put the local libbarista 0.3.0 source checkout
-beside Barista as `../libbarista` or pass `-DLIBBARISTA_SOURCE_DIR=<path>`
+The Windows build uses the pinned libbarista 0.3.0 source if no SDK package
+is installed. For local development pass `-DLIBBARISTA_SOURCE_DIR=<path>`
 when configuring CMake. Use the same SDK sources for the Linux guest package.
 Building the Windows host alone leaves the installed guest engine unchanged.
 

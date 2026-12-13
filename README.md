@@ -102,16 +102,15 @@ available. See the [compiling guide](COMPILING.md).
 
 These integrations are experimental and independent of the upstream projects.
 
-- **Cemu** — the local `feature/libbarista` development branch uses the SDK.
-  The earlier [Cemu fork](https://github.com/BetaZay/Cemu) on
-  `barista-connector-prototype` uses the compatible legacy connector.
+- [Cemu](https://github.com/BetaZay/Cemu) — existing builds from
+  `barista-connector-prototype` use the compatible legacy connector.
 - [Azahar](https://github.com/BetaZay/Azahar) — existing connector builds
   can continue using the same local session.
 
 See [connecting an app](docs/user-guide.md#compatible-applications).
 For your own Linux or Windows integration, see the
-[libbarista developer guide](docs/api/README.md). SDK 0.3.0 is currently
-available only in a separate local checkout.
+[libbarista developer guide](docs/api/README.md) and
+[SDK source](https://github.com/BetaZay/libbarista).
 
 ## Project status
 

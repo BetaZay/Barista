@@ -7,14 +7,15 @@ Barista before testing your app.
 
 ## Link the client
 
-This development tree uses **libbarista 0.3.0**, available locally as
-`../libbarista` alongside the Barista checkout. There is no published 0.3.0
-package or download link. Existing ABI 1 clients remain compatible.
+Barista uses [libbarista 0.3.0](https://github.com/BetaZay/libbarista/tree/4ae3edb850eb7f80592480d57bae6fd25be25874).
+Existing ABI 1 clients remain compatible.
 
 From the Barista project root, build a local SDK prefix with CMake 3.20+
 and a C++20 compiler. Use a Visual Studio developer shell on Windows.
 
 ```sh
+git clone https://github.com/BetaZay/libbarista.git ../libbarista
+git -C ../libbarista checkout --detach 4ae3edb850eb7f80592480d57bae6fd25be25874
 cmake -S ../libbarista -B build-sdk -DCMAKE_BUILD_TYPE=Release
 cmake --build build-sdk --config Release --parallel
 cmake --install build-sdk --config Release --prefix ./build-sdk/prefix
