@@ -22,6 +22,39 @@ inline constexpr uint32_t FormatVideoTimestamp(uint32_t ap_tsf)
 {
     return ap_tsf - kFormatTimestampAgeUs;
 }
+
+// Attribute raw requests between consecutive send starts to the preceding
+// frame. Sampling never consumes the pending bit or changes IDR eligibility.
+class VideoResyncPhases
+{
+public:
+    struct Counts { uint64_t settling{}, resumed{}, other{}; };
+    explicit VideoResyncPhases(uint64_t initial = 0) : m_previous(initial) {}
+
+    void StartFrame(bool idr, bool resumed, uint64_t requests)
+    {
+        const auto delta = requests - m_previous;
+        if (m_idr) m_counts.settling += delta;
+        else if (m_resumed) m_counts.resumed += delta;
+        else m_counts.other += delta;
+        m_previous = requests;
+        m_idr = idr;
+        m_resumed = resumed;
+    }
+
+    Counts TakeCounts()
+    {
+        const auto counts = m_counts;
+        m_counts = {};
+        return counts;
+    }
+
+private:
+    uint64_t m_previous{};
+    bool m_idr{}, m_resumed{};
+    Counts m_counts;
+};
+
 // Keep single-packet chunks at their original start deadline. Spread multi-packet
 // chunks in both IDR and P frames through the existing IDR completion windows.
 inline std::chrono::microseconds VideoPacketOffset(size_t chunk,

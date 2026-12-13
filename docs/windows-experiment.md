@@ -79,20 +79,26 @@ The online installer includes the signed x64 usbipd-win 5.3.0 installer. **Setti
 
 ## Cemu on Windows
 
-Connect the saved GamePad in Barista. In the Windows build of the BetaZay Cemu
-fork with AppHook support, select **Options → General settings → Barista →
-Enable Barista GamePad bridge**. The client discovers the installed service at
-`barista://local`. For button and stick input, add **Wii U GamePad 1** from the
-**WiiUGamePad** API to Cemu's emulated Wii U GamePad in **Input settings**.
+Connect the saved GamePad in **Screen + controller** mode. In the local
+Cemu development build on `feature/libbarista`, select **Options → General
+settings → Barista → Connect to Barista**. For button and stick input, add
+**Wii U GamePad 1** from the **WiiUGamePad** API to Cemu's emulated Wii U
+GamePad in **Input settings**.
 
-On the development PC, the installed guest reconnected the saved GamePad on the
-TP-Link Nano after an MSI upgrade. Cemu 2.8 loaded HTButtonTester 2.2 and the
+The native Windows client uses [libbarista](api/README.md) to discover the
+owning user's service session at `barista://local`. The radio still runs in
+the managed Linux guest. Prior connector builds remain compatible and may
+label the option **Enable Barista GamePad bridge**.
+
+In an earlier connector test on the development PC, the installed guest
+reconnected the saved GamePad on the TP-Link Nano after an MSI upgrade.
+Cemu 2.8 loaded HTButtonTester 2.2 and the
 physical pad displayed the tester's live OSScreen output. Pressing A registered
 in the tester and the HOME menu displayed its labels. A separate cold boot of
 the release guest rendered both Jost weights. Closing the tester kept the pad
 connected. Cemu then launched The Wind Waker HD using Vulkan, reported 30 FPS
-on the PC, and reconnected through AppHook. The GamePad showed the game and
-played its stereo audio at the correct pitch after Cemu used two channels for
+on the PC, and reconnected. The GamePad showed the game and played its
+stereo audio at the correct pitch after Cemu used two channels for
 the 48 kHz stream when the local GamePad audio device was disabled.
 
 During playback, `barista-cli.exe --diagnostics` and **Settings → Support**
@@ -153,12 +159,12 @@ kernel stack. Idle ports can legitimately have unchanged counters.
 Remove `capture-kernel` before the next session to turn capture off. The
 retained logs can be read or removed by an administrator after the guest exits.
 
-To measure Cemu's part of the video path, set
-`$env:CEMU_BARISTA_CAPTURE_TIMING='1'` before starting the local Vulkan build.
-Cemu's log reports the time from queuing a GamePad capture to handing it to
-the AppHook, along with skipped captures and buffer allocations. The guest's
-encode timing and Cemu's capture timing are separate measurements. Measuring
-physical button-to-display latency requires observing the button and screen.
+For SDK builds, compare [client statistics](api/media.md#connection-and-recovery)
+with the guest's `Video encode timing` and `Media UDP` diagnostics. The
+guest counts complete frames handed to its local socket separately from
+encoder attempts and format-only recovery ticks. Neither the client nor
+the guest can establish display latency. Measure that by observing a
+button press and the screen together.
 
 Wind Waker on the RTX 4060 supplied an 854×480 packed 10-bit GamePad surface.
 The Windows client preserves its 854 visible columns and pads the ten hidden
@@ -178,6 +184,11 @@ frames encoded within 16.7 ms, with a maximum of 8.54 ms. The guest reported
 zero UDP send errors and 165 resync requests by the end of the observation.
 
 ## Build the host
+
+For this development tree, put the local libbarista 0.3.0 source checkout
+beside Barista as `../libbarista` or pass `-DLIBBARISTA_SOURCE_DIR=<path>`
+when configuring CMake. Use the same SDK sources for the Linux guest package.
+Building the Windows host alone leaves the installed guest engine unchanged.
 
 Use a Visual Studio 2022 x64 developer PowerShell, the Windows SDK, CMake, Ninja and the Qt 6 MSVC kit with Widgets, Network, SVG and Multimedia. The reference build used Qt 6.8.3. Point `Qt6_ROOT` at the kit directory.
 

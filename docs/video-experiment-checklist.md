@@ -3,6 +3,18 @@
 Checked entries have a recorded outcome, not necessarily a successful fix.
 Detailed measurements are in [the experiment report](gamepad-recovery-experiment.md).
 
+- [x] **Separate app delivery from physical recovery.** The TP-Link Nano
+  requested about 45 refreshes/s with no application attached. Restarting
+  the session restored about 58 encoded pictures/s. The user still saw
+  tearing. See the December 13 idle and motion comparison.
+
+- [ ] **Sample the live source at the recovery gap — physical comparison pending.**
+  A 59.94 Hz format clock with one format-only tick after each IDR explains
+  the observed 58 pictures/s in the December 11 guest samples. Check the
+  first resumed P for a fresher sample without extra empty slots, late
+  starts or repeat requests. Keep immediate recovery and compare against
+  `DRCD_SAMPLE_AFTER_GAP=0`. See the December 13 pacing entry.
+
 - [x] **Avoid a full keyframe per keyboard edit — retained on Windows.**
   The user confirmed less lag and tearing on the GamePad keyboard.
   Opening and closing still trigger full frames. The 12-edit test went from

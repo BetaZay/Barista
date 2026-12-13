@@ -1,9 +1,10 @@
 # Control API
 
-The platform-neutral control contract is
-[`barista::api::SessionService`](../../core/api/service.h). It owns session
-lifecycle and saved-GamePad operations; it does not expose Wi-Fi credentials,
-radio packets, process management, or encoder internals.
+Barista's internal [`barista::api::SessionService`](../../core/api/service.h)
+models session lifecycle and saved-GamePad operations. The installed Linux
+service exposes its [D-Bus adapter](dbus.md). Applications joining a running
+session use the [libbarista client](media.md) for media and input. The SDK
+does not start pairing or take control of the Wi-Fi adapter.
 
 ## Operations
 
@@ -44,13 +45,14 @@ the Linux engine applies it for the session and restores `00` at shutdown. It
 does not replace an already configured country, and it skips restoration if
 another component changes the domain while Barista is running.
 
-Session modes are serialized as:
+Each session mode has a wire name.
 
 | Enum | Wire name | Behavior |
 | --- | --- | --- |
-| `SessionMode::Real` | `real` | Screen, audio, and controller input through AppHook |
+| `SessionMode::Real` | `real` | Screen, audio and controller input through the local media session |
 | `SessionMode::Controller` | `controller` | GamePad input exposed through the host virtual-controller path |
-| `SessionMode::Desktop` | `desktop` | Desktop video through AppHook; mouse and keyboard input through the owning GUI/service bridge |
+| `SessionMode::Desktop` | `desktop` | Desktop capture through libbarista with mouse and keyboard input through the owning GUI and service |
+| `SessionMode::GameMirroring` | `game-mirroring` | Desktop capture through libbarista with a virtual controller for games |
 
 Use `SessionModeName()` and `ParseSessionMode()` at adapter boundaries rather
 than duplicating string conversion.

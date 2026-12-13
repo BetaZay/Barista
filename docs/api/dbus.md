@@ -1,6 +1,8 @@
 # Linux D-Bus API
 
 The installed Linux service exposes the control API on the system bus.
+Applications joining a running session use [libbarista](media.md) for
+media, input, keyboard prompts and NFC.
 
 | Property | Value |
 | --- | --- |
@@ -26,7 +28,7 @@ must remain unprivileged.
 | `PairWithCountry` | `interface: string`, `code: string`, `mode: string`, `regulatoryCountry: string` | Empty on completion |
 | `StopSession` | none | Empty on completion |
 | `SubmitDesktopText` | `text: s` | Empty; queue up to 1,024 printable ASCII characters for desktop typing |
-| `SubmitDesktopInput` | `report: ay` | Empty; 128-byte native input report or empty bytes to release input |
+| `SubmitDesktopInput` | `report: ay` | Accepts a 128-byte report, optionally with 24 bytes of motion data, or empty bytes to release input |
 | `PrepareSystem` | none | Empty on completion |
 | `RenameGamePad` | `mac: string`, `name: string` | Empty |
 | `RemoveGamePad` | `mac: string` | Empty |
@@ -39,11 +41,12 @@ hold the D-Bus reply while user authorization or setup completes. The bundled
 Qt client allows 150 seconds for mutations and 25 seconds for reads; those are
 client policy, not wire-level guarantees.
 
-`SubmitDesktopInput` and `SubmitDesktopText` are internal desktop bridges. Only the D-Bus connection
-owning a running `desktop` session can call it. Session startup is authorized
-through PolicyKit; individual reports use that ownership check. Reports older
-than 150 ms at the service are replaced with neutral input. The GUI also sends
-neutral input when the AppHook input stream goes stale or capture stops.
+Only the D-Bus connection owning a running `desktop` or `game-mirroring`
+session may call the internal `SubmitDesktopInput` bridge. `SubmitDesktopText`
+requires a connected `desktop` session. PolicyKit authorizes session startup.
+Individual reports use the ownership check. The service replaces reports
+older than 150 ms with neutral input. The GUI also sends neutral input when
+libbarista reports stale input or capture stops.
 Desktop text is queued only for the owning connected Desktop session, typed
 at one character per tick and cancelled when input expires. Another text
 submission is rejected while the previous one is pending. Root only injects
@@ -70,7 +73,7 @@ unknown keys so fields can be added compatibly.
 | `running` | `running` | Boolean |
 | `phase` | `phase` | `idle`, `preparing`, `pairing`, `starting`, `runtime`, `stopping`, or `failed` |
 | `connected` | `gamePadConnected` | Boolean |
-| `mode` | `mode` | Empty, `real`, `controller`, or `desktop` |
+| `mode` | `mode` | Empty, `real`, `controller`, `desktop` or `game-mirroring` |
 | `interface` | `interfaceName` | String |
 | `batteryAvailable` | Presence of `batteryPercent` | Boolean |
 | `battery` | `batteryPercent` | Unsigned integer; meaningful only when available |
@@ -79,7 +82,7 @@ unknown keys so fields can be added compatibly.
 | `error` | `error.message` | String; empty when no current error |
 | `errorCode` | `error.diagnosticCode` | Stable diagnostic identifier; empty when no current error |
 | `errorAction` | `error.action` | Suggested recovery step; empty when no current error |
-| `mediaEndpoint` | `mediaEndpoint` | String, disclosed only to the owning caller in real mode |
+| `mediaEndpoint` | `mediaEndpoint` | String, available to the owning caller in real and mirroring modes |
 | `appConnected` | `application.connected` | Boolean |
 | `appName` | `application.name` | String |
 | `appPid` | `application.pid` | Unsigned integer |
@@ -160,6 +163,9 @@ The last two calls can display an authorization prompt and alter the selected
 wireless adapter's state.
 
 ## GamePad NFC
+
+The methods below belong to the session owner. An app using the media
+connection should follow the [SDK NFC workflow](media.md#gamepad-nfc).
 
 The session owner uses `ScanNfc`, `WriteNfc`, and `CancelNfc` while the GamePad
 is connected. A scan reads an NTAG215 tag such as an amiibo (pages 0–134) and

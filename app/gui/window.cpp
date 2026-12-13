@@ -670,7 +670,7 @@ Window::Window(bool smokeTest)
     appText->addWidget(m_appSummary);
     appLayout->addLayout(appText,1);
     sessionLayout->addWidget(m_appCard);
-    m_homeCopy = new QPushButton(UiIcon(UiSymbol::Copy,ink),"Copy AppHook launch prefix",m_sessionPanel);
+    m_homeCopy = new QPushButton(UiIcon(UiSymbol::Copy,ink),"Copy Barista launch prefix",m_sessionPanel);
     m_homeCopy->setObjectName("homeCopyButton");
     sessionLayout->addWidget(m_homeCopy);
     m_controllerNote = new QLabel(m_sessionPanel);
@@ -1262,7 +1262,7 @@ Window::Window(bool smokeTest)
     m_endpoint->setPlaceholderText("Available while Screen + controller is running");
     m_endpoint->setAccessibleName("App socket");
     appBoxLayout->addWidget(m_endpoint);
-    m_copy = new QPushButton(UiIcon(UiSymbol::Copy,ink),"Copy AppHook launch prefix",appBox);
+    m_copy = new QPushButton(UiIcon(UiSymbol::Copy,ink),"Copy Barista launch prefix",appBox);
     appBoxLayout->addWidget(m_copy);
     advancedLayout->addWidget(appBox);
 
@@ -1579,12 +1579,12 @@ Window::Window(bool smokeTest)
 
     auto describe = [this] {
         m_description->setText(Mode() == barista::api::SessionMode::Real
-            ? "Works with apps that use AppHook, such as the Barista Cemu and Azahar forks."
+            ? "Use the GamePad with apps that support Barista, including compatible builds of Cemu and Azahar."
             : Mode() == barista::api::SessionMode::Desktop
                 ? "Mirror a monitor or application and navigate your desktop with the GamePad."
                 : Mode() == barista::api::SessionMode::GameMirroring
-                    ? "Mirror a Steam game or other PC game and use the GamePad as a standard controller. No game integration needed. Audio, touch, motion and rumble are unavailable."
-                : "PC controller input. Touch, motion and rumble are unavailable.");
+                    ? "Mirror a Steam game or other PC game and use the GamePad as a standard controller. No game integration needed."
+                : "Use the GamePad as a standard PC controller without streaming video.");
         m_desktopPanel->setVisible(barista::api::IsMirroringMode(Mode()));
         m_desktopControlsHint->setVisible(Mode() == barista::api::SessionMode::Desktop);
         m_desktopKeyboard->setVisible(Mode() == barista::api::SessionMode::Desktop);
@@ -1636,7 +1636,7 @@ Window::Window(bool smokeTest)
     });
     auto copyPrefix = [this] {
         QApplication::clipboard()->setText("env BARISTA_MUG_SOCKET=" + m_endpoint->text() + " ");
-        ShowMessage("Copied the AppHook launch prefix. Run the client as your normal user.");
+        ShowMessage("Copied the Barista launch prefix. Run the app as your normal user.");
     };
     connect(m_copy,&QPushButton::clicked,this,copyPrefix);
     connect(m_homeCopy,&QPushButton::clicked,this,copyPrefix);

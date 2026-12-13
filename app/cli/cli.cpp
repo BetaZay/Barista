@@ -237,7 +237,7 @@ int Run(int argc, char** argv)
 #endif
     parser.addOption({"diagnostics", "Print the service support report."});
     parser.addOption({{"i", "interface"}, "Wireless adapter (saved GUI adapter or sole adapter by default).", "name"});
-    parser.addOption({{"m", "mode"}, "Session mode: real (AppHook) or controller.", "mode", "real"});
+    parser.addOption({{"m", "mode"}, "Session mode: real (screen + controller) or controller.", "mode", "real"});
     parser.addOption({"code", "Four pairing digits, each 0..3 (random by default).", "digits"});
     parser.addOption({"country", "Two-letter country code for your physical location.", "country"});
 #ifdef BARISTA_LINUX_CONTROL

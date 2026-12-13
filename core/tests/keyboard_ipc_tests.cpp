@@ -1,5 +1,7 @@
-#include "api/app_hook.h"
-#include "api/app_hook_wire.h"
+#include <barista/barista.hpp>
+#include <barista/engine.hpp>
+#include <array>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -29,64 +31,64 @@ int main()
     char directory[] = "/tmp/barista-keyboard-ipc-XXXXXX";
     Check(mkdtemp(directory), "temporary directory");
     const auto path = std::string(directory) + "/media.sock";
-    AppHook server(true), client(false);
+    barista::Engine server;
+    barista::GamePad client;
     std::string error;
     Check(server.start(path, error), "start server");
-    Check(client.start(path, error), "start client");
-    Wait([&] { return client.connected() && server.connected(); });
+    Check(client.Open(path.c_str()) == BARISTA_OK, "start client");
+    Wait([&] { return client.Connected() && server.connected(); });
     KeyboardRequest request{42, "Player name", "caf\xc3\xa9", 5, true};
-    Check(client.request_keyboard(request), "request keyboard");
+    auto submit = [&] { return client.RequestKeyboard(request.id, request.title.c_str(), request.initialText.c_str(), request.maxCharacters, request.password); };
+    Check(submit() == BARISTA_OK, "request keyboard");
     KeyboardCommand command;
     Wait([&] { return server.read_keyboard_command(command); });
     Check(command.request.id == 42 && command.request.title == "Player name" &&
           command.request.initialText == request.initialText && command.request.maxCharacters == 5 &&
           command.request.password && !command.cancel, "request serialization");
     const auto revision = command.connectionRevision;
-    Check(!client.submit_keyboard_result({42, KeyboardOutcome::Submitted, "no"}, revision), "client impersonated server");
-    Check(!server.request_keyboard(request), "server impersonated client");
     Check(server.submit_keyboard_result({42, KeyboardOutcome::Submitted, "caf\xc3\xa9!"}, revision), "submit result");
-    KeyboardResult result;
-    Wait([&] { return client.read_keyboard_result(result); });
-    Check(result.id == 42 && result.outcome == KeyboardOutcome::Submitted && result.text == "caf\xc3\xa9!", "result serialization");
-    Check(!client.read_keyboard_result(result), "result repeated");
-    Check(client.cancel_keyboard(42), "cancel request");
+    barista_keyboard_result result{};
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; });
+    Check(result.id == 42 && result.outcome == BARISTA_KEYBOARD_SUBMITTED && std::string_view(result.text) == "caf\xc3\xa9!", "result serialization");
+    Check(client.PollKeyboard(result) == BARISTA_NO_DATA, "result repeated");
+    Check(client.CancelKeyboard(42) != BARISTA_OK, "completed command cancelled twice");
+    Check(submit() == BARISTA_OK, "open command for cancellation");
+    Wait([&] { return server.read_keyboard_command(command); });
+    Check(!command.cancel && command.request.id == 42, "new prompt missing");
+    Check(client.CancelKeyboard(42) == BARISTA_OK, "cancel request");
     Wait([&] { return server.read_keyboard_command(command); });
     Check(command.cancel && command.request.id == 42, "cancel serialization");
     Check(server.submit_keyboard_result({42, KeyboardOutcome::Cancelled, {}}, revision), "cancel result");
-    Wait([&] { return client.read_keyboard_result(result); });
-    Check(result.outcome == KeyboardOutcome::Cancelled && result.text.empty(), "cancel content");
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; });
+    Check(result.outcome == BARISTA_KEYBOARD_CANCELLED && !result.text[0], "cancel content");
+    Check(client.RequestKeyboard(99, "Busy probe") == BARISTA_OK, "open command for busy result");
+    Wait([&] { return server.read_keyboard_command(command); });
+    Check(!command.cancel && command.request.id == 99, "busy probe missing");
     Check(server.submit_keyboard_result({99, KeyboardOutcome::Busy, {}}, revision), "busy result");
-    Wait([&] { return client.read_keyboard_result(result); });
-    Check(result.id == 99 && result.outcome == KeyboardOutcome::Busy, "busy outcome");
-    // The Linux and Windows clients accept only single-record, offset-zero replies.
-    std::array<uint8_t, 5> reply{0, 0, 0, 0, 'x'};
-    Check(!mug::DecodeKeyboardResult(42, 1, reply, result), "nonzero keyboard reply offset");
-    Check(!mug::DecodeKeyboardResult(0, 0, reply, result), "zero keyboard reply ID");
-    Check(!mug::DecodeKeyboardResult(42, 0, std::span(reply).first(3), result), "truncated keyboard reply");
-    reply[0] = static_cast<uint8_t>(KeyboardOutcome::Cancelled);
-    Check(!mug::DecodeKeyboardResult(42, 0, reply, result), "cancel reply included text");
+    Wait([&] { return client.PollKeyboard(result) == BARISTA_OK; });
+    Check(result.id == 99 && result.outcome == BARISTA_KEYBOARD_BUSY, "busy outcome");
     request.id = 0;
-    Check(!client.request_keyboard(request), "zero request ID");
+    Check(submit() != BARISTA_OK, "zero request ID");
     request.id = 42; request.maxCharacters = 3;
-    Check(!client.request_keyboard(request), "character limit");
+    Check(submit() != BARISTA_OK, "character limit");
     request.maxCharacters = 1025;
-    Check(!client.request_keyboard(request), "unbounded limit");
+    Check(submit() != BARISTA_OK, "unbounded limit");
     request.maxCharacters = 10; request.initialText = std::string("\xed\xa0\x80");
-    Check(!client.request_keyboard(request), "UTF-8 surrogate accepted");
+    Check(submit() != BARISTA_OK, "UTF-8 surrogate accepted");
     Check(!server.submit_keyboard_result({42, KeyboardOutcome::Cancelled, "secret"}, revision), "cancel leaked text");
-    client.stop();
+    client.Close();
     Wait([&] { return !server.connected(); });
     Check(!server.submit_keyboard_result({42, KeyboardOutcome::Submitted, "old"}, revision), "disconnected result accepted");
-    Check(client.start(path, error), "reconnect");
-    Wait([&] { return client.connected() && server.connected(); });
+    Check(client.Open(path.c_str()) == BARISTA_OK, "reconnect");
+    Wait([&] { return client.Connected() && server.connected(); });
     Check(server.connection_revision() != revision, "connection identity reused");
     Check(!server.submit_keyboard_result({42, KeyboardOutcome::Submitted, "old"}, revision), "old text reached replacement client");
     // Normal media/input remains usable by clients that never request a keyboard.
     std::array<uint8_t, 128> input{};
     input[3] = 0x80;
     server.submit_input(input);
-    Wait([&] { std::array<uint8_t, 128> received; return client.read_input(received) && received == input; });
-    client.stop(); server.stop();
+    Wait([&] { barista_input received{}; return client.ReadInput(received) == BARISTA_OK && std::ranges::equal(received.raw, input); });
+    client.Close(); server.stop();
     std::filesystem::remove_all(directory);
     std::cout << "keyboard IPC: UTF-8, requests/results, bounds, cancellation and connection ownership passed\n";
 }

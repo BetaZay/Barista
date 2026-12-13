@@ -20,7 +20,7 @@ set(CMAKE_AUTOMOC ON)
 add_library(barista_cli STATIC cli/cli.cpp cli/cli.h)
 target_link_libraries(barista_cli PUBLIC Qt6::Core PRIVATE barista_core)
 if(WIN32)
-    add_library(barista_windows_host STATIC windows/host_inventory.cpp windows/guest_image.cpp windows/guest_status.cpp windows/guest_session.cpp windows/guest_console.cpp windows/guest_reply.cpp windows/service_client.cpp windows/app_hook_clients.cpp)
+    add_library(barista_windows_host STATIC windows/host_inventory.cpp windows/guest_image.cpp windows/guest_status.cpp windows/guest_session.cpp windows/guest_console.cpp windows/guest_reply.cpp windows/service_client.cpp windows/media_clients.cpp)
     target_link_libraries(barista_windows_host PUBLIC Qt6::Core PRIVATE Qt6::Network setupapi advapi32 shell32 uuid iphlpapi ole32 version)
     target_link_libraries(barista_cli PUBLIC barista_windows_host)
     add_executable(barista-host windows/service_main.cpp windows/host_backend.cpp)
@@ -61,7 +61,7 @@ add_executable(barista gui/main.cpp gui/window.cpp gui/window.h gui/cafe_icons.c
     gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h gui/control_client.cpp gui/control_client.h
     gui/single_instance.cpp gui/single_instance.h gui/update_checker.cpp gui/update_checker.h
     gui/desktop_streamer.cpp gui/desktop_streamer.h gui/desktop_audio.cpp gui/desktop_audio.h)
-target_link_libraries(barista PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Multimedia barista_core drc_ipc barista_cli)
+target_link_libraries(barista PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Multimedia barista_core barista_cli)
 qt_add_resources(barista branding PREFIX "/barista" BASE "${PROJECT_SOURCE_DIR}"
     FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
 qt_add_resources(barista interface_icons PREFIX "/barista/icons" BASE "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons"
@@ -115,12 +115,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             target_link_libraries(barista_log_sanitizer_test PRIVATE Qt6::Core)
             add_test(NAME barista_log_sanitizer COMMAND barista_log_sanitizer_test)
             add_executable(barista_idle_test branding/idle_screen_test.cpp branding/idle_screen.cpp)
-            target_link_libraries(barista_idle_test PRIVATE Qt6::Gui drc_ipc)
+            target_link_libraries(barista_idle_test PRIVATE Qt6::Gui barista_core)
             qt_add_resources(barista_idle_test idle_branding PREFIX "/barista" BASE "${PROJECT_SOURCE_DIR}"
                 FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
             add_test(NAME barista_idle_screen COMMAND barista_idle_test)
         endif()
-        target_link_libraries(barista-service PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Network barista_core drc_ipc)
+        target_link_libraries(barista-service PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Network barista_core Barista::engine)
         target_compile_definitions(barista-service PRIVATE
             BARISTA_WORKER="${CMAKE_INSTALL_FULL_LIBEXECDIR}/barista/barista-engine"
             BARISTA_HOSTAPD="${CMAKE_INSTALL_FULL_LIBEXECDIR}/barista/barista-hostapd"
@@ -255,10 +255,10 @@ if(BUILD_TESTING)
         add_test(NAME barista_windows_service_pipe COMMAND barista_service_pipe_test $<TARGET_FILE:barista-host>)
         add_test(NAME barista_windows_service_pipe_identity COMMAND barista_service_pipe_test $<TARGET_FILE:barista-host> --wrong-server)
         set_tests_properties(barista_windows_service_pipe barista_windows_service_pipe_identity PROPERTIES TIMEOUT 20)
-        add_executable(barista_app_hook_client_test windows/app_hook_client_test.cpp)
-        target_link_libraries(barista_app_hook_client_test PRIVATE barista_windows_host Qt6::Network advapi32)
-        add_test(NAME barista_windows_app_hook_client COMMAND barista_app_hook_client_test)
-        set_tests_properties(barista_windows_app_hook_client PROPERTIES TIMEOUT 15)
+        add_executable(barista_media_client_test windows/media_client_test.cpp)
+        target_link_libraries(barista_media_client_test PRIVATE barista_windows_host Qt6::Network advapi32)
+        add_test(NAME barista_windows_media_client COMMAND barista_media_client_test)
+        set_tests_properties(barista_windows_media_client PROPERTIES TIMEOUT 15)
     endif()
     add_executable(barista_desktop_audio_test gui/desktop_audio_test.cpp gui/desktop_audio.cpp)
     target_link_libraries(barista_desktop_audio_test PRIVATE barista_core Threads::Threads)
@@ -286,7 +286,7 @@ if(BUILD_TESTING)
         gui/cafe_icons.cpp gui/cafe_icons.h gui/ui_icons.cpp gui/ui_icons.h gui/cafe_theme.cpp gui/cafe_theme.h gui/pairing_pattern.h
         gui/control_client.cpp gui/control_client.h gui/update_checker.cpp gui/update_checker.h
         gui/desktop_streamer.cpp gui/desktop_streamer.h gui/desktop_audio.cpp gui/desktop_audio.h)
-    target_link_libraries(barista_window_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Multimedia barista_core drc_ipc)
+    target_link_libraries(barista_window_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Multimedia barista_core)
     add_executable(barista_amiibo_catalog_test gui/amiibo_catalog_test.cpp gui/amiibo_catalog.cpp gui/amiibo_catalog.h)
     target_link_libraries(barista_amiibo_catalog_test PRIVATE Qt6::Gui Qt6::Network)
     add_test(NAME barista_amiibo_catalog COMMAND barista_amiibo_catalog_test)
@@ -322,7 +322,7 @@ if(BUILD_TESTING)
             add_executable(barista_x11_${capture_variant}_test gui/x11_capture_test.cpp
                 gui/x11_capture.cpp gui/x11_capture.h gui/desktop_streamer.cpp gui/desktop_streamer.h gui/desktop_audio.cpp gui/desktop_audio.h)
             target_link_libraries(barista_x11_${capture_variant}_test PRIVATE Qt6::Widgets Qt6::Multimedia
-                drc_ipc PkgConfig::XCB_CAPTURE PkgConfig::PIPEWIRE)
+                barista_core Barista::engine PkgConfig::XCB_CAPTURE PkgConfig::PIPEWIRE)
             target_compile_definitions(barista_x11_${capture_variant}_test PRIVATE BARISTA_X11_CAPTURE=1 BARISTA_DESKTOP_AUDIO=1)
             if(capture_variant STREQUAL "legacy")
                 target_compile_definitions(barista_x11_${capture_variant}_test PRIVATE BARISTA_FORCE_LEGACY_CAPTURE=1)

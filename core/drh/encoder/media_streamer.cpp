@@ -9,7 +9,7 @@
 #include "video_packet_schedule.h"
 
 #include "drh/runtime_transport.h"
-#include "api/app_hook.h"
+#include <barista/engine.hpp>
 #include "drh/motion_calibration.h"
 
 #include <algorithm>
@@ -369,7 +369,7 @@ bool MediaStreamer::reencode_replay(std::istream& input, std::ostream& output, s
 
 bool MediaStreamer::start(std::string& error)
 {
-	// A send/scheduler failure leaves joinable workers and the AppHook
+	// A send/scheduler failure leaves joinable workers and the SDK
 	// server behind. Reap them before starting a fresh IDR session.
 	if (m_stop.load()) stop();
 	if (m_running.exchange(true))
@@ -382,7 +382,7 @@ bool MediaStreamer::start(std::string& error)
 		if (!m_black_frames || external_media || !m_path.empty())
 		{
 			m_running.store(false);
-			error = "DRCD_REAL_REPLAY requires --black without AppHook/file input";
+			error = "DRCD_REAL_REPLAY requires --black without app or file input";
 			return false;
 		}
 		try
@@ -468,11 +468,7 @@ bool MediaStreamer::start(std::string& error)
 	m_audio_packets.store(0);
 	if (external_media)
 	{
-#ifdef __linux__
-		m_bridge = std::make_unique<barista::api::AppHook>(m_transport);
-#else
-		m_bridge = std::make_unique<barista::api::AppHook>(true);
-#endif
+		m_bridge = std::make_unique<barista::Engine>(m_transport);
 		// The desktop service supplies a fixed-size surface, not a competing
 		// media client. Keep Qt/image decoding outside the streaming engine.
 		if (const char* idle_path = std::getenv("BARISTA_IDLE_I420"))
@@ -492,7 +488,7 @@ bool MediaStreamer::start(std::string& error)
 			m_bridge.reset(); m_encoder.reset(); m_running.store(false);
 			return false;
 		}
-		m_transport.report_status("MUG AppHook listening at " + std::string(media_socket));
+		m_transport.report_status("libbarista listening at " + std::string(media_socket));
 	}
 	const char* generated = std::getenv("DRCD_GENERATED_AV");
 	m_generated_pattern = m_black_frames && generated && std::strcmp(generated, "1") == 0;
@@ -701,7 +697,6 @@ void MediaStreamer::video_loop()
 	uint16_t sequence = 0;
 	uint64_t frame_number = 0;
 	uint64_t last_idr_frame = 0;
-	auto next_status = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 	bool initialized = false;
 	bool force_idr = true;
 	bool artifact_dumped = false;
@@ -724,12 +719,17 @@ void MediaStreamer::video_loop()
 	uint64_t interval_over_budget = 0;
 	uint64_t interval_resync_events = 0;
 	uint64_t interval_coalesced_events = 0;
+	uint64_t interval_resume_samples = 0;
+	uint64_t interval_sample_us = 0;
+	std::atomic_uint64_t interval_sent{}, interval_dropped{}, interval_late{};
+	std::atomic_uint64_t interval_late_tail{}, interval_long_frame{};
 	const char* profile_option = std::getenv("DRCD_PROFILE_IDR");
 	const bool profile_idr = profile_option && std::strcmp(profile_option, "1") == 0;
 	IdrProfile idr_profile;
 	// Covers IDR encoding/delivery, the empty slot, and the first resumed P.
 	// This is a host lifecycle, not a claim about the pad's internal state.
 	std::mutex recovery_mutex;
+	VideoResyncPhases resync_phases(m_transport.stats().video_resync_requests);
 	bool recovering = true;
 	uint64_t recovery_generation = 0;
 	const bool send_time_video = DefaultEnabled("DRCD_SEND_TIME_VIDEO");
@@ -737,15 +737,23 @@ void MediaStreamer::video_loop()
 	const bool chunk_pacing = DefaultEnabled("DRCD_CHUNK_PACING");
 	const char* all_idr_option = std::getenv("DRCD_ALL_IDR");
 	const bool all_idr = all_idr_option && std::strcmp(all_idr_option, "1") == 0;
+	// Diagnostic control for measuring a clean link's cadence. Explicit
+	// recovery, source transitions and the format-only gap remain mandatory.
+	const bool periodic_idr = DefaultEnabled("DRCD_PERIODIC_IDR");
+	const bool sample_after_gap = m_bridge && !all_idr && DefaultEnabled("DRCD_SAMPLE_AFTER_GAP");
 	m_transport.report_status(all_idr
 		? "Video experiment: every frame independently encoded as IDR; increased encode/radio load expected"
-		: "Video reference chain experiment: IDR after 60 frames without one; requested recovery remains immediate");
+		: periodic_idr ? "Video reference chain experiment: IDR after 60 frames without one; requested recovery remains immediate"
+		: "Video cadence test: no periodic IDR; requested recovery remains immediate");
 	m_transport.report_status(chunk_pacing
 		? "Video pacing: 0/3/6/9/11ms chunk starts; multi-packet IDR/P chunks spread through 2.5/5/7.5/10/13ms"
 		: "Video chunk pacing disabled: whole-frame burst");
 	if (chunk_pacing)
 		m_transport.report_status("Video chunk deadlines: fixed to the published format slot; late first packets do not shift later chunks");
 	m_transport.report_status("Video recovery experiment: IDR / format-only slot / P; reopen requests at resumed P start; DRCD_IDR_PAUSE retired");
+	if (m_bridge && !all_idr)
+		m_transport.report_status(sample_after_gap ? "Video source: sample after the published recovery gap"
+			: "Video source: sample immediately after IDR submission");
 	m_transport.report_status(recovery_init
 		? "Video recovery experiment: init bit on every IDR packet"
 		: "Video recovery: baseline init bit on first session frame only");
@@ -771,6 +779,8 @@ void MediaStreamer::video_loop()
 	m_transport.report_status("Video motion search setting: integer-pixel luma motion; fractional search disabled, preset 5 retained");
 	m_transport.report_status("Video recovery: requested IDRs; cyclic intra-refresh is not implemented");
 	SerialVideoSender sender;
+	auto last_status = std::chrono::steady_clock::now();
+	auto next_status = last_status + std::chrono::seconds(5);
 	FormatSlotScheduler formats(m_stop, [&](std::optional<uint32_t> legacy) -> std::optional<uint32_t> {
 		const uint32_t stamp = legacy ? *legacy : FormatVideoTimestamp(m_transport.timestamp_us());
 		const auto packet = BuildVideoFormatPacket(stamp);
@@ -790,17 +800,23 @@ void MediaStreamer::video_loop()
 	m_transport.report_status("Video pipeline: independent serial sender; at most one next frame encoding");
 	while (!m_stop.load() && (m_black_frames || m_bridge || ReadExact(pipe, frame)))
 	{
+		const bool after_idr = m_bridge && frame_number == last_idr_frame + 1;
+		std::chrono::steady_clock::time_point sample_started;
 		if (m_bridge)
 		{
+			// The next slot is format-only anyway. Give the live source that
+			// extra tick to advance, then use the usual one-slot encode budget.
+			if (after_idr && sample_after_gap && !formats.WaitForRecoveryGap()) break;
 			const bool connected = m_bridge->connected();
 			if (connected != external_connected)
 			{
 				external_connected = connected;
 				const auto app = m_bridge->connected_app();
 				const std::string desc = app.name.empty() ? "" : (": " + app.name + " (PID " + std::to_string(app.pid) + ")");
-				m_transport.report_status(connected ? ("MUG AppHook client connected" + desc) : "MUG AppHook client disconnected");
+				m_transport.report_status(connected ? ("libbarista client connected" + desc) : "libbarista client disconnected");
 			}
 			bool active = false;
+			if (after_idr) sample_started = std::chrono::steady_clock::now();
 			m_bridge->read_video(frame, active);
 			const uint64_t current_idle_rev = m_bridge->idle_revision();
 			if (active != external_active || current_idle_rev != external_idle_revision)
@@ -808,7 +824,7 @@ void MediaStreamer::video_loop()
 				force_idr = true;
 				external_active = active;
 				external_idle_revision = current_idle_rev;
-				m_transport.report_status(active ? "AppHook source: active" : "AppHook source: idle");
+				m_transport.report_status(active ? "libbarista source: active" : "libbarista source: idle");
 			}
 		}
 		if (m_generated_pattern)
@@ -833,7 +849,7 @@ void MediaStreamer::video_loop()
 			interval_resync_events += resync_requested;
 			const bool coalesced = resync_requested && recovering;
 			interval_coalesced_events += coalesced;
-			force_idr = request_keyframe.exchange(false) || all_idr || frame_number - last_idr_frame >= 60 ||
+			force_idr = request_keyframe.exchange(false) || all_idr || (periodic_idr && frame_number - last_idr_frame >= 60) ||
 				(resync_requested && !coalesced) || force_idr;
 			if (force_idr) { recovering = true; ++recovery_generation; }
 			frame_recovery_generation = recovery_generation;
@@ -913,6 +929,12 @@ void MediaStreamer::video_loop()
 		if (!formats.Reserve(idr, send_time_video ? std::nullopt : std::optional(timestamp), slot))
 			break;
 		if (m_stop.load()) break;
+		if (after_idr && !idr)
+		{
+			++interval_resume_samples;
+			interval_sample_us += std::chrono::duration_cast<std::chrono::microseconds>(
+				slot.published - sample_started).count();
+		}
 		const auto frame_deadline = slot.published +
 			(send_time_video ? kFormatVideoLead : std::chrono::microseconds(0));
 		timestamp = slot.timestamp;
@@ -928,23 +950,29 @@ void MediaStreamer::video_loop()
 		const auto frame_send_started = std::chrono::steady_clock::now();
 		const auto late_us = std::chrono::duration_cast<std::chrono::microseconds>(
 			frame_send_started - frame_deadline).count();
+		if (late_us >= 1000) ++interval_late;
 		if (late_us >= 1000 && (++late_video_starts <= 3 || late_video_starts % 120 == 0))
 			m_transport.report_status("Video start late by " + std::to_string(late_us) +
 				"us; shared format/video timestamp preserved; late_starts=" + std::to_string(late_video_starts));
-		if (!idr)
+		// The producer can already have encoded a dependent frame when
+		// the preceding send fails. Only a complete IDR restores the chain.
+		if (!idr && awaiting_keyframe)
 		{
-			// The producer can already have encoded a dependent frame when
-			// the preceding send fails. Only a complete IDR restores the chain.
-			if (awaiting_keyframe) return;
+			++interval_dropped;
+			return;
+		}
+		{
 			std::lock_guard lock(recovery_mutex);
 			// Clear requests from the settling IDR/gap before the resumed P
 			// starts. Requests during this P may describe a new failure.
 			// An older P cannot reopen a newer recovery generation.
-			if (recovering && frame_recovery_generation == recovery_generation)
+			const bool resumed = !idr && recovering && frame_recovery_generation == recovery_generation;
+			if (resumed)
 			{
 				m_transport.consume_video_resync_event();
 				recovering = false;
 			}
+			resync_phases.StartFrame(idr, resumed, m_transport.stats().video_resync_requests);
 		}
 		for (size_t packet_index = 0; packet_index < frame_packets.size(); ++packet_index)
 		{
@@ -971,6 +999,7 @@ void MediaStreamer::video_loop()
 				{
 					awaiting_keyframe = true;
 					request_keyframe.store(true);
+					++interval_dropped;
 					if (++backpressure_drops <= 3 || backpressure_drops % 120 == 0)
 						m_transport.report_status("Video send backpressure: dropped incomplete frame; requesting IDR; drops=" +
 							std::to_string(backpressure_drops));
@@ -980,6 +1009,16 @@ void MediaStreamer::video_loop()
 				if (m_stop.load()) return;
 			}
 		}
+		const auto completed = std::chrono::steady_clock::now();
+		if (chunk_pacing && !packet_offsets.empty() &&
+			completed >= frame_deadline + packet_offsets.back() + std::chrono::milliseconds(1))
+			++interval_late_tail;
+		// The next format may be sent before this frame's final packet. This
+		// measures the host send window, not reception or decoding at the pad.
+		if (completed >= frame_deadline + FormatSlotScheduler::Period -
+			(send_time_video ? kFormatVideoLead : std::chrono::microseconds(0)))
+			++interval_long_frame;
+		++interval_sent;
 		if (idr) awaiting_keyframe = false;
 		if (dump_frame)
 		{
@@ -1042,8 +1081,29 @@ void MediaStreamer::video_loop()
 		initialized = true;
 		force_idr = force_idr && !idr;
 		++frame_number;
-		if (std::chrono::steady_clock::now() >= next_status)
+		const auto now = std::chrono::steady_clock::now();
+		if (now >= next_status)
 		{
+			const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(now - last_status).count();
+			last_status = now;
+			const auto slots = formats.TakeCounts();
+			VideoResyncPhases::Counts requests;
+			{
+				std::lock_guard lock(recovery_mutex);
+				requests = resync_phases.TakeCounts();
+			}
+			std::ostringstream pacing;
+			pacing << " interval_us=" << elapsed_us << " video_slots=" << slots.video
+				<< " gap_slots=" << slots.gaps << " empty_slots=" << slots.empty
+				<< " blocked_formats=" << slots.blocked << " skipped_ticks=" << slots.skipped
+				<< " clock_steps=" << slots.clockSteps << " max_clock_step_us=" << slots.maxClockStepUs
+				<< " late_tails=" << interval_late_tail.exchange(0) << " crossed_period=" << interval_long_frame.exchange(0)
+				<< " sent_frames=" << interval_sent.exchange(0) << " dropped_frames=" << interval_dropped.exchange(0)
+				<< " late_starts=" << interval_late.exchange(0)
+				<< " resync_settling=" << requests.settling << " resync_resumed=" << requests.resumed
+				<< " resync_other=" << requests.other << " resume_samples=" << interval_resume_samples
+				<< " resume_sample_avg_us=" << interval_sample_us / std::max<uint64_t>(1, interval_resume_samples);
+			interval_resume_samples = interval_sample_us = 0;
 			m_transport.report_status("Video encode timing: frames=" + std::to_string(interval_encoded_frames) +
 				" qp=" + std::to_string(encoder_options.gamepadQp) +
 				" avg_us=" + std::to_string(interval_encode_us / std::max<uint64_t>(1, interval_encoded_frames)) +
@@ -1072,7 +1132,7 @@ void MediaStreamer::video_loop()
 				" command_timeouts=" + std::to_string(stats.command_timeouts) +
 				" pad_streaming=" + (stats.waiting_for_streaming ? "waiting" : "active") +
 				" errors=" + std::to_string(stats.send_errors) +
-				" resync=" + std::to_string(stats.video_resync_requests));
+				" resync=" + std::to_string(stats.video_resync_requests) + pacing.str());
 			next_status += std::chrono::seconds(5);
 		}
 	}
@@ -1090,7 +1150,7 @@ void MediaStreamer::input_loop()
 {
     uint64_t keyboard_connection = 0;
 	// Input must not wait for the next encoded frame (IDRs can take >60ms).
-	m_transport.report_status("AppHook input forwarding: independent 1ms worker");
+	m_transport.report_status("libbarista input forwarding: independent 1ms worker");
 	while (!m_stop.load())
 	{
         if (m_home_menu_enabled)

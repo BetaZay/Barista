@@ -12,7 +12,7 @@
 #include <memory>
 #include <optional>
 #include "api/types.h"
-#include "api/app_hook.h"
+#include <barista/barista.hpp>
 #include "uinput_output.h"
 
 class Service : public QObject, protected QDBusContext {
@@ -83,7 +83,7 @@ private:
     int m_battery = 0;
     barista::api::NfcScanStatus m_nfc;
     bool m_nfcWriteSupported = false;
-    std::unique_ptr<barista::api::AppHook> m_input;
+    std::unique_ptr<barista::GamePad> m_input;
     barista::UinputOutput m_controller;
     barista::ControllerState m_desktopState{};
     std::chrono::steady_clock::time_point m_desktopReceived{};

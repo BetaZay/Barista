@@ -16,6 +16,16 @@ Barista has two build layers:
 
 ## Prerequisites
 
+This local branch uses **libbarista 0.3**. Keep the matching SDK checkout beside
+the application checkout (`Barista/` and `libbarista/`), or configure with
+`-DLIBBARISTA_SOURCE_DIR=/absolute/path/to/libbarista`. The source build links
+the SDK statically. The Linux SDK also supplies the media server. CMake can
+use an installed 0.3 package when no checkout is present.
+
+The public 0.2 SDK does not contain the standalone server. For this local
+development version, keep both checkouts together when copying the project.
+The build does not download or publish the SDK.
+
 Install a C++20 compiler, CMake 3.20 or newer, Ninja, Git, Python 3, Qt 6 Core/
 Widgets/Network/DBus/Svg/Multimedia development packages (Qt 6.4 or newer),
 OpenSSL development headers, FreeType development headers for the GamePad UI,

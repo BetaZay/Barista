@@ -1547,3 +1547,99 @@ visible tears or end-to-end latency. Timing samples are in
 `build-win-offline/guest/typing/typing-timing.log`. The Cemu test source
 and outcome are in its local `build/keyboard-live.cpp` and
 `build/typing-live-result.log`.
+
+## December 13, 2026 — Sampling the live source at the recovery gap
+
+**Physical comparison pending.** The four December 11 guest intervals above
+had 290, 289, 289 and 284 encode attempts, including 10, 11, 10 and 16 IDRs.
+Adding one mandatory format-only tick per IDR gives 300, 300, 299 and 300
+ticks, consistent with the 60,000/1,001 Hz clock over five seconds. Even
+with only the periodic IDR every 60 pictures, 60 pictures in 61 ticks
+allow about 58.96 pictures/s. The old counters cannot establish how many
+frames reached the screen. All six recorded console recoveries used
+33,367 µs between the IDR and resumed P timestamps.
+
+Previously the producer could sample the first P immediately after submitting
+the IDR, two ticks before the P format. A live source now gets the intervening
+tick to advance. The producer waits for successful publication of the gap
+before reading the latest frame, leaving the normal one-tick encode budget.
+This could cost an extra tick if the next encode or redraw runs long.
+The 5 ms format lead, kernel receive clock, packet spacing, 1,694-byte
+payloads, preset 5, zero motion, Linux QP32 and Windows guest QP28 stay
+unchanged. A request during the resumed P remains immediately eligible.
+
+The `Media UDP` line adds interval counts after the cumulative `resync` field.
+
+- Divide `video_slots + gap_slots + empty_slots` by `interval_us` in seconds
+  for accepted formats per second. Empty slots had no video reservation.
+  `blocked_formats` counts refused sends and `skipped_ticks` counts deadlines
+  already expired when the clock restarted after a stall.
+- `sent_frames` counts complete frames accepted by the local socket.
+  `dropped_frames` includes partial sends abandoned under backpressure
+  and dependent frames suppressed until a keyframe. `late_starts` counts
+  starts at least 1 ms late. An in-flight frame can cross a sample boundary.
+- `resync_settling`, `resync_resumed` and `resync_other` count raw requests
+  between video send starts following an IDR, the first resumed P and
+  other frames respectively. Each window ends at the next send start.
+  Several requests can produce one encoder event. Arrival time alone
+  cannot distinguish repeated requests from a new decoder failure.
+- `resume_sample_avg_us` averages the time from beginning the live source
+  read until publishing the resumed P format over `resume_samples` frames.
+  The expected reduction is about 16.7 ms when the source advances.
+  Capture age, radio delivery and display latency require separate checks.
+
+The format scheduler regression checks the source revision at the gap,
+the next P slot, elapsed time, backpressure retries, skipped deadlines
+and request attribution across intervals. Before deployment save the
+working engine and run both test suites. Compare the same idle, keyboard
+and moving scenes with the default and with `DRCD_SAMPLE_AFTER_GAP=0`
+in the engine environment. The latter restores immediate sampling after
+the IDR. Compare on-screen responsiveness and corruption alongside the
+counters, and revert if additional empty slots or visual regressions appear.
+
+## December 13, 2026 — Nano idle and motion comparison
+
+The installed Windows service reported guest version 0.2.103, QP28, a
+TP-Link 2357:011e and a physical GamePad paired on the saved US configuration.
+The first run with HTButtonTester showed 289–291 pictures per five seconds.
+The GamePad displayed the tester and the user confirmed input. After Cemu
+closed, requests persisted on the Barista logo. Without any app connected
+the stream later entered a sustained recovery cycle.
+
+| Five-second sample | Encodes | IDRs | Change in pad requests |
+| --- | ---: | ---: | ---: |
+| Logo, no client | 225 | 75 | 225 |
+| Stationary bar, libbarista client | 225 | 75 | 225 |
+| Moving bar, temporary recovery | 291 | 8 | 12 |
+| Moving bar, relapse | 224 | 75 | 224 |
+| Moving bar after a session restart | 289–292 | 8–11 | 12–17 |
+
+The SDK sent 1,559 stationary frames without replacements in 26 seconds.
+The restarted session sent all 2,758 moving frames in 46 seconds, with no
+replacements. The user reported stutter and tearing before and after the
+restart. No sampled interval recorded an encode over budget, a local send
+error or a command timeout. UDP send success cannot establish reception at
+the pad. The pattern also occurred without an app, ruling out a dependency
+on Cemu, its graphics backend or app frame replacement.
+
+About 300 format ticks fit in five seconds. With one format-only tick
+after each IDR, 75 IDRs leave 225 pictures, or 45 fps. The raw counter
+counts GamePad requests, including repeats. The encoder consumes a pending
+flag and can coalesce multiple requests during an ongoing recovery.
+The initiating failure is still unknown.
+
+The updated engine adds four more timing fields to the same diagnostics.
+`clock_steps` counts changes in the media timestamp that differ from the
+host publication interval by at least 1 ms. `max_clock_step_us` reports the
+largest difference. `late_tails` counts final sends at least 1 ms behind their
+scheduled offset. `crossed_period` counts frames finishing more than one
+nominal format period after their own format. Multi-packet tails can cross
+that boundary by design. These are measurements on the sending side.
+
+With `DRCD_PERIODIC_IDR=0` the clean Linux test measured 59.94 pictures/s
+after startup. This switch removes only scheduled refreshes. A separate
+request-injection test checks immediate recovery with this setting.
+The default remains one refresh after 60 pictures without a keyframe.
+Keep it enabled for normal use while the physical trigger is unresolved.
+The physical runs above used the installed engine and do not validate
+the new timing changes or the diagnostic switch.

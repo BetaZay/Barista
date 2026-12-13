@@ -1,14 +1,24 @@
-#include "api/app_hook.h"
+#include <barista/barista.hpp>
+#include <vector>
 
 #include <algorithm>
 #include <array>
 #include <iostream>
 #include <stdexcept>
 
-using namespace barista::api;
+
 
 namespace
 {
+constexpr unsigned Width = 864, Height = 480, FrameBytes = BARISTA_I420_BYTES;
+std::vector<uint8_t> convert(const std::vector<uint8_t>& rgb, unsigned width, unsigned height)
+{
+    std::vector<uint8_t> out(FrameBytes);
+    if (barista::GamePad::ConvertI420({BARISTA_RGB24, width, height, rgb.data(), rgb.size(), 0},
+                                     out.data(), out.size()) != BARISTA_OK)
+        throw std::runtime_error("RGB conversion");
+    return out;
+}
 using Rgb = std::array<uint8_t, 3>;
 constexpr std::array<Rgb, 4> colors{{{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}}};
 constexpr std::array<uint8_t, 4> luma{82, 144, 41, 235};
@@ -31,7 +41,7 @@ try
 {
     constexpr size_t visibleWidth = 854;
     constexpr size_t yBytes = Width * Height;
-    auto native = AppHook::rgb_to_i420(stripedFrame(visibleWidth, Height), visibleWidth, Height);
+    auto native = convert(stripedFrame(visibleWidth, Height), visibleWidth, Height);
     if (native.size() != FrameBytes) throw std::runtime_error("native frame size");
     for (size_t y = 0; y < Height; ++y)
         for (size_t x = 0; x < Width; ++x)
@@ -49,14 +59,14 @@ try
             throw std::runtime_error("right chroma padding");
 
     // A caller supplying the full coded surface owns its padding.
-    const auto coded = AppHook::rgb_to_i420(stripedFrame(Width, Height), Width, Height);
+    const auto coded = convert(stripedFrame(Width, Height), Width, Height);
     if (coded.size() != FrameBytes) throw std::runtime_error("coded frame size");
     for (size_t x = visibleWidth; x < Width; ++x)
         if (coded[x] != luma[x % colors.size()]) throw std::runtime_error("caller's coded columns changed");
     if (coded[yBytes + visibleWidth / 2] != 184 || coded[yBytes * 5 / 4 + visibleWidth / 2] != 119)
         throw std::runtime_error("caller's coded chroma changed");
     // Other input sizes retain nearest-neighbor scaling to the full coded width.
-    const auto scaled = AppHook::rgb_to_i420(stripedFrame(visibleWidth, 1), visibleWidth, 1);
+    const auto scaled = convert(stripedFrame(visibleWidth, 1), visibleWidth, 1);
     if (scaled.size() != FrameBytes) throw std::runtime_error("scaled frame size");
     for (size_t x = 0; x < Width; ++x)
         if (scaled[x] != luma[(x * visibleWidth / Width) % colors.size()])

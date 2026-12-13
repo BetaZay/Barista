@@ -50,7 +50,7 @@ bool GuestSession::close(int, QString*)
     }
     return cleanShutdown;
 }
-QJsonObject GuestSession::appHook(quint32) { return {}; }
+QJsonObject GuestSession::mediaSession(quint32) { return {}; }
 GuestReply GuestSession::call(QJsonObject request, QJsonValue& result, QString& error)
 {
     const QString method = request["method"].toString();
@@ -109,6 +109,11 @@ int main(int argc, char** argv)
     next = Query::Good;
     const auto status = backend.dispatch(owner,0,"GetStatus",{})["result"].toObject();
     if (!status["running"].toBool() || status["windowsSessionId"].toString() != session) return 1;
+    for (const auto* method : {"GetMediaSession", "GetAppHook"})
+    {
+        if (!backend.dispatch(owner, 0, method, {})["ok"].toBool() ||
+            backend.dispatch(other, 0, method, {})["ok"].toBool()) return 1;
+    }
     const QString before(1080, 'a'), after(1080, 'b');
     const auto write = [&](const QString& sid, const QString& id, QJsonValue generation, const QString& pages) {
         return backend.dispatch(sid, 0, "WriteNfc", {id, generation, before, pages})["ok"].toBool();

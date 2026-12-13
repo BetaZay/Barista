@@ -80,7 +80,7 @@ class Preparation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.prepare(capture(), seconds)
 
-    def test_replay_command_clears_apphook_and_bounds_engine(self):
+    def test_replay_command_clears_sdk_and_bounds_engine(self):
         command = runner.engine_command('original', Path('/tmp/source.drcrep'), Path('/tmp/control'), 60)
         self.assertIn('420s', command)
         self.assertIn('--kill-after=15s', command)

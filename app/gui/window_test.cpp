@@ -1,6 +1,9 @@
 #include "window.h"
 #include "amiibo_catalog.h"
 #include "desktop_streamer.h"
+#ifdef BARISTA_DESKTOP_CLIENT
+#include "api/controller_input.h"
+#endif
 #include "desktop_backend.h"
 #include "cafe_icons.h"
 #include "ui_icons.h"
@@ -57,6 +60,26 @@ int main(int argc, char** argv)
         Check(!DesktopUsesPortal("xcb", "x11"), "native X11 uses direct capture");
         Check(!DesktopUsesPortal("xcb", ""), "X11 without session metadata uses direct capture");
         Check(!DesktopUsesPortal("offscreen", "wayland"), "offscreen tests never open the live portal");
+#ifdef BARISTA_DESKTOP_CLIENT
+        barista_input input{};
+        input.raw[1] = 0x34;
+        input.raw[2] = 0x80;
+        input.acceleration_g[0] = -0.25f;
+        input.gyro_dps[1] = 42.0f;
+        auto bytes = barista::api::EncodeControllerInput(input);
+        barista::GamePadMotion motion;
+        Check(bytes.size() == 152 && bytes[2] == 0x80 && bytes[130] == 0x80 && bytes[131] == 0xbe &&
+              bytes[146] == 0x28 && bytes[147] == 0x42, "mirroring keeps the existing D-Bus input layout");
+        Check(barista::api::DecodeControllerInput(bytes, motion) && motion.sequence == 0x34 &&
+              motion.accelerationG[0] == -0.25f && motion.angularVelocityDegreesPerSecond[1] == 42.0f,
+              "mirroring preserves calibrated motion");
+        bytes[147] = 0x7f;
+        Check(barista::api::DecodeControllerInput(bytes, motion) && motion.accelerationG[0] == 0.0f &&
+              motion.angularVelocityDegreesPerSecond[1] == 0.0f, "invalid calibration falls back to raw input");
+        Check(barista::api::DecodeControllerInput(input.raw, motion) && motion.sequence == 0x34 &&
+              !barista::api::DecodeControllerInput(std::span(bytes).first(151), motion),
+              "accept raw reports and reject truncated motion data");
+#endif
         Window window(true); window.show();
         QApplication::processEvents();
         auto screenshot = [&](const QString& name) {
