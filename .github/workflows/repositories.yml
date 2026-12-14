@@ -45,6 +45,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
+      WINDOWS_PAGES_ARTIFACT: github-pages-windows-${{ github.run_attempt }}
       RELEASE_VERSION: ${{ inputs.version || '' }}
       RELEASE_SOURCE: ${{ inputs.source || '' }}
       PROMOTE_VERSION: ${{ inputs.promote || '' }}
@@ -84,13 +86,16 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         id: upload-pages
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: site
       - name: Wait for the Pages artifact
         env:
           ARTIFACT_ID: ${{ steps.upload-pages.outputs.artifact_id }}
-        run: bash .github/scripts/wait-for-pages-artifact.sh github-pages "$ARTIFACT_ID"
+        run: bash .github/scripts/wait-for-pages-artifact.sh "$PAGES_ARTIFACT" "$ARTIFACT_ID"
       - uses: actions/deploy-pages@v4
         id: deploy
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
       - name: Finalize publication and clean up releases
         run: python3 .github/scripts/repositories.py finalize
       - name: Complete approved Windows promotions
@@ -107,17 +112,17 @@ jobs:
         id: upload-windows-pages
         if: steps.windows-notice.outputs.changed == 'true'
         with:
-          name: github-pages-windows
+          name: ${{ env.WINDOWS_PAGES_ARTIFACT }}
           path: site
       - name: Wait for the refreshed Windows notice artifact
         if: steps.windows-notice.outputs.changed == 'true'
         env:
           ARTIFACT_ID: ${{ steps.upload-windows-pages.outputs.artifact_id }}
-        run: bash .github/scripts/wait-for-pages-artifact.sh github-pages-windows "$ARTIFACT_ID"
+        run: bash .github/scripts/wait-for-pages-artifact.sh "$WINDOWS_PAGES_ARTIFACT" "$ARTIFACT_ID"
       - uses: actions/deploy-pages@v4
         if: steps.windows-notice.outputs.changed == 'true'
         with:
-          artifact_name: github-pages-windows
+          artifact_name: ${{ env.WINDOWS_PAGES_ARTIFACT }}
       - name: Remove signing material
         if: always()
         run: |

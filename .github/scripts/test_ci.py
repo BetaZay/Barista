@@ -172,6 +172,26 @@ class RequiredCheckTests(unittest.TestCase):
         self.assertEqual(self.workflow.count("name: windows-provision"), 1)
 
 
+class PagesArtifactTests(unittest.TestCase):
+    def test_each_deployment_uses_its_own_current_attempt_artifact(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/repositories.yml").read_text()
+        self.assertEqual(workflow.count("uses: actions/deploy-pages@v4"), 2)
+        for var, prefix, upload in (
+            ("PAGES_ARTIFACT", "github-pages", "upload-pages"),
+            ("WINDOWS_PAGES_ARTIFACT", "github-pages-windows", "upload-windows-pages"),
+        ):
+            with self.subTest(artifact=var):
+                self.assertIn(f"      {var}: {prefix}-${{{{ github.run_attempt }}}}", workflow)
+                steps = workflow.split(f"        id: {upload}\n", 1)[1]
+                steps = steps.split("      - uses: actions/deploy-pages@v4\n", 1)
+                expression = f"${{{{ env.{var} }}}}"
+                self.assertIn(f"          name: {expression}\n", steps[0])
+                self.assertIn(f"steps.{upload}.outputs.artifact_id", steps[0])
+                self.assertIn(f'wait-for-pages-artifact.sh "${var}" "$ARTIFACT_ID"', steps[0])
+                self.assertIn(f"          artifact_name: {expression}\n", steps[1].split("      - ", 1)[0])
+
+
 class DocumentationTests(unittest.TestCase):
     def test_local_links_images_and_external_urls(self):
         with tempfile.TemporaryDirectory() as directory:

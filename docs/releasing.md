@@ -155,6 +155,13 @@ upload may be recreated because it has never been published. Enable suitable
 GitHub tag protections for `build-*` and `v*` without blocking the publisher's
 release creation and retention cleanup.
 
+Pages artifacts use separate names for each run attempt and each deployment
+payload. After an archive has been signed and published, a fresh **Package
+repositories** run on `main` with both promotion fields blank can refresh Pages
+without rebuilding. Check for existing promotion intents first: a refresh can
+complete a previously approved promotion. A successful archive upload alone
+does not mean the live package indexes and update feeds have refreshed.
+
 Stable promotion selects an existing signed archive and deploys its exact bytes.
 Before deployment an immutable `stable-intent-major.minor.build` release records
 the approved promotion. Only after Pages reports success is `vmajor.minor.build`
