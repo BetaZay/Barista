@@ -20,7 +20,8 @@ inline constexpr bool IsKnownDiagnosticCode(std::string_view code)
         "SYSTEM_PREPARATION_SUCCEEDED", "SYSTEM_PREPARATION_FAILED",
         "SESSION_BUSY", "INVALID_REQUEST", "ENGINE_START_FAILED", "ENGINE_EXITED",
         "ADAPTER_UNSUPPORTED", "ADAPTER_INSPECTION_FAILED", "ADAPTER_READY", "NETWORK_SUBNET_CONFLICT",
-        "AP_START_FAILED", "AP_REGULATORY_BLOCKED", "PAIRING_CYCLE_STARTED", "PAIRING_READY",
+        "IWD_HANDOFF_FAILED", "IWD_RESTORE_FAILED", "AP_START_FAILED", "AP_STOPPED_EXTERNALLY",
+        "AP_REGULATORY_BLOCKED", "PAIRING_CYCLE_STARTED", "PAIRING_READY",
         "PAIRING_RADIO_READY", "PAIRING_TIMEOUT", "PAIRING_SUCCEEDED",
         "GAMEPAD_SEARCH_STARTED", "GAMEPAD_ASSOCIATED", "GAMEPAD_CONNECTED",
         "GAMEPAD_DISCONNECTED", "RUNTIME_READY", "PROTOCOL_START_FAILED",
@@ -61,8 +62,17 @@ inline constexpr DiagnosticAdvice AdviceForDiagnostic(std::string_view code)
     if (code == "NETWORK_SUBNET_CONFLICT")
         return {"Another network overlaps the GamePad subnet (192.168.1.0/24).",
             "You can continue. If the GamePad or other devices become unreachable, disconnect the overlapping network or VPN and try again."};
+    if (code == "IWD_HANDOFF_FAILED")
+        return {"Barista could not reserve the Wi-Fi adapter managed by iwd.",
+            "Disconnect this adapter from its Wi-Fi network, leave Wi-Fi enabled and retry, or select another adapter."};
+    if (code == "IWD_RESTORE_FAILED")
+        return {"Barista could not restore the Wi-Fi adapter for iwd after the session.",
+            "Check that the adapter is available and reconnect to Wi-Fi. If the adapter is missing, reconnect it or restart your computer."};
     if (code == "AP_START_FAILED")
         return {"The GamePad Wi-Fi network could not be started.", "Stop programs using this adapter, reconnect it if necessary, and try again."};
+    if (code == "AP_STOPPED_EXTERNALLY")
+        return {"The system stopped the GamePad Wi-Fi network after it started.",
+            "Keep Wi-Fi enabled. Check whether iwd or another Wi-Fi service took control of this adapter, or select a different adapter."};
     if (code == "AP_REGULATORY_BLOCKED")
         return {"The system's wireless regulatory settings block every supported 5 GHz pairing channel.", "Configure the Wi-Fi regulatory domain for your actual two-letter country code, reconnect the adapter, and try again."};
     if (code == "PAIRING_CYCLE_STARTED")
@@ -115,7 +125,8 @@ inline constexpr std::string_view DiagnosticSeverity(std::string_view code)
     if (code == "SERVICE_UNAVAILABLE" || code == "AUTHORIZATION_DENIED" ||
         code == "ENGINE_START_FAILED" || code == "ENGINE_EXITED" ||
         code == "ADAPTER_UNSUPPORTED" || code == "ADAPTER_INSPECTION_FAILED" ||
-        code == "AP_START_FAILED" || code == "AP_REGULATORY_BLOCKED" ||
+        code == "IWD_HANDOFF_FAILED" || code == "IWD_RESTORE_FAILED" ||
+        code == "AP_START_FAILED" || code == "AP_STOPPED_EXTERNALLY" || code == "AP_REGULATORY_BLOCKED" ||
         code == "PROTOCOL_START_FAILED" ||
         code == "MEDIA_SEND_FAILED" || code == "CONTROLLER_UNAVAILABLE" ||
         code == "CONTROLLER_WRITE_FAILED" || code == "SYSTEM_PREPARATION_FAILED")
@@ -129,6 +140,8 @@ inline constexpr std::string_view DiagnosticSeverity(std::string_view code)
 
 inline std::string_view ClassifyDiagnosticMessage(std::string_view message)
 {
+    if (message == AdviceForDiagnostic("IWD_HANDOFF_FAILED").summary) return "IWD_HANDOFF_FAILED";
+    if (message == AdviceForDiagnostic("IWD_RESTORE_FAILED").summary) return "IWD_RESTORE_FAILED";
     if (message.find("regulatory domain") != std::string_view::npos &&
         message.find("no-IR") != std::string_view::npos)
         return "AP_REGULATORY_BLOCKED";
@@ -138,6 +151,8 @@ inline std::string_view ClassifyDiagnosticMessage(std::string_view message)
         message.find("determine wireless PHY") != std::string_view::npos ||
         message.find("inspect capabilities") != std::string_view::npos)
         return "ADAPTER_INSPECTION_FAILED";
+    if (message.find("AP was stopped externally") != std::string_view::npos)
+        return "AP_STOPPED_EXTERNALLY";
     if (message.find("hostapd") != std::string_view::npos ||
         message.find("AP mode") != std::string_view::npos ||
         message.find("AP failed") != std::string_view::npos ||

@@ -13,6 +13,7 @@
 #include <optional>
 #include "api/types.h"
 #include <barista/barista.hpp>
+#include "iwd_handoff.h"
 #include "uinput_output.h"
 
 class Service : public QObject, protected QDBusContext {
@@ -64,10 +65,12 @@ private:
     void StartSupportRun(const QString& operation, const QString& mode = {});
     void RecordDiagnostic(const QString& code, const QString& component = "service", const QString& detail = {});
     void RecordEngineDetail(const QByteArray& raw);
+    void ReleaseWifi();
     void CloseSupportRun();
     QString BuildSupportReport() const;
     QStringList SupportLogFiles() const;
     void PruneSupportLogs();
+    barista::IwdHandoff m_iwd{QDBusConnection::systemBus()};
     QProcess m_worker;
     QLocalSocket m_statusSocket;
     QTimer m_poll, m_inputTimer, m_statusTimeout;

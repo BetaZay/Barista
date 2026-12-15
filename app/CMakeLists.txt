@@ -70,6 +70,9 @@ qt_add_resources(barista interface_fonts PREFIX "/barista/fonts" BASE "${CMAKE_C
     FILES ${BARISTA_INTERFACE_FONTS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 REQUIRED COMPONENTS DBus)
+    if(BUILD_TESTING)
+        find_program(BARISTA_DBUS_RUN_SESSION dbus-run-session REQUIRED)
+    endif()
     target_link_libraries(barista_cli PRIVATE Qt6::DBus)
     target_compile_definitions(barista_cli PRIVATE BARISTA_LINUX_CONTROL=1)
     find_package(PkgConfig REQUIRED)
@@ -81,6 +84,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(barista PRIVATE Qt6::DBus)
     target_compile_definitions(barista PRIVATE BARISTA_LINUX_CONTROL=1)
     if(BARISTA_BUILD_ENGINE)
+        pkg_check_modules(BARISTA_NL REQUIRED IMPORTED_TARGET libnl-genl-3.0)
         find_program(BARISTA_PKCHECK pkcheck REQUIRED)
         find_program(BARISTA_PKEXEC pkexec REQUIRED)
         find_program(BARISTA_MODPROBE modprobe REQUIRED)
@@ -94,6 +98,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         file(REAL_PATH "${BARISTA_MODPROBE_DIR}" BARISTA_MODPROBE_DIR)
         get_filename_component(BARISTA_MODPROBE_NAME "${BARISTA_MODPROBE}" NAME)
         add_executable(barista-service service/main.cpp service/service.cpp service/service.h
+            service/iwd_handoff.cpp service/iwd_handoff.h
+            service/session_interface.cpp service/session_interface.h
             service/log_sanitizer.cpp service/log_sanitizer.h
             branding/idle_screen.cpp
             service/uinput_output.cpp service/uinput_output.h)
@@ -101,6 +107,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
         if(BUILD_TESTING)
             find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            add_executable(barista_iwd_handoff_test service/iwd_handoff_test.cpp service/iwd_handoff.cpp)
+            target_link_libraries(barista_iwd_handoff_test PRIVATE Qt6::Core Qt6::DBus)
+            add_test(NAME barista_iwd_handoff COMMAND ${BARISTA_DBUS_RUN_SESSION} -- $<TARGET_FILE:barista_iwd_handoff_test>)
+            add_executable(barista_session_interface_test service/session_interface_test.cpp service/session_interface.cpp)
+            target_link_libraries(barista_session_interface_test PRIVATE Qt6::Core barista_api PkgConfig::BARISTA_NL)
+            target_link_options(barista_session_interface_test PRIVATE
+                "LINKER:--wrap=genl_ctrl_resolve,--wrap=if_nametoindex,--wrap=nl_send_auto"
+                "LINKER:--wrap=nl_recvmsgs,--wrap=nl_wait_for_ack,--wrap=nl_send_sync")
+            add_test(NAME barista_session_interface COMMAND barista_session_interface_test)
+            set_tests_properties(barista_iwd_handoff barista_session_interface PROPERTIES TIMEOUT 15)
             add_executable(barista_uinput_test service/uinput_output_test.cpp service/uinput_output.cpp)
             target_link_libraries(barista_uinput_test PRIVATE barista_core)
             target_link_options(barista_uinput_test PRIVATE
@@ -120,7 +136,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 FILES "${PROJECT_SOURCE_DIR}/barista-logo.png")
             add_test(NAME barista_idle_screen COMMAND barista_idle_test)
         endif()
-        target_link_libraries(barista-service PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Network barista_core Barista::engine)
+        target_link_libraries(barista-service PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Network
+            barista_core Barista::engine PkgConfig::BARISTA_NL)
         target_compile_definitions(barista-service PRIVATE
             BARISTA_WORKER="${CMAKE_INSTALL_FULL_LIBEXECDIR}/barista/barista-engine"
             BARISTA_HOSTAPD="${CMAKE_INSTALL_FULL_LIBEXECDIR}/barista/barista-hostapd"
@@ -313,7 +330,6 @@ if(BUILD_TESTING)
         target_compile_definitions(barista_window_test PRIVATE BARISTA_LINUX_CONTROL=1)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        find_program(BARISTA_DBUS_RUN_SESSION dbus-run-session REQUIRED)
         add_executable(barista_cli_test cli/cli_test.cpp)
         target_link_libraries(barista_cli_test PRIVATE Qt6::Core Qt6::DBus)
         add_test(NAME barista_cli COMMAND ${BARISTA_DBUS_RUN_SESSION} -- $<TARGET_FILE:barista_cli_test>

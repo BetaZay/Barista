@@ -214,6 +214,14 @@ int main()
 		std::cout.rdbuf(previous_output);
 		expect(contains(events.str(), "BARISTA_EVENT|warning|wifi|NETWORK_SUBNET_CONFLICT\n"),
 			"subnet overlap should reach the support log as a warning");
+		backend_ptr->status_event = "Wi-Fi AP was stopped externally";
+		events.str("");
+		previous_output = std::cout.rdbuf(events.rdbuf());
+		automatic_core.process_backend_events();
+		std::cout.rdbuf(previous_output);
+		expect(contains(events.str(), "BARISTA_EVENT|error|wifi|AP_STOPPED_EXTERNALLY\n") &&
+			!contains(events.str(), "AP_START_FAILED"),
+			"an external AP stop after startup must have its own diagnostic");
 		const std::string format_failure =
 			"Format scheduler failed; stopping media: format send failed: Network is unreachable (errno=101)";
 		backend_ptr->status_event = format_failure;

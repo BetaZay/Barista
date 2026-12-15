@@ -888,9 +888,7 @@ public:
 		StartHostapdMonitor("pairing");
 
 		m_snapshot.phase = "pairing";
-		m_snapshot.base_interface = m_base_interface;
-		m_snapshot.ap_interface = m_ap_interface;
-		m_snapshot.using_virtual_ap = false;
+		SetInterfaceSnapshot();
 		m_snapshot.last_error.clear();
 		StartPairChannelSweep(channel_plan, pairing_ssid);
 		return {true, "pairing AP ready"};
@@ -941,12 +939,18 @@ public:
 				request.interface_name, channel_plan, true, compatibility_error))
 			return AbortStart(compatibility_error);
 		m_snapshot.phase = "pairing";
-		m_snapshot.base_interface = m_base_interface;
-		m_snapshot.ap_interface = m_ap_interface;
+		SetInterfaceSnapshot();
 		return StartRuntimeAp(false);
 	}
 
 private:
+	void SetInterfaceSnapshot()
+	{
+		m_snapshot.using_virtual_ap = !m_iwd_station.empty();
+		m_snapshot.base_interface = m_iwd_station.empty() ? m_base_interface : m_iwd_station;
+		m_snapshot.ap_interface = m_ap_interface;
+	}
+
 	bool pairing_channel_search_active() const override
 	{
 		return m_pair_channel_search_active.load();
@@ -1229,9 +1233,10 @@ private:
 				m_test_media_path, m_test_black_frames);
 			QueueStatus("Test media ready; playback will start when the GamePad protocol connects");
 		}
-		StartHostapdMonitor("runtime");
+		// A stop already buffered after AP-ENABLED must reach the service after readiness.
 		QueueStatus("Runtime AP ready on channel " + std::to_string(m_channel) +
 			"; DHCP waiting at " + std::string(kConsoleIp));
+		StartHostapdMonitor("runtime");
 
 		m_snapshot.phase = "runtime";
 		m_snapshot.last_error.clear();
@@ -1950,7 +1955,9 @@ private:
 		if (SetNetworkManagerManaged(m_ap_interface, false, nm_detail))
 		{
 			network_manager_released = true;
-			m_network_manager_claimed = true;
+			// The service owns a temporary AP across pairing and runtime.
+			// Never hand that AP back to NetworkManager between cycles.
+			m_network_manager_claimed = m_iwd_station.empty();
 			Log("interface-prep: NetworkManager released " + m_ap_interface);
 			QueueStatus("Wi-Fi interface reserved for GamePad hosting");
 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -2386,14 +2393,18 @@ private:
 
 	void MonitorHostapdOutputLoop()
 	{
+		HostapdStopMonitor stop(m_ap_interface);
 		while (!m_hostapd_monitor_stop.load() && !is_stop_requested())
 		{
 			// Drain startup's unread lines before waiting for more pipe data.
 			while (const auto raw_line = m_hostapd_output.NextLine())
 			{
 				const auto line = Trim(*raw_line);
-				if (!line.empty())
-					LogHostapdLine(m_hostapd_monitor_phase, line);
+				if (line.empty())
+					continue;
+				LogHostapdLine(m_hostapd_monitor_phase, line);
+				if (stop.Observe(line))
+					QueueStatus("Wi-Fi AP was stopped externally");
 			}
 			const int fd = m_hostapd_output_fd;
 			if (fd < 0)
@@ -2921,9 +2932,6 @@ private:
 			m_gamepad_disconnected_requested.store(true);
 		if (phase == "runtime" && line.find("AP-STA-CONNECTED") != std::string::npos)
 			m_gamepad_associated_requested.store(true);
-		if (line.find("INTERFACE_UNAVAILABLE") != std::string::npos ||
-			line.find("is unavailable -- stopped") != std::string::npos)
-			QueueStatus("Wi-Fi AP was stopped externally; see " + m_log_path);
 		MaybeLogProbeSourceMac(line);
 
 		const std::string message = "hostapd[" + phase + "]: " + line;
@@ -2995,6 +3003,7 @@ private:
 
 	std::string m_base_interface;
 	std::string m_ap_interface;
+	const std::string m_iwd_station = ReadEnvOrDefault("BARISTA_IWD_STATION", "");
 	SavedInterfaceState m_saved_interface;
 	bool m_network_manager_claimed = false;
 	bool m_tsf_monitor_created = false;

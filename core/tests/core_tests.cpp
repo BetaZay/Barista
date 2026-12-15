@@ -71,6 +71,19 @@ int main()
     check(barista::api::ClassifyDiagnosticMessage("adapter wlan0 lacks required 5 GHz AP capability") == "ADAPTER_UNSUPPORTED");
     check(barista::api::ClassifyDiagnosticMessage("adapter wlan0 has no usable 5 GHz AP channel because the wireless regulatory domain marks pairing channels no-IR") == "AP_REGULATORY_BLOCKED");
     check(barista::api::AdviceForDiagnostic("AP_REGULATORY_BLOCKED").action.find("country code") != std::string_view::npos);
+    for (auto code : {"IWD_HANDOFF_FAILED", "IWD_RESTORE_FAILED", "AP_STOPPED_EXTERNALLY"})
+    {
+        check(barista::api::IsKnownDiagnosticCode(code));
+        check(barista::api::DiagnosticSeverity(code) == "error");
+        const auto advice = barista::api::AdviceForDiagnostic(code);
+        check(advice.summary != barista::api::AdviceForDiagnostic("").summary);
+        check(advice.action.find("Wi-Fi") != std::string_view::npos);
+        if (std::string_view(code).starts_with("IWD_"))
+            check(barista::api::ClassifyDiagnosticMessage(advice.summary) == code);
+    }
+    check(barista::api::ClassifyDiagnosticMessage("hostapd exited before AP became ready") == "AP_START_FAILED");
+    check(barista::api::ClassifyDiagnosticMessage("pairing AP was stopped by the driver") == "AP_START_FAILED");
+    check(barista::api::ClassifyDiagnosticMessage("Wi-Fi AP was stopped externally") == "AP_STOPPED_EXTERNALLY");
     check(barista::api::AdviceForDiagnostic("PAIRING_TIMEOUT").action.find("SYNC") != std::string_view::npos);
     check(barista::api::IsKnownDiagnosticCode("NETWORK_SUBNET_CONFLICT"));
     check(barista::api::DiagnosticSeverity("NETWORK_SUBNET_CONFLICT") == "warning");

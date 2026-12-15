@@ -188,6 +188,7 @@ Service::Service(QObject* parent) : QObject(parent)
         RecordDiagnostic(m_errorCode, "service", QString("process_error=%1").arg(static_cast<int>(error)));
         if (error == QProcess::FailedToStart) {
             m_controller.Stop(); m_input.reset(); m_owner.clear(); m_phase = "idle"; m_connected = false;
+            ReleaseWifi();
             CloseSupportRun();
         }
     });
@@ -202,6 +203,7 @@ Service::Service(QObject* parent) : QObject(parent)
                 .arg(exitStatus == QProcess::CrashExit ? "crash" : "normal"));
         }
         m_stopping = false; m_owner.clear(); m_endpoint.clear(); ResetNfc();
+        ReleaseWifi();
         CloseSupportRun();
     });
     auto* watcher = new QDBusServiceWatcher(this);
@@ -256,7 +258,18 @@ Service::~Service()
 {
     StopWorker();
     // The service unit's timeout handles an unresponsive engine; allow normal cleanup.
-    if (m_worker.state() != QProcess::NotRunning) m_worker.waitForFinished(15000);
+    if (m_worker.state() != QProcess::NotRunning && !m_worker.waitForFinished(15000)) {
+        m_worker.kill();
+        m_worker.waitForFinished(2000);
+    }
+}
+void Service::ReleaseWifi()
+{
+    const bool temporary = !m_iwd.Interface().isEmpty() && m_iwd.Interface() != m_interface;
+    if (!m_iwd.Release()) {
+        m_error.clear();
+        RecordDiagnostic("IWD_RESTORE_FAILED", "wifi");
+    } else if (temporary) RecordEngineDetail("iwd: released temporary AP and restored station state");
 }
 barista::api::SessionStatus Service::Status(bool ownedByCaller) const
 {
@@ -868,7 +881,22 @@ QString Service::Start(const QString& interface, barista::api::SessionMode mode,
     env.insert("BARISTA_SESSION_ID",m_sessionId);
     env.insert("DRCD_LOG_STDERR","1");
     env.insert("DRCD_LOG_HOSTAPD_RAW","1");
-    QStringList args{"--socket",ControlSocket,"--interface",interface};
+    if (!m_iwd.Acquire(interface)) {
+        m_controller.Stop();
+        m_input.reset();
+        RecordDiagnostic("IWD_HANDOFF_FAILED", "wifi", m_iwd.Failure());
+        if (m_iwd.RollbackFailed()) {
+            m_error.clear();
+            RecordDiagnostic("IWD_RESTORE_FAILED", "wifi");
+        }
+        CloseSupportRun();
+        return m_error;
+    }
+    if (m_iwd.Interface() != interface) {
+        env.insert("BARISTA_IWD_STATION", interface);
+        RecordEngineDetail("iwd: paused selected station and reserved temporary AP " + m_iwd.Interface().toUtf8());
+    }
+    QStringList args{"--socket",ControlSocket,"--interface",m_iwd.Interface()};
     if (code.isEmpty()) args << "--np";
     else args << "--pair-code" << code << "--pair";
     m_owner = caller; m_stopping = false;

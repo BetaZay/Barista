@@ -27,4 +27,31 @@ public:
 private:
     std::string m_buffer;
 };
+
+// After AP-ENABLED, hostapd can describe the same stop in three lines.
+// Each new AP (including a channel switch) gets its own monitor.
+class HostapdStopMonitor
+{
+public:
+    explicit HostapdStopMonitor(const std::string& interfaceName)
+        : m_driverStop("(NL80211_CMD_STOP_AP) received for " + interfaceName),
+          m_unavailable(interfaceName + ": Event INTERFACE_UNAVAILABLE"),
+          m_stopped("Interface " + interfaceName + " is unavailable -- stopped")
+    {
+    }
+
+    bool Observe(std::string_view line)
+    {
+        if (m_reported)
+            return false;
+        m_reported = line.ends_with(m_driverStop) || line.starts_with(m_unavailable) || line == m_stopped;
+        return m_reported;
+    }
+
+private:
+    const std::string m_driverStop;
+    const std::string m_unavailable;
+    const std::string m_stopped;
+    bool m_reported = false;
+};
 }
