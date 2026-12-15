@@ -1522,7 +1522,7 @@ Window::Window(bool smokeTest)
     });
     connect(checkUpdates,&QPushButton::clicked,this,[updates,smokeTest] { if (!smokeTest) updates->Check(true); });
     connect(updateHelp,&QPushButton::clicked,this,[] {
-        QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/blob/main/docs/updates.md"));
+        QDesktopServices::openUrl(QUrl("https://github.com/ProjectBarista/Barista/blob/main/docs/updates.md"));
     });
 #endif
     aboutLayout->addWidget(updatesCard);
@@ -1555,7 +1555,8 @@ Window::Window(bool smokeTest)
 #else
     auto* notesButton = new QPushButton("View changes",updateNotice);
     connect(notesButton,&QPushButton::clicked,this,[notesButton] {
-        QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/releases/tag/build-" + notesButton->property("version").toString()));
+        const auto url = UpdateChecker::ReleaseNotes(UpdateChecker::Channel(), notesButton->property("version").toString());
+        if (!url.isEmpty()) QDesktopServices::openUrl(url);
     });
 #endif
     auto* dismissButton = new QPushButton("Dismiss",updateNotice);

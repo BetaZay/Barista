@@ -16,8 +16,8 @@ namespace barista::windows
 bool PrepareUpdateDirectory(const QString& path);
 struct WindowsUpdateSource
 {
-    QUrl feed{"https://betazay.github.io/Barista/updates/windows-v1.json"};
-    QUrl releases{"https://github.com/BetaZay/Barista/releases/download/"};
+    QUrl feed{"https://projectbarista.github.io/Barista/updates/windows-v1.json"};
+    QUrl releases{"https://github.com/ProjectBarista/Barista/releases/download/"};
     QString tools, keyring, stageRoot;
     QByteArray fingerprint{"F8006F0E1A05DF681278EE055E51F16759FC98B9"};
     bool online = false;

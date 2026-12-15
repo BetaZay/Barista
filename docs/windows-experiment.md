@@ -87,12 +87,12 @@ pair, start, status and stop requests over virtio serial. It writes pairing data
 
 The online installer includes the signed x64 usbipd-win 5.3.0 installer. **Settings → Support → Set up USB support** reuses a compatible installation or installs the upstream USB server and driver with Windows elevation. Barista applies no custom firewall rules. The upstream installer creates an inbound rule for local subnets. Setup leaves all devices unshared on a fresh installation. [Upstream release and sources](https://github.com/dorssel/usbipd-win/releases/tag/v5.3.0)
 
-## Cemu on Windows
+## Cortado on Windows
 
-Connect the saved GamePad in **Screen + controller** mode. In the local
-Cemu development build on `feature/libbarista`, select **Options → General
+Connect the saved GamePad in **Screen + controller** mode. In
+[Cortado](https://github.com/ProjectBarista/Cortado), select **Options → General
 settings → Barista → Connect to Barista**. For button and stick input, add
-**Wii U GamePad 1** from the **WiiUGamePad** API to Cemu's emulated Wii U
+**Wii U GamePad 1** from the **WiiUGamePad** API to Cortado's emulated Wii U
 GamePad in **Input settings**.
 
 The native Windows client uses [libbarista](api/README.md) to discover the

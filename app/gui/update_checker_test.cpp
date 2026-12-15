@@ -37,6 +37,14 @@ void NetworkTests()
     QCoreApplication::setApplicationName("Updates");
     QCoreApplication::setApplicationVersion("0.1.10");
     UpdateChecker::Environment environment;
+    Check(environment.endpoint == QUrl("https://projectbarista.github.io/Barista/updates/v1.json"),
+          "Linux notices use the ProjectBarista feed");
+    Check(UpdateChecker::ReleaseNotes("stable","0.2.104") == QUrl("https://github.com/ProjectBarista/Barista/releases/tag/v0.2.104"),
+          "Stable release notes use the promoted tag");
+    Check(UpdateChecker::ReleaseNotes("preview","0.2.104") == QUrl("https://github.com/ProjectBarista/Barista/releases/tag/build-0.2.104"),
+          "Preview release notes use the build tag");
+    Check(UpdateChecker::ReleaseNotes("other","0.2.104").isEmpty() && UpdateChecker::ReleaseNotes("preview","invalid").isEmpty(),
+          "Do not construct release links for invalid channels or versions");
 #ifdef Q_OS_WIN
     environment.windows = false; // Exercise the Linux distribution feed with the mock OS and channel files below.
 #endif

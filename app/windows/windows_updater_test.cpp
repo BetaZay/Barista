@@ -97,6 +97,11 @@ void WindowsSignedUpdateTests(const QString& verifier, const QString& fixturePat
         serve(tag + "Barista.msi", "offline");
     }
     barista::windows::WindowsUpdateSource source;
+    Require(source.feed == QUrl("https://projectbarista.github.io/Barista/updates/windows-v1.json"),
+            "Windows notices use the ProjectBarista feed");
+    Require(source.releases.resolved(QUrl("build-0.2.104/build.json")) ==
+            QUrl("https://github.com/ProjectBarista/Barista/releases/download/build-0.2.104/build.json"),
+            "Resolve signed manifests in the ProjectBarista repository");
     source.tools = QFileInfo(verifier).absolutePath();
     source.keyring = key.fileName();
     source.stageRoot = home.filePath("Barista Updates");

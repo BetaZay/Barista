@@ -229,18 +229,18 @@ under the same desktop account. Keep Barista running. Only one app can
 use the connection at a time. If another app is listed on Home, disconnect
 that app before switching.
 
-For the local Cemu development build on `feature/libbarista`, open
+In [Cortado](https://github.com/ProjectBarista/Cortado), open
 **Options → General settings → Barista** and select **Connect to Barista**.
 On Linux, leave the socket field blank to use the default. Windows finds
 the session through the installed service. For controls, open **Input
 settings**, emulate a Wii U GamePad and add **Wii U GamePad 1** from the
 **WiiUGamePad** API.
 
-The earlier [Cemu integration](https://github.com/BetaZay/Cemu) on
-`barista-connector-prototype` and the [Azahar fork](https://github.com/BetaZay/Azahar)
-use compatible connectors. Their settings may have different names. Azahar
-supports 3DS screen layouts, touch, motion and the C-stick. These experimental
-integrations are independent of the upstream projects.
+Older Cemu builds with the Barista connector and the
+[Azahar fork](https://github.com/BetaZay/Azahar) also work with Barista.
+Their settings may have different names. Azahar supports 3DS screen layouts,
+touch, motion and the C-stick. These experimental integrations are independent
+of the upstream projects.
 
 App developers can use [libbarista](api/README.md) for media, input,
 keyboard prompts and NFC. You only need the SDK when building an integration.

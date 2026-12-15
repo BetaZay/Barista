@@ -4,7 +4,7 @@ Target a single Barista installer on fresh Windows 11 Home and Pro x64 systems. 
 
 ## What already exists
 
-The Linux Stable baseline (`47ed208`, version 0.1.74) defined the session and media contracts, used system D-Bus and local AppHook, and selected a stub AppHook on Windows. The experiment branch adds the Windows service, guest control and media transports, and online installer. [VM design](api/transports.md) · [IPC selection](../core/CMakeLists.txt) · [CI workflow](../.github/workflows/continuous.yml) · [Stable release](https://github.com/BetaZay/Barista/releases/tag/v0.1.74)
+The Linux Stable baseline (`47ed208`, version 0.1.74) defined the session and media contracts, used system D-Bus and local AppHook, and selected a stub AppHook on Windows. The experiment branch adds the Windows service, guest control and media transports, and online installer. [VM design](api/transports.md) · [IPC selection](../core/CMakeLists.txt) · [CI workflow](../.github/workflows/continuous.yml) · [Stable release](https://github.com/ProjectBarista/Barista/releases/tag/v0.1.74)
 
 ## First hardware trial
 

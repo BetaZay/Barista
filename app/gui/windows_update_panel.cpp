@@ -66,8 +66,8 @@ WindowsUpdatePanel::WindowsUpdatePanel(UpdateChecker* checker, bool smokeTest, Q
     layout->addLayout(buttons);
 
     connect(m_notes, &QPushButton::clicked, this, [this] {
-        const auto tag = (m_channel->currentData() == "preview" ? "build-" : "v") + m_available;
-        QDesktopServices::openUrl(QUrl("https://github.com/BetaZay/Barista/releases/tag/" + tag));
+        const auto url = UpdateChecker::ReleaseNotes(m_channel->currentData().toString(), m_available);
+        if (!url.isEmpty()) QDesktopServices::openUrl(url);
     });
     connect(automatic, &QCheckBox::toggled, this, [smokeTest](bool enabled) {
         if (!smokeTest) QSettings().setValue("updates/enabled", enabled);

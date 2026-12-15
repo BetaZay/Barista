@@ -19,7 +19,7 @@ public:
         QString channelPath = "/etc/barista/update-channel";
         QString osReleasePath = "/etc/os-release";
         QString architecture = QSysInfo::currentCpuArchitecture();
-        QUrl endpoint = QUrl("https://betazay.github.io/Barista/updates/v1.json");
+        QUrl endpoint = QUrl("https://projectbarista.github.io/Barista/updates/v1.json");
         int timeoutMs = 10000;
 #ifdef Q_OS_WIN
         bool windows = true;
@@ -34,6 +34,7 @@ public:
     static QString Available(const QByteArray& json, const QString& channel,
                              const QString& target, const QString& installed);
     static QString Channel();
+    static QUrl ReleaseNotes(const QString& channel, const QString& version);
 #ifdef Q_OS_WIN
     void SetChannel(const QString& channel);
     void Install(const QString& version);

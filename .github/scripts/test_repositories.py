@@ -32,6 +32,33 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(process.call_count, 1)
         sleep.assert_not_called()
 
+    @patch("repositories.sign")
+    def test_mirror_index_covers_nested_files_and_excludes_itself_on_refresh(self, sign):
+        with tempfile.TemporaryDirectory() as root:
+            site = Path(root)
+            index = site / "mirror-index.json"
+            sign.side_effect = lambda path: Path(str(path) + ".asc").write_bytes(b"signature")
+            payload = site / "updates" / "windows-v1.json"
+            payload.parent.mkdir()
+            for data in (b"preview", b"stable"):
+                payload.write_bytes(data)
+                repositories.write_mirror_index(site)
+                sign.assert_called_with(index)
+                self.assertEqual(json.loads(index.read_text()), {
+                    "schema": 1, "files": {
+                        "updates/windows-v1.json": {"sha256": repositories.digest(payload), "size": len(data)}
+                    }
+                })
+
+    @unittest.skipUnless(os.name == "posix", "Requires symlink support")
+    def test_mirror_rejects_symlinks_before_signing(self):
+        with tempfile.TemporaryDirectory() as root, patch("repositories.sign") as sign:
+            site = Path(root)
+            (site / "mirror-index.json").symlink_to("../outside")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                repositories.write_mirror_index(site)
+            sign.assert_not_called()
+
     def test_assignment(self):
         self.assertEqual(assign("0.1", "147"), "0.1.147")
         self.assertEqual(assign("0.2", "148"), "0.2.148")

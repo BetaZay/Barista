@@ -46,6 +46,13 @@ UpdateChecker::UpdateChecker(const Environment& environment, QObject* parent)
 #endif
 }
 
+QUrl UpdateChecker::ReleaseNotes(const QString& channel, const QString& version)
+{
+    if (!ValidVersion(version) || (channel != "stable" && channel != "preview")) return {};
+    const auto tag = (channel == "preview" ? "build-" : "v") + version;
+    return QUrl("https://github.com/ProjectBarista/Barista/releases/tag/" + tag);
+}
+
 QString UpdateChecker::Channel()
 {
 #ifdef Q_OS_WIN

@@ -41,6 +41,18 @@ class RepositoryToolsTests(unittest.TestCase):
                     os.chdir(original)
                     subprocess.run(["gpgconf", "--kill", "gpg-agent"], check=False)
 
+    def check_mirror(self):
+        site = Path("site")
+        index = site / "mirror-index.json"
+        signature = site / "mirror-index.json.asc"
+        repositories.run("gpg", "--verify", str(signature), str(index))
+        contents = json.loads(index.read_text())
+        self.assertEqual(contents["schema"], 1)
+        files = {path.relative_to(site).as_posix(): {"sha256": repositories.digest(path), "size": path.stat().st_size}
+                 for path in site.rglob("*") if path.is_file() and path not in (index, signature)}
+        self.assertEqual(contents["files"], files)
+        self.assertIn("https://github.com/test/Barista/blob/main/docs/updates.md", (site / "index.html").read_text())
+
     def exercise(self, root):
         dist = Path("dist")
         dist.mkdir()
@@ -142,6 +154,7 @@ echo test > %{buildroot}/usr/share/barista/test
             (staging / "Barista.msi").write_bytes(b"from an offline build")
             repositories.prepare()
             self.assertFalse((store / "build-0.1.123/old-attachment.exe").exists())
+            self.check_mirror()
             preview = json.loads(Path("site/updates/v1.json").read_text())
             self.assertNotIn("stable", preview["channels"])
             self.assertEqual(Path("site/install.sh").read_bytes(),
@@ -252,6 +265,7 @@ echo test > %{buildroot}/usr/share/barista/test
             self.assertNotIn("stable", repositories.windows_notice(repositories.releases())["channels"])
             repositories.finish_windows_promotions()
             refreshed = repositories.write_windows_notice(repositories.releases())
+            self.check_mirror()
             self.assertEqual(refreshed["channels"]["stable"], {"version": "0.1.123"})
             real_run("gpg", "--verify", str(windows_feed) + ".asc", str(windows_feed))
             self.assertFalse(lost_upload_responses)

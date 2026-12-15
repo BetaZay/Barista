@@ -17,7 +17,7 @@ Barista has two build layers:
 ## Prerequisites
 
 CMake looks for an installed **libbarista 0.3** package, then fetches the
-[pinned SDK source](https://github.com/BetaZay/libbarista/tree/4ae3edb850eb7f80592480d57bae6fd25be25874)
+[pinned SDK source](https://github.com/ProjectBarista/libbarista/tree/14084f95f202e1a6c737f15be3f8a0c26e8318e6)
 with Git if the package is absent. Linux builds need the SDK engine component.
 For offline development or to override an installed package, pass
 `-DLIBBARISTA_SOURCE_DIR=/absolute/path/to/libbarista` at configure time.

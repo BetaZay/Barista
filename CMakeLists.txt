@@ -50,8 +50,8 @@ if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             else()
                 include(FetchContent)
                 FetchContent_Declare(libbarista
-                    GIT_REPOSITORY https://github.com/BetaZay/libbarista.git
-                    GIT_TAG 4ae3edb850eb7f80592480d57bae6fd25be25874
+                    GIT_REPOSITORY https://github.com/ProjectBarista/libbarista.git
+                    GIT_TAG 14084f95f202e1a6c737f15be3f8a0c26e8318e6
                     GIT_SUBMODULES "")
                 FetchContent_MakeAvailable(libbarista)
             endif()

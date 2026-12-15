@@ -46,6 +46,25 @@ compatible derivatives, x86_64 only**. The installer recognizes derivatives
 through `/etc/os-release`; for example, CachyOS uses the Arch package. Ubuntu
 packages are not a promise of Debian compatibility.
 
+## Moving to ProjectBarista
+
+**Windows** — Open **Settings → About → Check for updates**. If the old feed
+is unavailable, download `BaristaSetup.exe` for your current channel from
+[ProjectBarista releases](https://github.com/ProjectBarista/Barista/releases)
+and run it once. The upgrade keeps your settings and saved GamePad pairings.
+The updated app checks the ProjectBarista feed.
+
+**Linux** — Upgrading the app leaves your package manager's repository URL
+unchanged. In the existing Barista entry, replace `https://betazay.github.io/Barista`
+with `https://projectbarista.github.io/Barista`. Keep the rest of the URL,
+the signing key, signature checks and `/etc/barista/update-channel` unchanged.
+
+| Distribution | Repository file | Refresh and upgrade |
+| --- | --- | --- |
+| Ubuntu | `/etc/apt/sources.list.d/barista.sources` | `sudo apt update && sudo apt install --only-upgrade barista` |
+| Fedora | `/etc/yum.repos.d/barista.repo` | `sudo dnf upgrade --refresh barista` |
+| Arch | `/etc/pacman.d/barista.conf` or the existing `[barista]` section in `/etc/pacman.conf` | `sudo pacman -Syu` |
+
 ## Subscribe once
 
 The installer detects the supported distribution, verifies the repository key's
@@ -55,13 +74,13 @@ records the selected update channel.
 Preview currently contains the latest tested build:
 
 ```sh
-curl -fsSL https://betazay.github.io/Barista/install.sh | sudo sh -s -- preview
+curl -fsSL https://projectbarista.github.io/Barista/install.sh | sudo sh -s -- preview
 ```
 
 After a build has been promoted, use Stable instead:
 
 ```sh
-curl -fsSL https://betazay.github.io/Barista/install.sh | sudo sh -s -- stable
+curl -fsSL https://projectbarista.github.io/Barista/install.sh | sudo sh -s -- stable
 ```
 
 The script runs as root because package-manager and repository configuration
@@ -70,7 +89,7 @@ running it, or follow the manual steps below instead.
 
 ## Manual setup
 
-Download `barista.asc` from <https://betazay.github.io/Barista/barista.asc>.
+Download `barista.asc` from <https://projectbarista.github.io/Barista/barista.asc>.
 Inspect it with `gpg --show-keys --with-fingerprint barista.asc` and compare the
 full primary-key fingerprint with Barista's published fingerprint:
 
@@ -92,7 +111,7 @@ by all users. Create `/etc/apt/sources.list.d/barista.sources`:
 
 ```text
 Types: deb
-URIs: https://betazay.github.io/Barista/apt/ubuntu/noble
+URIs: https://projectbarista.github.io/Barista/apt/ubuntu/noble
 Suites: stable
 Components: main
 Architectures: amd64
@@ -109,7 +128,7 @@ Install the verified key as `/etc/pki/rpm-gpg/RPM-GPG-KEY-barista`, then create
 ```ini
 [barista]
 name=Barista Stable
-baseurl=https://betazay.github.io/Barista/rpm/fedora/44/stable/x86_64
+baseurl=https://projectbarista.github.io/Barista/rpm/fedora/44/stable/x86_64
 enabled=1
 gpgcheck=1
 repo_gpgcheck=1
@@ -133,7 +152,7 @@ Add this section to `/etc/pacman.conf`:
 ```ini
 [barista]
 SigLevel = Required DatabaseRequired
-Server = https://betazay.github.io/Barista/arch/stable/x86_64
+Server = https://projectbarista.github.io/Barista/arch/stable/x86_64
 ```
 
 Run `sudo pacman -Syu barista`. Use full system upgrades on Arch.

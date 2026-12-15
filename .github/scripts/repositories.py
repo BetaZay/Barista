@@ -123,11 +123,30 @@ def windows_notice(records):
     return {"schema": 1, "channels": channels}
 
 
+def write_mirror_index(site):
+    """Let the legacy Pages host copy a complete, authenticated set of files."""
+    index = site / "mirror-index.json"
+    signature = index.with_suffix(".json.asc")
+    files = {}
+    for path in sorted(site.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("Pages artifact contains a symlink")
+        if path.is_file() and path not in (index, signature):
+            files[path.relative_to(site).as_posix()] = {"size": path.stat().st_size, "sha256": digest(path)}
+    write_json(index, {"schema": 1, "files": files})
+    sign(index)
+    total = sum(info["size"] for info in files.values()) + index.stat().st_size + signature.stat().st_size
+    if total > 900 * 1024 * 1024:
+        raise ValueError("Repository exceeds 900 MiB; existing Pages deployment is unchanged")
+
+
 def write_windows_notice(records):
     path = Path("site/updates/windows-v1.json")
     notice = windows_notice(records)
     write_json(path, notice)
     sign(path)
+    # This is the last file written on both initial publication and Stable refresh.
+    write_mirror_index(Path("site"))
     return notice
 
 
@@ -397,7 +416,10 @@ def prepare():
     (site / "barista.asc").write_text(run("gpg", "--armor", "--export", fingerprint) + "\n")
     shutil.copy2(REPOSITORY_ROOT / "install.sh", site / "install.sh")
     (site / "install.sh").chmod(0o755)
-    (site / "index.html").write_text('<!doctype html><title>Barista updates</title><h1>Barista package repositories</h1><p>See <a href="https://github.com/BetaZay/Barista/blob/main/docs/updates.md">setup instructions</a>.</p>')
+    help_url = f"https://github.com/{os.environ['GH_REPO']}/blob/main/docs/updates.md"
+    (site / "index.html").write_text(
+        '<!doctype html><title>Barista updates</title><h1>Barista package repositories</h1>'
+        f'<p>See <a href="{help_url}">setup instructions</a>.</p>')
     channels = {"preview": sorted(keep, key=version)}
     if stable:
         channels["stable"] = sorted(set(stable) & keep, key=version)
@@ -445,10 +467,6 @@ def prepare():
     (site / "updates").mkdir()
     write_json(site / "updates/v1.json", notice)
     windows = write_windows_notice(records)
-    if any(p.is_symlink() for p in site.rglob("*")):
-        raise ValueError("Pages artifact contains a symlink")
-    if sum(p.stat().st_size for p in site.rglob("*") if p.is_file()) > 900 * 1024 * 1024:
-        raise ValueError("Repository exceeds 900 MiB; existing Pages deployment is unchanged")
     if promote and not any(r["tag_name"] == "stable-intent-" + promote for r in records):
         create_promotion_release("stable-intent-" + promote, builds[promote]["source"],
             "--prerelease", "--title", "Stable promotion intent " + promote,

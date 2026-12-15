@@ -28,15 +28,16 @@ Supported: Ubuntu 24.04, Fedora 44, Arch Linux and compatible derivatives
 
 ```sh
 # Preview (latest build)
-curl -fsSL https://betazay.github.io/Barista/install.sh | sudo sh -s -- preview
+curl -fsSL https://projectbarista.github.io/Barista/install.sh | sudo sh -s -- preview
 
 # Stable
-curl -fsSL https://betazay.github.io/Barista/install.sh | sudo sh -s -- stable
+curl -fsSL https://projectbarista.github.io/Barista/install.sh | sudo sh -s -- stable
 ```
 
 The installer checks Barista's signing key and sets up your package manager,
 so updates arrive with your normal system updates.
-[More about channels and manual setup](docs/updates.md)
+[More about channels and manual setup](docs/updates.md) ·
+[Move an existing installation to ProjectBarista](docs/updates.md#moving-to-projectbarista)
 
 **First connection**
 
@@ -59,7 +60,7 @@ Adapter notes for built-in Realtek and Intel cards are in
 
 Requires 64-bit Windows 11 with virtualization turned on in your firmware.
 
-1. Download `BaristaSetup.exe` from the [latest release](https://github.com/BetaZay/Barista/releases) and run it.
+1. Download `BaristaSetup.exe` from the [latest release](https://github.com/ProjectBarista/Barista/releases) and run it.
 2. Open Barista and choose **Download and create**. Barista downloads Ubuntu
    (about 1 GB) and builds its Linux environment on your PC. Backend updates
    reuse this environment and install their bundled Barista package offline.
@@ -70,9 +71,9 @@ Barista runs its radio software in a small Linux virtual machine and hands it
 your USB adapter. You don't need WSL or any other VM software. If Windows asks
 to enable Windows Hypervisor Platform or restart, do that, then reopen Barista.
 
-Windows currently offers **Screen + controller** mode, for example with the
-[Barista integration for Cemu](#compatible-apps). To uninstall, run `BaristaSetup.exe`
-again and choose **Uninstall**, or use Windows **Installed apps**.
+On Windows, use **Screen + controller** mode with [Cortado](#compatible-apps).
+To uninstall, run `BaristaSetup.exe` again and choose **Uninstall**, or use
+Windows **Installed apps**.
 [Full Windows guide](docs/windows-experiment.md)
 
 ### Supported USB adapters
@@ -102,15 +103,15 @@ available. See the [compiling guide](COMPILING.md).
 
 These integrations are experimental and independent of the upstream projects.
 
-- [Cemu](https://github.com/BetaZay/Cemu) — existing builds from
-  `barista-connector-prototype` use the compatible legacy connector.
+- [Cortado](https://github.com/ProjectBarista/Cortado) is a Cemu fork with
+  native libbarista support.
 - [Azahar](https://github.com/BetaZay/Azahar) — existing connector builds
   can continue using the same local session.
 
 See [connecting an app](docs/user-guide.md#compatible-applications).
 For your own Linux or Windows integration, see the
 [libbarista developer guide](docs/api/README.md) and
-[SDK source](https://github.com/BetaZay/libbarista).
+[SDK source](https://github.com/ProjectBarista/libbarista).
 
 ## Project status
 
@@ -119,8 +120,8 @@ real hardware. Video can show artifacts or lag, audio can stutter, and
 reconnecting after a dropout needs work. Touch and motion need
 more testing. Camera and microphone are not exposed to apps yet.
 
-The GamePad NFC reader can scan a physical amiibo. With a compatible Cemu
-build, open the game's amiibo screen to scan automatically. When the game
+The GamePad NFC reader can scan a physical amiibo. In Cortado,
+open the game's amiibo screen to scan automatically. When the game
 saves, keep the same figure over the NFC mark until the save completes.
 Barista reads the data back to verify the write.
 

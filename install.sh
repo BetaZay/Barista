@@ -2,7 +2,7 @@
 
 set -eu
 
-repository_url="https://betazay.github.io/Barista"
+repository_url="https://projectbarista.github.io/Barista"
 signing_fingerprint="F8006F0E1A05DF681278EE055E51F16759FC98B9"
 channel="${1:-stable}"
 

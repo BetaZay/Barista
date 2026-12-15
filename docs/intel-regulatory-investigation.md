@@ -4,11 +4,11 @@ Investigation date: 2026-10-31. Hardware validation of this restoration is pendi
 
 ## Evidence and regression
 
-[Issue #1](https://github.com/BetaZay/Barista/issues/1) originally reported
+[Issue #1](https://github.com/ProjectBarista/Barista/issues/1) originally reported
 AX200 pairing failures. Setting the global country did not help. After
-[thefriendlyhedgehog's PR #3](https://github.com/BetaZay/Barista/pull/3) was
+[thefriendlyhedgehog's PR #3](https://github.com/ProjectBarista/Barista/pull/3) was
 merged as `97c719d`, the reporter confirmed pairing worked. Their latest
-[comment](https://github.com/BetaZay/Barista/issues/1#issuecomment-6548271837)
+[comment](https://github.com/ProjectBarista/Barista/issues/1#issuecomment-6548271837)
 attributes a new failure to Intel firmware, but supplies no new kernel version,
 loaded firmware version, Barista version, regulatory dump, or startup log.
 It does not establish which component changed.
