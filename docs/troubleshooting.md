@@ -43,6 +43,25 @@ Switching back to the saved GamePad's runtime network after a timeout does not
 mean pairing succeeded; the GUI waits for a GamePad connection before displaying
 its success message.
 
+## Wi-Fi adapters managed by iwd on Linux
+
+Leave Wi-Fi enabled and select the adapter you want to use for the GamePad.
+If iwd controls that adapter, Barista pauses its normal Wi-Fi connection and
+creates a temporary access point interface on the same radio. Pairing and
+gameplay use that interface. Other adapters can keep using iwd. When the
+session ends, Barista removes the temporary interface and restores the
+original power and NetworkManager settings. Reconnecting to a saved network
+depends on your usual Wi-Fi settings.
+
+- `IWD_HANDOFF_FAILED` means Barista could not reserve the selected adapter.
+  Stop any hotspot on it and retry. If the driver cannot create a temporary
+  interface, try another adapter.
+- `AP_STOPPED_EXTERNALLY` means the access point started and Linux then
+  reported that it stopped. Check whether another program is changing the
+  adapter's mode or turning Wi-Fi off.
+- `IWD_RESTORE_FAILED` means cleanup was incomplete. Check that the adapter
+  is still present and reconnect it to your usual network.
+
 ## Regulatory restrictions
 
 If Barista reports `AP_REGULATORY_BLOCKED`, check the active country with

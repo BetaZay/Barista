@@ -41,7 +41,7 @@ void ClassifyStatusEvent(std::string_view message)
 		message.find("Test media failed") != std::string_view::npos)
 		EmitDiagnostic("MEDIA_SEND_FAILED", "media");
 	else if (message.find("Wi-Fi AP was stopped externally") != std::string_view::npos)
-		EmitDiagnostic("AP_START_FAILED", "wifi");
+		EmitBackendFailure(message);
 	else if (message == barista::api::AdviceForDiagnostic("NETWORK_SUBNET_CONFLICT").summary)
 		EmitDiagnostic("NETWORK_SUBNET_CONFLICT", "wifi");
 	else if (message.rfind("Runtime AP ready on channel ", 0) == 0)

@@ -57,6 +57,24 @@ int main()
            barista::api::ClassifyDiagnosticMessage(noIrEvent.FailureMessage("AP blocked")) ==
                "AP_REGULATORY_BLOCKED", "AP-NO-IR alone must identify regulatory failure");
 
+    // A single external stop can produce all three lines or only the last
+    // one at lower log levels. A fresh channel must report its own stop.
+    const std::vector<std::string> stopped{
+        "nl80211: Drv Event 16 (NL80211_CMD_STOP_AP) received for wlan0",
+        "wlan0: Event INTERFACE_UNAVAILABLE (28) received",
+        "Interface wlan0 is unavailable -- stopped"};
+    for (size_t first = 0; first < stopped.size(); ++first)
+    {
+        barista::drh::HostapdStopMonitor monitor("wlan0");
+        Expect(!monitor.Observe("wlan0: INTERFACE-DISABLED"), "a link change alone is not a stop");
+        Expect(!monitor.Observe("wlan0: AP-DISABLED"), "ordinary shutdown is not an external stop");
+        Expect(!monitor.Observe("nl80211: Drv Event 16 (NL80211_CMD_STOP_AP) received for wlan1"),
+               "another adapter stopping must not interfere with the GamePad session");
+        for (size_t index = first; index < stopped.size(); ++index)
+            Expect(monitor.Observe(stopped[index]) == (index == first),
+                   "only the first external stop message should trigger a diagnostic");
+    }
+
     const std::string startup = "wlan-test: AP-ENABLED\n";
     const std::vector<std::string> expected{
         "wlan-test: AP-STA-CONNECTED 00:11:22:33:44:55",
