@@ -171,6 +171,14 @@ the publisher removes the temporary intent release and tag. If protecting
 `stable-intent-*` tags, allow the publisher to create and delete them. No rebuild
 or version allocation occurs during promotion.
 
+The publisher creates promotion tag refs explicitly and verifies that they
+resolve to the archived source commit before creating their GitHub releases.
+If GitHub tag policy prevents the workflow from creating a historical ref,
+an authorized maintainer can create the exact tag at the full signed source SHA
+printed in the error, then start a fresh run on `main` with the same promotion
+inputs. Do not move an existing tag, change protections, or create a GitHub
+release by hand. A tag alone does not authorize promotion.
+
 Both channels share a publication lock. The site is assembled from authenticated
 archives, with APT signatures, RPM package/repomd signatures, and Arch package/
 database signatures. Pacman database aliases are real files because [Pages

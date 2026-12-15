@@ -71,10 +71,53 @@ class RepositoryTests(unittest.TestCase):
         keep = repositories.retained(builds, ["0.1.1", "0.1.2", "0.1.3", "0.1.4"], now)
         self.assertEqual(keep, {f"0.1.{i}" for i in range(21, 31)} | {"0.1.2", "0.1.3", "0.1.4", "0.1.7"})
 
+    @patch.dict(os.environ, {"GH_REPO": "owner/repo"})
+    @patch("repositories.run")
+    def test_promotion_creates_explicit_ref_for_historical_source(self, run):
+        tag = "stable-intent-0.2.105"
+        source = "a" * 40
+        get = call("gh", "api", f"repos/owner/repo/git/ref/tags/{tag}")
+        post = call("gh", "api", "--method", "POST", "repos/owner/repo/git/refs",
+                    "-f", f"ref=refs/tags/{tag}", "-f", f"sha={source}")
+        missing = subprocess.CalledProcessError(1, "gh", stderr="HTTP 404")
+        ref = json.dumps({"object": {"type": "commit", "sha": source}})
+        for post_result in ["", subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")]:
+            with self.subTest(post_result=post_result):
+                run.reset_mock()
+                run.side_effect = [missing, post_result, ref, ""]
+                repositories.create_promotion_release(tag, source, "--prerelease")
+                self.assertEqual(run.call_args_list, [
+                    get, post, get, call("gh", "release", "create", tag, "--verify-tag", "--prerelease")
+                ])
+
+    @patch.dict(os.environ, {"GH_REPO": "owner/repo"})
+    @patch("repositories.run")
+    def test_promotion_never_moves_a_mismatched_tag(self, run):
+        run.side_effect = [
+            json.dumps({"object": {"type": "tag", "sha": "b" * 40}}),
+            json.dumps({"object": {"type": "commit", "sha": "c" * 40}}),
+        ]
+        with self.assertRaisesRegex(ValueError, "not signed archive source"):
+            repositories.create_promotion_release("v0.2.105", "a" * 40)
+        self.assertEqual(run.call_args_list, [
+            call("gh", "api", "repos/owner/repo/git/ref/tags/v0.2.105"),
+            call("gh", "api", f"repos/owner/repo/git/tags/{'b' * 40}")
+        ])
+
+    @patch.dict(os.environ, {"GH_REPO": "owner/repo"})
+    @patch("repositories.run")
+    def test_promotion_cannot_publish_when_ref_creation_is_denied(self, run):
+        missing = subprocess.CalledProcessError(1, "gh", stderr="HTTP 404")
+        run.side_effect = [missing, subprocess.CalledProcessError(1, "gh", stderr="HTTP 403"), missing]
+        with self.assertRaisesRegex(ValueError, "create the exact tag"):
+            repositories.create_promotion_release("windows-intent-0.2.105", "a" * 40)
+        self.assertEqual(run.call_count, 3)
+
     @patch("repositories.run")
     @patch("repositories.releases")
     @patch("repositories.upload_linux")
-    def test_finalize_releases_and_cleans_up(self, upload_linux, releases, run):
+    @patch("repositories.create_promotion_release")
+    def test_finalize_releases_and_cleans_up(self, create_release, upload_linux, releases, run):
         releases.return_value = [
             {"tag_name": "stable-intent-0.1.9", "draft": False},
             {"tag_name": "stable-intent-0.1.8", "draft": False},
@@ -98,10 +141,10 @@ class RepositoryTests(unittest.TestCase):
             finally:
                 os.chdir(original)
 
-        run.assert_any_call("gh", "release", "create", "v0.1.9", "--target", "a" * 40,
+        create_release.assert_any_call("v0.1.9", "a" * 40,
                             "--title", "Barista 0.1.9",
                             "--notes", "Stable promotion of the exact signed packages archived at build-0.1.9.")
-        run.assert_any_call("gh", "release", "create", "v0.1.7", "--target", "b" * 40, "--latest=false",
+        create_release.assert_any_call("v0.1.7", "b" * 40, "--latest=false",
                             "--title", "Barista 0.1.7",
                             "--notes", "Stable promotion of the exact signed packages archived at build-0.1.7.")
         run.assert_any_call("gh", "release", "delete", "stable-intent-0.1.7", "--yes", "--cleanup-tag")

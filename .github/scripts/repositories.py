@@ -362,6 +362,10 @@ def prepare():
         pending_stable.add(promote)
     if not pending_stable <= set(builds):
         raise ValueError("A pending Stable promotion is missing its Preview archive")
+    for number in pending_stable:
+        actual = tag_source("v" + number, missing_ok=True)
+        if actual is not None and actual != builds[number]["source"]:
+            raise ValueError(f"v{number} does not match the signed archive source")
     now = dt.datetime.now(dt.timezone.utc)
     keep = retained(builds, stable, now) | pending_stable
     windows_request = os.environ.get("WINDOWS_PROMOTE_VERSION", "")
@@ -446,7 +450,7 @@ def prepare():
     if sum(p.stat().st_size for p in site.rglob("*") if p.is_file()) > 900 * 1024 * 1024:
         raise ValueError("Repository exceeds 900 MiB; existing Pages deployment is unchanged")
     if promote and not any(r["tag_name"] == "stable-intent-" + promote for r in records):
-        run("gh", "release", "create", "stable-intent-" + promote, "--target", builds[promote]["source"],
+        create_promotion_release("stable-intent-" + promote, builds[promote]["source"],
             "--prerelease", "--title", "Stable promotion intent " + promote,
             "--notes", "Approved Stable promotion. The serialized repository publisher completes deployment and creates the v tag.")
     latest_stable = max(stable, key=version, default=None)
@@ -455,7 +459,7 @@ def prepare():
         for number in sorted(pending_stable, key=version)
     ])
     if windows_request and not any(r["tag_name"] == "windows-intent-" + windows_request for r in records):
-        run("gh", "release", "create", "windows-intent-" + windows_request, "--target", builds[windows_request]["source"],
+        create_promotion_release("windows-intent-" + windows_request, builds[windows_request]["source"],
             "--prerelease", "--latest=false", "--title", "Windows promotion intent " + windows_request,
             "--notes", "Approved promotion of the archived Windows installer to its matching Stable release.")
     # A Linux-only build may be newer than the last Windows Preview.
@@ -503,13 +507,48 @@ def windows_files(tag, number, directory):
     return manifest
 
 
-def verify_stable_source(number, manifest):
+def tag_source(tag, *, missing_ok=False):
     repo = "repos/" + os.environ["GH_REPO"]
-    stable = "v" + number
-    ref = json.loads(run("gh", "api", f"{repo}/git/ref/tags/{stable}"))["object"]
+    try:
+        ref = json.loads(run("gh", "api", f"{repo}/git/ref/tags/{tag}"))["object"]
+    except subprocess.CalledProcessError as error:
+        if missing_ok and re.search(r"\bHTTP 404\b", str(error.stderr)):
+            return None
+        raise
     while ref["type"] == "tag":
         ref = json.loads(run("gh", "api", f"{repo}/git/tags/{ref['sha']}"))["object"]
-    if manifest["version"] != number or ref["type"] != "commit" or ref["sha"] != manifest["source"]:
+    if ref["type"] != "commit":
+        raise ValueError(f"{tag} does not resolve to a commit")
+    return ref["sha"]
+
+
+def create_promotion_release(tag, source, *options):
+    # Avoid the release endpoint's implicit tag creation for historical commits.
+    # This also lets an operator supply an exact ref if repo policy blocks CI.
+    if not re.fullmatch(r"[0-9a-f]{40}", source):
+        raise ValueError("Promotion requires a full source commit SHA")
+    actual = tag_source(tag, missing_ok=True)
+    if actual is None:
+        repo = "repos/" + os.environ["GH_REPO"]
+        try:
+            run("gh", "api", "--method", "POST", f"{repo}/git/refs",
+                "-f", f"ref=refs/tags/{tag}", "-f", f"sha={source}")
+        except subprocess.CalledProcessError as error:
+            # The ref may have been created before the response was lost.
+            actual = tag_source(tag, missing_ok=True)
+            if actual is None:
+                raise ValueError(f"Cannot create {tag} at {source}. If GitHub blocks the workflow "
+                                 "token, create the exact tag with authorized credentials and "
+                                 "start a fresh Package repositories run.") from error
+        else:
+            actual = tag_source(tag)
+    if actual != source:
+        raise ValueError(f"{tag} points to {actual}, not signed archive source {source}")
+    run("gh", "release", "create", tag, "--verify-tag", *options)
+
+
+def verify_stable_source(number, manifest):
+    if manifest["version"] != number or tag_source("v" + number) != manifest["source"]:
         raise ValueError("Stable tag and signed archive source differ")
 
 
@@ -561,7 +600,7 @@ def finalize():
     for manifest in json.loads(Path("promotion.json").read_text()):
         tag = "v" + manifest["version"]
         if tag not in published:
-            run("gh", "release", "create", tag, "--target", manifest["source"],
+            create_promotion_release(tag, manifest["source"],
                 *([] if manifest["latest"] else ["--latest=false"]),
                 "--title", "Barista " + manifest["version"],
                 "--notes", "Stable promotion of the exact signed packages archived at build-" + manifest["version"] + ".")
