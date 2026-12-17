@@ -23,6 +23,11 @@ a session runs. Use Ethernet or a second adapter if you also need Internet.
 
 ## Linux
 
+**[AppImage for x86_64](docs/appimage.md)** · Download the portable GUI and CLI
+from [GitHub Releases](https://github.com/ProjectBarista/Barista/releases).
+For GamePad access, use the matching installed service or the included optional
+systemd extension. Run the AppImage as your normal desktop user.
+
 Supported: Ubuntu 24.04, Fedora 44, Arch Linux and compatible derivatives
 (such as CachyOS), x86_64.
 

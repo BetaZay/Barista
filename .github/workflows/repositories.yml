@@ -59,7 +59,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: inputs.version != '' && inputs.version != null
         with:
-          pattern: package-{deb,rpm,arch}
+          pattern: package-{deb,rpm,arch,appimage}
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v4

@@ -53,6 +53,15 @@ QUrl UpdateChecker::ReleaseNotes(const QString& channel, const QString& version)
     return QUrl("https://github.com/ProjectBarista/Barista/releases/tag/" + tag);
 }
 
+bool UpdateChecker::IsAppImage()
+{
+#ifdef Q_OS_LINUX
+    return qgetenv("BARISTA_APPIMAGE") == "1";
+#else
+    return false;
+#endif
+}
+
 QString UpdateChecker::Channel()
 {
 #ifdef Q_OS_WIN
@@ -128,7 +137,9 @@ void UpdateChecker::Check(bool manual)
     const QString channel = QString::fromUtf8(Read(m_environment.channelPath)).trimmed();
     const QString target = Target(Read(m_environment.osReleasePath),m_environment.architecture);
     if (!ValidVersion(installed) || installed.endsWith(".0") || (channel != "stable" && channel != "preview") || target.isEmpty()) {
-        emit Status("Update repositories are not configured for this installation. See update setup instructions.");
+        emit Status(IsAppImage()
+            ? "Check for updates using the AppImage guide. Automatic checks need a configured Barista repository."
+            : "Update repositories are not configured for this installation. See update setup instructions.");
         return;
     }
     settings.setValue("updates/lastAttempt",now);
@@ -156,8 +167,12 @@ void UpdateChecker::Check(bool manual)
             if (manual) emit Status("Could not check for updates. Try again later.");
         } else {
             const QString version = Available(*body,channel,target,installed);
-            emit Status(version.isEmpty() ? "You’re up to date for your subscribed channel." :
-                "Barista " + version + " is available through your system updater.");
+            if (version.isEmpty())
+                emit Status("You’re up to date for your subscribed channel.");
+            else if (IsAppImage())
+                emit Status("Barista " + version + " is available. Update the service and download the matching AppImage.");
+            else
+                emit Status("Barista " + version + " is available through your system updater.");
             if (!version.isEmpty()) emit UpdateAvailable(version);
         }
         reply->deleteLater();

@@ -116,7 +116,7 @@ def checks_for_path(path, *, paired):
     # Only narrow product builds on PRs and the non-publishing experiment branch.
     # The Linux service, encoder and DEB also ship inside the Windows guest.
     if not paired:
-        if path.startswith(("packaging/arch/", "packaging/openrc/", "packaging/runit/")):
+        if path.startswith(("packaging/arch/", "packaging/openrc/", "packaging/runit/", "packaging/appimage/")):
             return {"packages"}
         if path.startswith(("app/gui/x11_capture.", "app/gui/portal_capture.")):
             return {"linux", "desktop", "packages"}

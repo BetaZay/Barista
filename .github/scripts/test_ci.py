@@ -58,6 +58,8 @@ class ChangeDetectionTests(unittest.TestCase):
         def experiment(path):
             return self.push(path, ref="refs/heads/experiment/windows")
         self.assertEqual(experiment("packaging/arch/PKGBUILD"), {"packages"})
+        self.assertEqual(experiment("packaging/appimage/build.sh"), {"packages"})
+        self.assertEqual(self.push("packaging/appimage/build.sh"), FULL)
         self.assertEqual(experiment("app/windows/host_backend.cpp"), {"windows"})
         self.assertEqual(experiment("packaging/windows/guest/update.py"), {"guest", "windows"})
         self.assertEqual(experiment("scripts/windows_guest_identity.py"), {"guest", "windows"})
@@ -231,6 +233,22 @@ class BuildDependencyTests(unittest.TestCase):
             if "install" in words[index + 1:]:
                 return set(word for word in words[words.index("install", index) + 1:] if not word.startswith("-"))
         raise AssertionError(f"No dependency installer found for {job}")
+
+    def test_appimage_uses_tested_deb_before_signed_publication(self):
+        root = Path(__file__).resolve().parents[2]
+        workflows = root / ".github/workflows"
+        continuous = (workflows / "continuous.yml").read_text()
+        deb = continuous.split("\n  deb:\n", 1)[1].split("\n  rpm:\n", 1)[0]
+        steps = ("ctest --test-dir build", "cpack --config", "bash packaging/appimage/build.sh",
+                 "bash packaging/appimage/test.sh", "name: package-appimage")
+        positions = [deb.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        for step in steps[-3:]:
+            self.assertIn("if: needs.changes.outputs.packages == 'true'",
+                          deb[:deb.index(step)].rsplit("\n      - ", 1)[1])
+        self.assertIn("pattern: package-{deb,rpm,arch,appimage}", (workflows / "repositories.yml").read_text())
+        self.assertTrue({"qt6-wayland", "squashfs-tools", "patchelf", "desktop-file-utils", "curl"}
+                        <= self.installed_packages("deb", "apt-get"))
 
     def test_capture_test_dependencies_are_explicit(self):
         for job, manager, dependency in (("test", "apt-get", "python3-cryptography"),

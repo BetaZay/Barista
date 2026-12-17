@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+root=$(dirname "$(readlink -f "$0")")
+export BARISTA_APPIMAGE=1
+export QT_PLUGIN_PATH="$root/usr/plugins"
+exec "$root/usr/bin/barista" "$@"

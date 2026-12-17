@@ -92,6 +92,10 @@ echo test > %{buildroot}/usr/share/barista/test
         repositories.write_json(dist / "windows-build.json", {
             "version": "0.1.123", "source": "a" * 40, "seed_sha256": "b" * 64,
             "setup_sha256": repositories.digest(dist / "BaristaSetup.exe")})
+        # The packaging job tests the runnable image. Here exercise signing with a type 2 header.
+        image_name = "Barista-0.1.123-x86_64.AppImage"
+        image = dist / image_name
+        image.write_bytes(b"\x7fELF\x02\x01\x01\0AI\x02" + bytes(7) + b"\x3e\0" + bytes(44) + b"payload")
         original_dist = root / "original-dist"
         shutil.copytree(dist, original_dist)
         real_run = repositories.run
@@ -162,6 +166,12 @@ echo test > %{buildroot}/usr/share/barista/test
             self.assertTrue(Path("site/install.sh").stat().st_mode & 0o111)
             archive = repositories.verify_archive(Path("archives/0.1.123"))
             self.assertEqual(archive["version"], "0.1.123")
+            image_hash = repositories.digest(image)
+            self.assertEqual(archive["appimage"], {"file": image_name, "sha256": image_hash})
+            self.assertEqual(archive["unsigned"][image_name], image_hash)
+            self.assertFalse(list(Path("site").rglob("*.AppImage*")))
+            self.assertEqual(preview["channels"]["preview"]["targets"], list(repositories.TARGETS))
+            real_run("gpg", "--verify", str(staging / (image_name + ".asc")), str(staging / image_name))
             setup = {"file": "BaristaSetup.exe", "sha256": repositories.digest(dist / "BaristaSetup.exe")}
             self.assertEqual(archive["windows"], {"setup": setup, "seed_sha256": "b" * 64})
             self.assertEqual(archive["unsigned"]["BaristaSetup.exe"], setup["sha256"])
@@ -174,6 +184,14 @@ echo test > %{buildroot}/usr/share/barista/test
             self.assertEqual(json.loads(windows_feed.read_text())["channels"], {"preview": {"version": "0.1.123"}})
             bad_dir = root / "bad-setup"
             shutil.copytree(store / "build-0.1.123", bad_dir)
+            (bad_dir / image_name).write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch: Barista-.*AppImage"):
+                repositories.verify_archive(bad_dir)
+            shutil.copy2(image, bad_dir / image_name)
+            shutil.copy2(bad_dir / "build.json.asc", bad_dir / (image_name + ".asc"))
+            with self.assertRaises(subprocess.CalledProcessError):
+                repositories.verify_archive(bad_dir)
+            shutil.copy2(staging / (image_name + ".asc"), bad_dir)
             (bad_dir / "BaristaSetup.exe").write_bytes(b"damaged")
             with self.assertRaisesRegex(ValueError, "checksum mismatch: BaristaSetup.exe"):
                 repositories.verify_archive(bad_dir)
@@ -215,9 +233,29 @@ echo test > %{buildroot}/usr/share/barista/test
             # Same run, same version, same unsigned inputs: archive is reused.
             repositories.prepare()
             shutil.rmtree("site")
+            image.write_bytes(image.read_bytes() + b"different")
+            with self.assertRaisesRegex(ValueError, "immutable"):
+                repositories.archive(list(records.values()))
+            shutil.copy2(original_dist / image_name, image)
             os.environ["RELEASE_VERSION"] = ""
+            (staging / image_name).unlink()
+            (staging / (image_name + ".asc")).unlink()
+            assets = records["build-0.1.123"]["assets"]
+            image_sig = next(item for item in assets if item["name"] == image_name + ".asc")
+            assets.remove(image_sig)
+            with self.assertRaisesRegex(ValueError, "Missing AppImage assets"):
+                repositories.prepare()
+            assets.append(image_sig)
+            image_asset = next(item for item in assets if item["name"] == image_name)
+            with patch.dict(image_asset, digest="sha256:" + "0" * 64):
+                with self.assertRaisesRegex(ValueError, "digest does not match"):
+                    repositories.prepare()
+            repositories.prepare()
+            self.assertFalse((staging / image_name).exists())  # Feed-only refresh.
+            shutil.rmtree("site")
             os.environ["PROMOTE_VERSION"] = "0.1.123"
             repositories.prepare()
+            self.assertEqual(repositories.digest(staging / image_name), image_hash)
             promoted = json.loads(Path("site/updates/v1.json").read_text())
             self.assertEqual(promoted["channels"]["stable"], promoted["channels"]["preview"])
             for item in archive["packages"].values():
@@ -273,7 +311,7 @@ echo test > %{buildroot}/usr/share/barista/test
             self.assertNotIn("windows-intent-0.1.123", records)
             stable_files = {"BaristaSetup.exe", "BaristaSetup.exe.asc", "build.json", "build.json.asc"}
             stable_files.update(p["file"] for p in archive["packages"].values())
-            stable_files.add(arch_name + ".sig")
+            stable_files.update((arch_name + ".sig", image_name, image_name + ".asc"))
             self.assertEqual({p.name for p in (store / "v0.1.123").iterdir()}, stable_files)
             for name in stable_files:
                 self.assertEqual((store / "v0.1.123" / name).read_bytes(),
@@ -298,6 +336,7 @@ echo test > %{buildroot}/usr/share/barista/test
             (arch / ".PKGINFO").write_text((arch / ".PKGINFO").read_text().replace("0.1.123", "0.1.124"))
             real_run("tar", "--zstd", "-cf", "dist/barista.pkg.tar.zst", "-C", "arch", ".PKGINFO")
             os.environ["RELEASE_VERSION"] = "0.1.124"
+            image.rename(dist / "Barista-0.1.124-x86_64.AppImage")
             meta = json.loads((dist / "windows-build.json").read_text())
             meta["version"] = "0.1.124"
             repositories.write_json(dist / "windows-build.json", meta)
@@ -358,6 +397,9 @@ echo test > %{buildroot}/usr/share/barista/test
                     old_meta = {"version": "0.1.123", "source": "a" * 40, "guest_sha256": "b" * 64,
                                 "msi_sha256": msi_hash}
                     manifest = json.loads((bad_dir / "build.json").read_text())
+                    # These older Preview builds had no AppImage and remain retryable.
+                    del manifest["appimage"], manifest["unsigned"][image_name]
+                    image.unlink()
                     manifest["windows"] = {"file": "Barista.msi", "sha256": msi_hash, "guest_sha256": "b" * 64}
                     manifest["unsigned"]["Barista.msi"] = msi_hash
                     expected = {"Barista.msi", "Barista.msi.asc", "build.json", "build.json.asc"}

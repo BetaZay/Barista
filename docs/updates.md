@@ -37,6 +37,10 @@ environment. GamePad profiles remain available for a future installation.
 
 ### Linux
 
+For the [Linux AppImage](appimage.md), download the new file and its detached
+signature from GitHub Releases. Keep the GamePad service and AppImage versions
+in sync. APT, DNF and Pacman do not replace a downloaded AppImage.
+
 The signed Preview repositories are live. Stable becomes available when a
 tested Preview build is promoted. Do not import an unverified key or disable
 signature checks to work around an unavailable repository.

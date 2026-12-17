@@ -269,6 +269,24 @@ On Debian-family distributions, generate a `.deb` with:
 cpack --config build-package/CPackConfig.cmake -G DEB -B dist
 ```
 
+To build the [x86_64 AppImage](docs/appimage.md) from that tested DEB on
+Ubuntu 24.04, also install `qt6-wayland desktop-file-utils patchelf squashfs-tools curl`.
+Use the same numeric version as the CMake build (the default local build is
+`$(cat VERSION).0`). Run as a regular user, with Xvfb and D-Bus available.
+
+```sh
+version=$(sed -n 's/^version=//p' build-package/build-info)
+bash packaging/appimage/build.sh dist/barista-x86_64.deb dist
+bash packaging/appimage/test.sh "dist/Barista-$version-x86_64.AppImage" "$version" build-package/app/barista_cli_test
+```
+
+The builder checks SHA-256 pins for linuxdeploy, the Type 2 runtime and its
+license. For offline builds set `BARISTA_APPIMAGE_TOOLS` to a directory with
+the three files named in [build.sh](packaging/appimage/build.sh). The checks
+cover the actual AppImage, an extracted directory with spaces, the CLI on a mock
+bus, X11, the offscreen GUI and the bundled service image. They require no Wi-Fi
+adapter, FUSE mount or host installation.
+
 On RPM-family distributions, install `rpm-build` and generate an RPM with:
 
 ```sh

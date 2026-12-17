@@ -202,6 +202,51 @@ class RepositoryTests(unittest.TestCase):
             repositories.verify_archive(Path("unused"))
 
 
+class AppImageReleaseTests(unittest.TestCase):
+    def test_exactly_one_versioned_x86_64_type_2_image_is_required(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            image = directory / "Barista-0.2.111-x86_64.AppImage"
+
+            def check():
+                return repositories.appimage_input(directory, "0.2.111")
+
+            self.assertIsNone(repositories.appimage_input(directory, "0.2.111", legacy=True))
+            with self.assertRaisesRegex(ValueError, "Expected exactly one"):
+                check()
+            elf = b"\x7fELF\x02\x01\x01\0AI\x02" + bytes(7) + b"\x3e\0" + bytes(44)
+            for damaged in [b"wrong format", elf[:-1], elf.replace(b"AI\x02", b"AI\x01"),
+                            elf.replace(b"\x3e\0", b"\xb7\0"), elf.replace(b"ELF\x02", b"ELF\x01")]:
+                image.write_bytes(damaged)
+                with self.subTest(header=damaged[:20]), self.assertRaisesRegex(ValueError, "type 2"):
+                    check()
+            image.write_bytes(elf)
+            self.assertEqual(check(), {"file": image.name, "sha256": repositories.digest(image)})
+            with self.assertRaisesRegex(ValueError, "Expected exactly one"):
+                repositories.appimage_input(directory, "0.2.112")
+            (directory / "extra.AppImage").write_bytes(elf)
+            with self.assertRaisesRegex(ValueError, "Expected exactly one"):
+                check()
+
+    @patch("repositories.run")
+    def test_signed_image_record_matches_the_release(self, run):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            image = directory / "Barista-0.2.111-x86_64.AppImage"
+            image.write_bytes(b"tested image")
+            record = {"file": image.name, "sha256": repositories.digest(image)}
+            manifest = {"version": "0.2.111", "packages": dict.fromkeys(repositories.TARGETS, record),
+                        "appimage": record}
+            repositories.write_json(directory / "build.json", manifest)
+            self.assertEqual(repositories.verify_archive(directory), manifest)
+            run.assert_called_with("gpg", "--batch", "--verify", str(image) + ".asc", str(image))
+            for bad in [None, {}, {**record, "file": "../" + image.name}, {**record, "sha256": "bad"},
+                        {**record, "file": image.name.replace("111", "110")}]:
+                repositories.write_json(directory / "build.json", {**manifest, "appimage": bad})
+                with self.subTest(record=bad), self.assertRaisesRegex(ValueError, "Invalid AppImage"):
+                    repositories.read_manifest(directory)
+
+
 class WindowsReleaseTests(unittest.TestCase):
     def test_update_notice_requires_a_complete_published_release_per_channel(self):
         files = ["BaristaSetup.exe", "BaristaSetup.exe.asc", "build.json", "build.json.asc"]

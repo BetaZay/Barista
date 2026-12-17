@@ -76,12 +76,22 @@ def sign(path, clear=False, armor=True):
     return output
 
 
+def appimage_name(number):
+    return f"Barista-{number}-x86_64.AppImage"
+
+
 def read_manifest(directory):
     run("gpg", "--batch", "--verify", str(directory / "build.json.asc"), str(directory / "build.json"))
     manifest = json.loads((directory / "build.json").read_text())
     version(manifest["version"])
     if set(manifest["packages"]) != set(TARGETS):
         raise ValueError("Archive is missing a supported target")
+    # Older signed releases predate the portable Linux download.
+    if "appimage" in manifest:
+        image = manifest["appimage"]
+        if (not isinstance(image, dict) or image.get("file") != appimage_name(manifest["version"])
+                or not valid_sha256(image.get("sha256"))):
+            raise ValueError("Invalid AppImage archive record")
     if "windows" in manifest:
         win = manifest["windows"]
         if not isinstance(win, dict):
@@ -150,22 +160,29 @@ def write_windows_notice(records):
     return notice
 
 
+def verify_attachment(directory, item):
+    package = directory / item["file"]
+    if digest(package) != item["sha256"]:
+        raise ValueError(f"Release attachment checksum mismatch: {package.name}")
+    run("gpg", "--batch", "--verify", str(package) + ".asc", str(package))
+
+
 def verify_windows(directory, manifest):
     for installer in windows_installers(manifest["windows"]):
-        package = directory / installer["file"]
-        if digest(package) != installer["sha256"]:
-            raise ValueError(f"Windows installer checksum mismatch: {package.name}")
-        run("gpg", "--batch", "--verify", str(package) + ".asc", str(package))
+        verify_attachment(directory, installer)
 
 
-def verify_archive(directory, *, linux_only=False):
+def verify_archive(directory, *, packages_only=False):
     manifest = read_manifest(directory)
     for package in manifest["packages"].values():
         name = package["file"]
         if Path(name).name != name or digest(directory / name) != package["sha256"]:
             raise ValueError("Archive checksum or filename mismatch")
-    if not linux_only and "windows" in manifest:
-        verify_windows(directory, manifest)
+    if not packages_only:
+        if "appimage" in manifest:
+            verify_attachment(directory, manifest["appimage"])
+        if "windows" in manifest:
+            verify_windows(directory, manifest)
     return manifest
 
 
@@ -193,6 +210,22 @@ def download(tag, destination, patterns):
 
 def download_linux(number, destination):
     download("build-" + number, destination, ["build.json*", "*.deb", "*.rpm", "*.pkg.tar.zst*"])
+
+
+def appimage_input(directory, number, *, legacy=False):
+    images = list(directory.glob("*.AppImage"))
+    if legacy and not images:
+        return None
+    image = directory / appimage_name(number)
+    if images != [image] or image.is_symlink() or not image.is_file():
+        raise ValueError(f"Expected exactly one tested AppImage named {image.name}")
+    # The package job runs the smoke tests. Never execute the upload on the signing host.
+    with image.open("rb") as stream:
+        header = stream.read(64)
+    if (len(header) != 64 or header[:6] != b"\x7fELF\x02\x01" or header[8:11] != b"AI\x02"
+            or header[18:20] != b"\x3e\x00" or image.stat().st_size >= 2 * 1024**3):
+        raise ValueError("Expected an x86_64 type 2 AppImage that fits in one GitHub Release asset")
+    return {"file": image.name, "sha256": digest(image)}
 
 
 def validate_setup_executable(path):
@@ -261,11 +294,15 @@ def archive(existing):
     old = None
     if previous and not previous["draft"]:
         download_linux(number, destination)
-        old = verify_archive(destination, linux_only=True)
+        old = verify_archive(destination, packages_only=True)
+    image = appimage_input(Path("dist"), number, legacy=old is not None and "appimage" not in old)
+    if image:
+        unsigned[image["file"]] = image["sha256"]
     windows = windows_input(number, source, archived_windows=old.get("windows") if old else None)
     unsigned.update({item["file"]: item["sha256"] for item in windows_installers(windows)})
     if old is not None:
-        if old["source"] != source or old["unsigned"] != unsigned or old.get("windows") != windows:
+        if (old["source"] != source or old["unsigned"] != unsigned
+                or old.get("windows") != windows or old.get("appimage") != image):
             raise ValueError("Published version is immutable; rerun artifacts differ. Run new CI for a new build number.")
         return
     counters = [version(r["tag_name"][6:]) for r in existing
@@ -300,19 +337,22 @@ def archive(existing):
         packages[target] = {"file": file.name, "sha256": digest(file)}
     manifest = {"version": number, "source": source, "run": os.environ["GITHUB_RUN_ID"],
                 "published": dt.datetime.now(dt.timezone.utc).isoformat(), "unsigned": unsigned, "packages": packages}
-    for item in windows_installers(windows):
+    for item in (*windows_installers(windows), image):
         package = destination / item["file"]
         shutil.copyfile(Path("dist") / package.name, package)
         release_files.extend((package, sign(package)))
     manifest["windows"] = windows
+    manifest["appimage"] = image
     verify_windows(destination, manifest)
+    verify_attachment(destination, image)
     write_json(destination / "build.json", manifest)
     release_files.extend((destination / "build.json", sign(destination / "build.json")))
     if previous:
         # A draft was never published; recover an interrupted upload.
         run("gh", "release", "delete", tag, "--yes")
     notes = f"Tested build {number} from {source}. Install Linux packages through the Preview repository."
-    notes += " The Windows online setup and its GPG signature are attached."
+    notes += " The Linux x86_64 AppImage, Windows online setup and their GPG signatures are attached."
+    notes += f" [AppImage setup and service options](https://github.com/ProjectBarista/Barista/blob/{source}/docs/appimage.md)."
     run("gh", "release", "create", tag, "--target", source, "--draft", "--prerelease",
         "--title", "Preview " + number, "--notes", notes)
     run("gh", "release", "upload", tag, *map(str, sorted(release_files)))
@@ -351,15 +391,17 @@ def prepare():
         manifest = read_manifest(directory)
         if manifest["version"] != number:
             raise ValueError("Archive tag/version mismatch")
-        if "windows" in manifest:
-            assets = {a["name"]: a for a in item["assets"] if a["state"] == "uploaded"}
-            for installer in windows_installers(manifest["windows"]):
-                name = installer["file"]
-                if name not in assets or name + ".asc" not in assets:
-                    raise ValueError(f"Missing Windows assets for {name} on {tag}")
-                checksum = assets[name].get("digest")
-                if checksum and checksum != "sha256:" + installer["sha256"]:
-                    raise ValueError(f"{name} digest does not match the signed manifest on {tag}")
+        attachments = [("Windows", win) for win in windows_installers(manifest.get("windows", {}))]
+        if "appimage" in manifest:
+            attachments.append(("AppImage", manifest["appimage"]))
+        assets = {a["name"]: a for a in item["assets"] if a["state"] == "uploaded"}
+        for kind, attachment in attachments:
+            name = attachment["file"]
+            if name not in assets or name + ".asc" not in assets:
+                raise ValueError(f"Missing {kind} assets for {name} on {tag}")
+            checksum = assets[name].get("digest")
+            if checksum and checksum != "sha256:" + attachment["sha256"]:
+                raise ValueError(f"{name} digest does not match the signed manifest on {tag}")
         builds[number] = manifest
     if not builds:
         raise ValueError("No published Preview builds exist")
@@ -410,7 +452,12 @@ def prepare():
     for number in keep:
         directory = Path("archives") / number
         download_linux(number, directory)
-        verify_archive(directory, linux_only=True)
+        manifest = verify_archive(directory, packages_only=True)
+        # AppImages live only on Releases. A metadata refresh need not fetch every retained image.
+        if number in pending_stable and "appimage" in manifest:
+            name = manifest["appimage"]["file"]
+            download("build-" + number, directory, [name, name + ".asc"])
+            verify_attachment(directory, manifest["appimage"])
     site = Path("site")
     site.mkdir(exist_ok=False)
     (site / "barista.asc").write_text(run("gpg", "--armor", "--export", fingerprint) + "\n")
@@ -601,12 +648,17 @@ def upload_stable_files(stable, directory, names):
 
 def upload_linux(number):
     directory = Path("archives") / number
-    manifest = verify_archive(directory, linux_only=True)
+    manifest = verify_archive(directory, packages_only=True)
     verify_stable_source(number, manifest)
     arch = manifest["packages"]["arch-x86_64"]["file"]
     signature = arch + ".sig"
     run("gpg", "--batch", "--verify", str(directory / signature), str(directory / arch))
-    upload_stable_files("v" + number, directory, [signature, *(p["file"] for p in manifest["packages"].values())])
+    files = [signature, *(p["file"] for p in manifest["packages"].values())]
+    if "appimage" in manifest:
+        verify_attachment(directory, manifest["appimage"])
+        name = manifest["appimage"]["file"]
+        files.extend((name + ".asc", name))
+    upload_stable_files("v" + number, directory, files)
 
 
 def finalize():

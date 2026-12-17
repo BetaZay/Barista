@@ -33,6 +33,7 @@ public:
     static bool Newer(const QString& candidate, const QString& installed);
     static QString Available(const QByteArray& json, const QString& channel,
                              const QString& target, const QString& installed);
+    static bool IsAppImage();
     static QString Channel();
     static QUrl ReleaseNotes(const QString& channel, const QString& version);
 #ifdef Q_OS_WIN

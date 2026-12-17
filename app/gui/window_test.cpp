@@ -80,6 +80,37 @@ int main(int argc, char** argv)
               !barista::api::DecodeControllerInput(std::span(bytes).first(151), motion),
               "accept raw reports and reject truncated motion data");
 #endif
+#ifdef Q_OS_LINUX
+        {
+            qputenv("BARISTA_APPIMAGE","1");
+            Window image(true);
+            auto* help = image.findChild<QPushButton*>("updateHelp");
+            auto* fix = image.findChild<QPushButton*>("pathNoticeFix");
+            auto* notice = image.findChild<QLabel*>("pathNoticeText");
+            auto* updates = image.findChild<QLabel*>("updateStatus");
+            Check(help && help->text() == "AppImage guide" && fix && notice && updates,
+                "AppImage offers setup instructions in About");
+            barista::api::SessionStatus service;
+            auto applyService = [&] {
+                Check(QMetaObject::invokeMethod(&image,"ApplyStatus",Qt::DirectConnection,
+                    Q_ARG(barista::api::SessionStatus,service)),"apply AppImage service status");
+            };
+            service.error.emplace().message = "Service missing";
+            applyService();
+            Check(notice->text().contains("Barista service") && !fix->isHidden() &&
+                fix->property("action").toString() == "appimage","missing service offers the AppImage guide");
+            service.error.reset();
+            service.available = true;
+            applyService();
+            Check(fix->property("action").toString() != "appimage","service recovery clears the setup action");
+            service.serviceVersion = "9.9.999";
+            applyService();
+            Check(updates->text().contains("same version") &&
+                !image.findChild<QPushButton*>("startButton")->isEnabled(),
+                "mismatched AppImage and service block new sessions and explain how to recover");
+            qunsetenv("BARISTA_APPIMAGE");
+        }
+#endif
         Window window(true); window.show();
         QApplication::processEvents();
         auto screenshot = [&](const QString& name) {

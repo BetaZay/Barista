@@ -55,13 +55,13 @@ jobs:
       - run: python3 .github/scripts/check_docs.py
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - run: |
-          for script in install.sh .github/scripts/*.sh packaging/linux/package-hooks.sh; do bash -n "$script"; done
+          for script in install.sh .github/scripts/*.sh packaging/linux/package-hooks.sh packaging/appimage/*.sh packaging/appimage/AppRun; do bash -n "$script"; done
       - name: Lint GitHub Actions workflow
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
           docker run --rm -v "$PWD:/repo:ro" -w /repo --entrypoint shellcheck \
-            rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 install.sh .github/scripts/*.sh packaging/linux/package-hooks.sh
+            rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 install.sh .github/scripts/*.sh packaging/linux/package-hooks.sh packaging/appimage/*.sh packaging/appimage/AppRun
 
   test:
     name: Linux build and tests
@@ -120,7 +120,7 @@ jobs:
           retention-days: 14
 
   deb:
-    name: Debian package and Release tests
+    name: Debian package, AppImage and Release tests
     needs: changes
     env:
       BARISTA_VERSION: ${{ needs.changes.outputs.version }}
@@ -138,6 +138,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build git python3 python3-cryptography ffmpeg nasm pkg-config file dpkg-dev python3-pycdlib \
+            qt6-wayland desktop-file-utils patchelf squashfs-tools curl \
             qt6-base-dev qt6-svg-dev qt6-multimedia-dev libpipewire-0.3-dev libxcb1-dev libxcb-xfixes0-dev xvfb xauth dbus libfreetype-dev libssl-dev libnl-3-dev libnl-genl-3-dev policykit-1 kmod systemd
       - name: Build and test package
         run: |
@@ -146,6 +147,18 @@ jobs:
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure --parallel 4 --timeout 180
           cpack --config build/CPackConfig.cmake -G DEB -B dist
+      - name: Build and exercise the Linux x86_64 AppImage
+        if: needs.changes.outputs.packages == 'true'
+        run: |
+          bash packaging/appimage/build.sh dist/*.deb dist
+          bash packaging/appimage/test.sh "dist/Barista-$BARISTA_VERSION-x86_64.AppImage" "$BARISTA_VERSION" build/app/barista_cli_test
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.packages == 'true'
+        with:
+          name: package-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+          compression-level: 0
       # Both Windows jobs consume this exact seed. Neither has to wait for the other.
       - name: Create the Windows first-launch seed from the tested DEB
         if: needs.changes.outputs.guest == 'true' || needs.changes.outputs.windows == 'true'

@@ -91,8 +91,15 @@ void NetworkTests()
     checker.Check();
     Check(requests == 1,"Daily rate limit after manual check");
     settings.setValue("updates/lastAttempt",QDateTime::currentSecsSinceEpoch() - 86401);
+#ifdef Q_OS_LINUX
+    qputenv("BARISTA_APPIMAGE","1");
+#endif
     checker.Check();
     Wait([&] { return available == 2; });
+#ifdef Q_OS_LINUX
+    Check(status.contains("download the matching AppImage"),"AppImage must be downloaded separately from the service");
+    qunsetenv("BARISTA_APPIMAGE");
+#endif
     response = "malformed";
     checker.Check(true);
     Wait([&] { return status.startsWith("Could not"); });

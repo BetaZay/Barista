@@ -85,6 +85,11 @@
 #include <QStyle>
 
 namespace {
+void OpenAppImageGuide()
+{
+    QDesktopServices::openUrl(QUrl("https://github.com/ProjectBarista/Barista/blob/main/docs/appimage.md"));
+}
+
 class PairingProgressLabel final : public QLabel
 {
 public:
@@ -615,6 +620,7 @@ Window::Window(bool smokeTest)
     connect(m_noticeFix,&QPushButton::clicked,this,[this] {
         const QString action = m_noticeFix->property("action").toString();
         if (action == "service") { m_operationError.clear(); HideMessage(); m_client.Retry(); RefreshDiagnostics(); }
+        else if (action == "appimage") OpenAppImageGuide();
         else if (action == "adapter") { m_adapterPickerOpen = true; RebuildAdapterChoices(); ApplyStatus(m_lastStatus); }
         else if (action == "settings") { m_tabs->setCurrentIndex(2); m_settingsTabs->setCurrentIndex(0); m_country->setFocus(); }
     });
@@ -1504,6 +1510,8 @@ Window::Window(bool smokeTest)
     m_updateStatus = FormHint(channel.isEmpty() ? "Updates: repository setup required" : "Updates: " + channel,updatesCard);
     m_updateStatus->setObjectName("updateStatus");
     updatesLayout->addWidget(m_updateStatus);
+    if (UpdateChecker::IsAppImage())
+        updatesLayout->addWidget(FormHint("Keep the service and AppImage on the same version. Download new AppImages from GitHub Releases.",updatesCard));
     auto* automaticUpdates = new QCheckBox("Check for updates daily",updatesCard);
     automaticUpdates->setObjectName("automaticUpdates");
     automaticUpdates->setChecked(smokeTest || QSettings().value("updates/enabled",true).toBool());
@@ -1512,7 +1520,8 @@ Window::Window(bool smokeTest)
     updateButtons->setSpacing(8);
     auto* checkUpdates = new QPushButton("Check now",updatesCard);
     checkUpdates->setObjectName("checkUpdates");
-    auto* updateHelp = new QPushButton("Update setup",updatesCard);
+    auto* updateHelp = new QPushButton(UpdateChecker::IsAppImage() ? "AppImage guide" : "Update setup",updatesCard);
+    updateHelp->setObjectName("updateHelp");
     updateHelp->setToolTip("Open the update setup and instructions");
     updateButtons->addWidget(checkUpdates,1);
     updateButtons->addWidget(updateHelp,1);
@@ -1522,7 +1531,8 @@ Window::Window(bool smokeTest)
     });
     connect(checkUpdates,&QPushButton::clicked,this,[updates,smokeTest] { if (!smokeTest) updates->Check(true); });
     connect(updateHelp,&QPushButton::clicked,this,[] {
-        QDesktopServices::openUrl(QUrl("https://github.com/ProjectBarista/Barista/blob/main/docs/updates.md"));
+        if (UpdateChecker::IsAppImage()) OpenAppImageGuide();
+        else QDesktopServices::openUrl(QUrl("https://github.com/ProjectBarista/Barista/blob/main/docs/updates.md"));
     });
 #endif
     aboutLayout->addWidget(updatesCard);
@@ -1571,7 +1581,9 @@ Window::Window(bool smokeTest)
 #ifdef Q_OS_WIN
         noticeTextLabel->setText("Barista " + version + " is available.");
 #else
-        noticeTextLabel->setText("Barista " + version + " is available. Use your system updater to install it.");
+        noticeTextLabel->setText("Barista " + version + (UpdateChecker::IsAppImage()
+            ? " is available. Update the service and download the matching AppImage."
+            : " is available. Use your system updater to install it."));
 #endif
         notesButton->setProperty("version",version);
         dismissButton->setProperty("version",version);
@@ -1866,7 +1878,9 @@ void Window::CheckInstalledVersion()
         m_restartRequired = true;
 #endif
     if (m_restartRequired) {
-        const QString message = "Restart Barista to finish updating. New sessions are paused until you restart.";
+        const QString message = UpdateChecker::IsAppImage()
+            ? "Install the same version of the AppImage and Barista service, then restart Barista."
+            : "Restart Barista to finish updating. New sessions are paused until you restart.";
         m_updateStatus->setText(message);
         ShowMessage(message);
         m_start->setEnabled(false);
@@ -2404,7 +2418,12 @@ void Window::ApplyStatus(const barista::api::SessionStatus& status)
     QString noticeText, fixText, fixAction;
     const bool adapterProblem = available && !running && !busy && !validAdapter;
     const bool countryProblem = available && !running && !busy && !validCountry;
-    if (hasError) {
+    if (serviceDown && UpdateChecker::IsAppImage()) {
+        noticeNode = 0;
+        noticeText = "This AppImage needs the Barista service. Install or start version " + qApp->applicationVersion() + ".";
+        hint.clear();
+        fixText = "AppImage guide"; fixAction = "appimage";
+    } else if (hasError) {
         const QString code = status.error && !status.error->diagnosticCode.empty()
             ? QString::fromStdString(status.error->diagnosticCode)
             : QString::fromLatin1(barista::api::ClassifyDiagnosticMessage(error.toStdString()));
